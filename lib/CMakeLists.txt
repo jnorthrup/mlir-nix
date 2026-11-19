@@ -167,3 +167,7 @@ mlnix_lower_interface(NixEval lowered/nixeval/ShowType.mlir ShowType)
 # The list primops __length, __elemAt, __genList, __foldl' (lib/Eval/Builtins.cpp's bodies are gone; the bridges force the
 # operands and call these entries).  The list algebra is trikeshed.size / at / series / fold.
 mlnix_lower_trikeshed(NixEval lowered/nixeval/ListOps.mlir ListOps)
+# The set primops __attrNames, __attrValues, __getAttr, __hasAttr, __intersectAttrs (lib/Eval/Builtins.cpp's bodies are
+# gone; the bridges force the operands and call these entries).  The set algebra is trikeshed.sorted / bisect / where /
+# alpha / compare / series / drain.
+mlnix_lower_trikeshed(NixEval lowered/nixeval/SetOps.mlir SetOps)
