@@ -167,3 +167,9 @@ mlnix_lower_interface(NixEval lowered/nixeval/ShowType.mlir ShowType)
 # The list primops __length, __elemAt, __genList, __foldl' (lib/Eval/Builtins.cpp's bodies are gone; the bridges force the
 # operands and call these entries).  The list algebra is trikeshed.size / at / series / fold.
 mlnix_lower_trikeshed(NixEval lowered/nixeval/ListOps.mlir ListOps)
+# __compareVersions and __splitVersion's component scan (the nextComponent / componentsLT / compareVersions bodies are
+# gone).  The version algebra is trikeshed.at / slice / compare / text; the stoll reading's throw stays in the bridge.
+mlnix_lower_trikeshed(NixEval lowered/nixeval/VersionOps.mlir VersionOps)
+# __sort (the cmp lambda and the sortRows call are gone).  The sort is trikeshed.sorted, stable; each comparison calls
+# back into the evaluator (the comparator is a Nix function).
+mlnix_lower_trikeshed(NixEval lowered/nixeval/SortOps.mlir SortOps)
