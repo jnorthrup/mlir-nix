@@ -224,9 +224,10 @@ mlnix_lower_trikeshed(NixStore lowered/nixstore/NarFraming.mlir NarFraming)
 # The hash-name parser (parseHash with parseRest's prefixes, type checks, length dispatch and digests) and compressHash
 # (the XOR fold): lowered/nixstore/HashParse.mlir.  Its nix32 and base64 digests call Decoders.mlir's entries by symbol.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/HashParse.mlir HashParse)
-# nixstore::jsonFloat (StorePaths.cpp's body is gone; the bridge sizes the Text): nlohmann's dump of a double, grisu2's
+# nixstore::jsonFloat's digits: nlohmann's dump of a double, grisu2's
 # digits (its boundaries, cached powers, the rounded diyfp product, digit generation and rounding) and format_buffer's
 # cases as the extents of one combine of slices (sign, literals, zeros, digits, the exponent's digits) drained once.
+# Called by lowered/nixeval/JsonWrite.mlir (nixstore_ts_jsonfloat, 64 bytes of room).
 mlnix_lower_trikeshed(NixStore lowered/nixstore/JsonFloat.mlir JsonFloat --lift-cf-to-scf --convert-ub-to-llvm)
 # The store-path name algebra of StorePaths.cpp (makeStorePath's fingerprint `type:algo:hex:storeDir:name` and path
 # `storeDir/nix32-name`, makeType's `type[:ref]*[:self]`, runProgram's argv pointer fill are gone; the bridges keep
@@ -381,9 +382,14 @@ mlnix_lower_trikeshed(NixEval lowered/nixeval/VersionOps.mlir VersionOps)
 # __sort (the cmp lambda and the sortRows call are gone).  The sort is trikeshed.sorted, stable; each comparison calls
 # back into the evaluator (the comparator is a Nix function).
 mlnix_lower_trikeshed(NixEval lowered/nixeval/SortOps.mlir SortOps)
-# The JSON byte emission: JsonOut::putInt and JsonOut::putString (lib/Eval/Formats.cpp's bodies are gone; the bridges
-# reserve room and adopt the drained bytes).  The digits and the escaping are trikeshed.fold / series / combineAll / drain.
+# A string's JSON escaping for a key written apart from its value: JsonOut::putString (lib/Eval/Formats.cpp: the bridge
+# reserves room and adopts the drained bytes): trikeshed.combineAll / slice / drain.
 mlnix_lower_trikeshed(NixEval lowered/nixeval/PrintOps.mlir PrintOps)
+# builtins.toJSON's writer (Formats.cpp's printValueAsJSON, whole): the walk of the value, a set's members in the byte order
+# of their names (trikeshed.sorted, taken once a layout and kept behind a trikeshed.anchor), the escapes and the digits, the
+# text filled a piece at a time into a lane (!trikeshed.lane: a MutableSeries) and drained once into room of its exact size.
+# The evaluator (forcing, contexts, the store, the errors' words) stays Formats.cpp's callbacks.
+mlnix_lower_trikeshed(NixEval lowered/nixeval/JsonWrite.mlir JsonWrite)
 # builtins.fromJSON's reader (include/Composite/Confix.h and Formats.cpp's reifyJSON are gone; parseJSON owns the
 # record's arrays and calls this entry, the arena and the error wording stay C++ callbacks).  The checked scan is the
 # confix dialect's confix.checked (its body a cf state machine, the open containers a stack in the record); the strings'
@@ -401,7 +407,6 @@ mlnix_lower_trikeshed(NixEval lowered/nixeval/PrintValueOps.mlir PrintValueOps)
 # a trikeshed.combineAll of the per-attr/element pieces (rendered once by a caching callback) drained into the Text.
 # The recursion/seen-table/depth guard/name sorting stay in Eval.cpp.
 mlnix_lower_trikeshed(NixEval lowered/nixeval/PrintCompOps.mlir PrintCompOps)
-mlnix_lower_trikeshed(NixEval lowered/nixeval/JsonCompOps.mlir JsonCompOps)
 # The MLNIX_STATS report (EvalState::printStats): every line's composition is one variadic trikeshed.combine of label
 # slices, unsigned decimal drains and the float/name windows, drained once into room the bridge reserves; the ranked
 # lists and the meta-name join are nested combineAll.  The bridge reads the counters, formats the floats (snprintf),

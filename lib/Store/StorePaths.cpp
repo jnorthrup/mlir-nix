@@ -126,10 +126,9 @@ composite::Text dirOf(std::string_view p) { // room for "." when there is no sla
   return composite::written(p.size() + 1, [&](char *o, size_t) { return nixstore_ts_dirname(p.data(), p.size(), o); });
 }
 
-// jsonFloat is lowered/nixstore/JsonFloat.mlir (nlohmann's grisu2 digits, format_buffer's layout, one combine drained
-// once): the text at the start of 64 bytes of room, the digits at 40.
-extern "C" int64_t nixstore_ts_jsonfloat(double, char *);
-composite::Text jsonFloat(double d) { return composite::written(64, [&](char *o, size_t) { return nixstore_ts_jsonfloat(d, o); }); }
+// A float as toJSON writes it is lowered/nixstore/JsonFloat.mlir (nlohmann's grisu2 digits, format_buffer's layout, one
+// combine drained once: nixstore_ts_jsonfloat(d, into), 64 bytes of room), called by the JSON writer
+// (lowered/nixeval/JsonWrite.mlir).  No C++ calls it: nixstore::jsonFloat is gone.
 
 // runProgram's argv pointer fill is lowered/nixstore/StorePathOps.mlir (allocation-free, it runs in the fork child):
 // into[0]=prog, into[k+1]=args[k].c_str() (the Text row's NUL-terminated data ptr), into[n+1]=null.
