@@ -2032,8 +2032,9 @@ const Attr *nixev_attr_get(EvalState *st, Value *v, int64_t which) {
   return v->attrs->get(which == 0 ? st->s.outPath : st->s.toString);
 }
 [[noreturn]] void nixev_coerce_throw(EvalState *st, Value *v, PosPtr pos, const char *errorCtx, int64_t errorCtxLen) {
-  TypeError e(cp::cat("cannot coerce ", EvalState::showType(*v), " to a string: ", st->printValueForTrace(*v)), pos);
-  if (errorCtxLen) e.addTrace(pos, cp::Text(std::string_view(errorCtx, size_t(errorCtxLen))));
+  // Nix's withTrace(pos, errorCtx): the position on the context alone (a trace with no text never prints)
+  TypeError e(cp::cat("cannot coerce ", EvalState::showType(*v), " to a string: ", st->printValueForTrace(*v)));
+  e.addTrace(pos, cp::Text(std::string_view(errorCtx, size_t(errorCtxLen))));
   throw e;
 }
 void nixev_text_set(cp::Text *out, const char *p, int64_t n) { *out = cp::Text(p, size_t(n)); }

@@ -362,3 +362,13 @@ Analysis of the analysis: the counting had been fixed by measuring tests one at 
 two tries), and each fix that matched one test moved another.  Eight small probes that each isolate one counting rule,
 measured once against Nix, settled it in one step; reading Nix's code had given a model that was wrong in two places
 (where the root is forced, and that `n - 1` is a call to __sub).
+
+### Pass 10 (2026-11-27, from `97d4b09`): positions Nix does not print; master merged
+
+- mapAttrs' result rows keep no position (Nix's `attrs.alloc(i.name)` gives none): an error under one prints "… while
+  evaluating the attribute 'foo'" with no `at` (GroupOps.mlir: the row's first word keeps the name alone).
+- "cannot coerce X to a string" carries its position on the context alone (Nix's `withTrace(pos, errorCtx)`).
+
+Result (Mac): exact 415 -> 418 on both schedules (mapAttrs-2, -3, -4), none lost, semantic 488/488, fixbugs 27/27; C++
++0.  Then master (fc2924b: GAP-ANALYSIS wave 1, parts 6 and 7, SHA-256 in MLIR and the store index as a trie CAS) merged
+into gaps/loop (no file in common); the merged tree's gates are in the merge commit's message.
