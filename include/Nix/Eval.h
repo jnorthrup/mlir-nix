@@ -963,6 +963,8 @@ struct EvalState {
 /// Render an error the way Nix does ("error: ..." with source excerpt).
 composite::Text formatError(EvalState *state, const EvalError &e);
 composite::Text formatParseError(const nixfe::ParseError &e, const char *kind = "error");
+/// A source's text: one of lib/Corepkgs' (embedded, by its /__corepkgs__/NAME path), else the file's.
+composite::Text readSource(std::string_view path);
 
 /// Register all builtins (Builtins.cpp).
 void registerBuiltins(EvalState &state);

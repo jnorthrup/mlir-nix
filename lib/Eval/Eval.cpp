@@ -262,7 +262,7 @@ void EvalState::copyContext(const Value &v, NixStringContext &ctx) {
 
 EvalState::EvalState(EvalSettings st, nixstore::Store *store) : settings(std::move(st)), store(store) {
   statsEnabled = getenv("MLNIX_STATS") != nullptr;
-  callLimit = settings.showTrace ? 0 : settings.maxCallDepth;
+  callLimit = settings.showTrace ? 0 : settings.maxCallDepth + 1; // callLambdaIn: a call past it is checked
   composite::todoSink = [](const char *what) { llvm::errs() << "TODO: " << what << "\n"; };
   settings.deferBodies = getenv("MLNIX_DEFER") != nullptr; // sea-of-nodes schedule: mint bodies on first call
   // The evaluator is single-threaded.  With threading enabled every attribute
@@ -1073,7 +1073,7 @@ void EvalState::rethrowFailed(const Value &v) {
 void EvalState::forceValueDeep(Value &v) {
   cp::WordTable<char> seen; // a set: the cells walked, by address
   auto rec = [&](auto &self, Value &v) -> void {
-    if (callDepth >= settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded");
+    if (callDepth > settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded"); // Nix's addCallDepth
     DepthGuard g(callDepth);
     forceValue(v);
     if (!seen.insert(uint64_t(uintptr_t(&v)), 1)) return;
@@ -1087,7 +1087,8 @@ void EvalState::forceValueDeep(Value &v) {
         }
       }
     } else if (v.type == VType::List) {
-      for (size_t i = 0; i < v.listSize(); i++) self(self, *v.list.elems[i]);
+      for (size_t i = 0; i < v.listSize(); i++)
+        try { self(self, *v.list.elems[i]); } catch (EvalError &e) { e.addTrace(nullptr, cp::cat("while evaluating list element at index ", i)); throw; }
     }
   };
   rec(rec, v);
@@ -1284,8 +1285,9 @@ void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out,
   };
   // One compare a call, the depth check's: past callLimit (the depth limit, or 0 under --show-trace) a call is checked, and
   // when it fails gets Nix's two frames of a call.  A catch in every call would make every throw pay a rethrow a frame.
+  // The depth is this call's, counted above; Nix's addCallDepth compares the one before it, hence the + 1.
   if (callDepth > callLimit) [[unlikely]] {
-    if (callDepth > settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
+    if (callDepth > settings.maxCallDepth + 1) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
     try {
       return interpret();
     } catch (EvalError &e) {
@@ -1320,6 +1322,9 @@ void EvalState::checkResultKind(mlir::Operation *op, const Value &out) {
 // and its argument contexts carry no position, and the call's position goes on the "while calling" frame alone.  A store's
 // error is the builtin's own too (Nix's are one Error type): it becomes an evaluation error here, once, not in each builtin.
 void EvalState::callPrimOp(const PrimOp &op, Value **args, Value &out, PosPtr pos) {
+  // Nix's callFunction counts a builtin's call as it counts a lambda's (addCallDepth: compared, then counted)
+  if (callDepth > settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
+  DepthGuard g(callDepth);
   try {
     op.call(*this, args, out, nullptr);
   } catch (EvalError &e) {
@@ -2552,87 +2557,13 @@ Value *EvalState::evalExprOp(nd::ExprOp op) {
   return lookup(f, ri->resultNode);
 }
 
-static const char *corepkgsFetchurl = R"NIX({
-  system ? "", # obsolete
-  url,
-  hash ? "", # an SRI hash
-
-  # Legacy hash specification
-  md5 ? "",
-  sha1 ? "",
-  sha256 ? "",
-  sha512 ? "",
-  outputHash ?
-    if hash != "" then
-      hash
-    else if sha512 != "" then
-      sha512
-    else if sha1 != "" then
-      sha1
-    else if md5 != "" then
-      md5
-    else
-      sha256,
-  outputHashAlgo ?
-    if hash != "" then
-      ""
-    else if sha512 != "" then
-      "sha512"
-    else if sha1 != "" then
-      "sha1"
-    else if md5 != "" then
-      "md5"
-    else
-      "sha256",
-
-  executable ? false,
-  unpack ? false,
-  name ? baseNameOf (toString url),
-  impure ? false,
-}:
-
-derivation (
-  {
-    builder = "builtin:fetchurl";
-
-    # New-style output content requirements.
-    outputHashMode = if unpack || executable then "recursive" else "flat";
-
-    inherit
-      name
-      url
-      executable
-      unpack
-      ;
-
-    system = "builtin";
-
-    # No need to double the amount of network traffic
-    preferLocalBuild = true;
-
-    # This attribute does nothing; it's here to avoid changing evaluation results.
-    impureEnvVars = [
-      "http_proxy"
-      "https_proxy"
-      "ftp_proxy"
-      "all_proxy"
-      "no_proxy"
-    ];
-
-    # To make "nix-prefetch-url" work.
-    urls = [ url ];
-  }
-  // (if impure then { __impure = true; } else { inherit outputHashAlgo outputHash; })
-)
-)NIX";
 
 // The Nix sources lib/Corepkgs/*.nix, embedded by lib/Corepkgs/Embed.cmake: <nix/flake.nix> and the like.
 static const struct { const char *path, *text; } corepkgsTable[] = {
 #include "Corepkgs.inc"
 };
 
-static cp::Text readSource(std::string_view path) {
-  if (path == "/__corepkgs__/fetchurl.nix") return cp::Text(corepkgsFetchurl);
+cp::Text readSource(std::string_view path) {
   for (auto &c : corepkgsTable)
     if (path == c.path) return cp::Text(c.text);
   try {
@@ -2742,20 +2673,16 @@ cp::Text EvalState::realisePath(std::string_view path, PosPtr pos) {
   return cp::Text(path);
 }
 
-void EvalState::realiseContext(const NixStringContext &ctx, PosPtr pos) {
+void EvalState::realiseContext(const NixStringContext &ctx, PosPtr pos) { // a store's error is the calling builtin's (callPrimOp)
   for (const char *c : ctx) {
-    try {
-      if (c[0] == '!') {
-        const char *drv = c + 1;
-        while (*drv && *drv != '!') ++drv;
-        store->buildDerivation(*drv ? drv + 1 : drv);
-      } else if (c[0] == '=') {
-        store->buildDerivation(c + 1);
-      } else if (!store->isValidPath(c)) {
-        throw EvalError(cp::cat("path '", c, "' is not valid"), pos);
-      }
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
+    if (c[0] == '!') {
+      const char *drv = c + 1;
+      while (*drv && *drv != '!') ++drv;
+      store->buildDerivation(*drv ? drv + 1 : drv);
+    } else if (c[0] == '=') {
+      store->buildDerivation(c + 1);
+    } else if (!store->isValidPath(c)) {
+      throw EvalError(cp::cat("path '", c, "' is not valid"), pos);
     }
   }
 }

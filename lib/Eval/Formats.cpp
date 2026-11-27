@@ -36,11 +36,9 @@ static void checkUTF8(std::string_view s) {
 namespace {
 struct CallDepth {
   unsigned &d;
-  CallDepth(EvalState &st, PosPtr pos) : d(st.callDepth) {
-    if (++d > st.settings.maxCallDepth) {
-      --d;
-      throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
-    }
+  CallDepth(EvalState &st, PosPtr pos) : d(st.callDepth) { // Nix's addCallDepth: the depth compared before it counts
+    if (d > st.settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
+    ++d;
   }
   ~CallDepth() { --d; }
 };

@@ -320,17 +320,13 @@ static void addPath(EvalState &st, PosPtr pos, std::string_view name, std::strin
     throw EvalError(composite::cat("invalid store path name: ", e.what()), pos);
   }
   composite::Text dst;
-  try {
-    if (expected && !filterFun) {
-      composite::Text exp = nixstore::makeFixedOutputPath(st.store->storeDir(), name, method, *expected);
-      if (st.store->isValidPath(exp)) dst = composite::mv(exp);
-    }
-    if (dst.empty())
-      dst = st.store->addToStore(name, real, method,
-                                 expected ? expected->algo : nixstore::HashAlgo::SHA256, filter, {}, expected);
-  } catch (nixstore::Error &e) {
-    throw EvalError(e.what(), pos);
+  if (expected && !filterFun) {
+    composite::Text exp = nixstore::makeFixedOutputPath(st.store->storeDir(), name, method, *expected);
+    if (st.store->isValidPath(exp)) dst = composite::mv(exp);
   }
+  if (dst.empty())
+    dst = st.store->addToStore(name, real, method,
+                               expected ? expected->algo : nixstore::HashAlgo::SHA256, filter, {}, expected);
   st.mkStoreString(v, dst);
 }
 
@@ -396,37 +392,33 @@ static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, 
   composite::Text file = downloadToTemp(url, pos);
   composite::Text dst;
   nixstore::Store::FetchWrites writes(*st.store);
-  try {
-    if (unpack) {
-      char dtmpl[] = "/tmp/mlnix-unpack-XXXXXX";
-      if (!mkdtemp(dtmpl)) throw EvalError("cannot create temporary directory", pos);
-      composite::Text out;
-      int rc = nixstore::runProgram("tar", progArgs("xf", file, "-C", dtmpl), &out);
-      unlink(file.c_str());
-      if (rc != 0) {
-        nixstore::deletePathRecursive(dtmpl);
-        throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
-      }
-      // Use the single top-level directory if there is one.
-      composite::MutableSeries<composite::Text> entries;
-      if (DIR *d = opendir(dtmpl)) {
-        while (auto *e = readdir(d)) {
-          std::string_view n = e->d_name;
-          if (n != "." && n != "..") entries.append(composite::Text(n));
-        }
-        closedir(d);
-      }
-      composite::Text root(dtmpl);
-      if (entries.size() == 1 && fileTypeOf(composite::cat(root, '/', entries[0])) == "directory") root.put('/').put(entries[0]);
-      dst = st.store->addToStore(name, root, method, nixstore::HashAlgo::SHA256, nullptr, {}, expected);
+  if (unpack) {
+    char dtmpl[] = "/tmp/mlnix-unpack-XXXXXX";
+    if (!mkdtemp(dtmpl)) throw EvalError("cannot create temporary directory", pos);
+    composite::Text out;
+    int rc = nixstore::runProgram("tar", progArgs("xf", file, "-C", dtmpl), &out);
+    unlink(file.c_str());
+    if (rc != 0) {
       nixstore::deletePathRecursive(dtmpl);
-    } else {
-      dst = st.store->addToStore(name, file, method, expected ? expected->algo : nixstore::HashAlgo::SHA256, nullptr, {},
-                                 expected);
-      unlink(file.c_str());
+      throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
     }
-  } catch (nixstore::Error &e) {
-    throw EvalError(e.what(), pos);
+    // Use the single top-level directory if there is one.
+    composite::MutableSeries<composite::Text> entries;
+    if (DIR *d = opendir(dtmpl)) {
+      while (auto *e = readdir(d)) {
+        std::string_view n = e->d_name;
+        if (n != "." && n != "..") entries.append(composite::Text(n));
+      }
+      closedir(d);
+    }
+    composite::Text root(dtmpl);
+    if (entries.size() == 1 && fileTypeOf(composite::cat(root, '/', entries[0])) == "directory") root.put('/').put(entries[0]);
+    dst = st.store->addToStore(name, root, method, nixstore::HashAlgo::SHA256, nullptr, {}, expected);
+    nixstore::deletePathRecursive(dtmpl);
+  } else {
+    dst = st.store->addToStore(name, file, method, expected ? expected->algo : nixstore::HashAlgo::SHA256, nullptr, {},
+                               expected);
+    unlink(file.c_str());
   }
   st.mkStoreString(v, dst);
 }
@@ -777,23 +769,19 @@ static void registerBoundary(EvalState &S) {
     for (auto &r : wordsOf(st, *namedArg(st, *args[0], "references", pos), pos)) info.references.insert(r);
     nixstore::Store::FetchWrites writes(*st.store);
     composite::Text real = st.store->toReal(path);
-    try {
-      nixstore::Hash want = nixstore::parseHash(pathArg(st, *args[0], "narHash", pos), nullptr);
-      nixstore::createDirs(nixstore::dirOf(real));
-      if (nixstore::pathExists(real)) nixstore::deletePathRecursive(real);
-      nixstore::restorePath(real, nixstore::readFile(nar));
-      auto [got, size] = nixstore::hashPath(real);
-      if (!(got == want)) {
-        nixstore::deletePathRecursive(real);
-        throw EvalError(composite::cat("hash mismatch in the NAR of '", path, "': wanted ", want.to_string(nixstore::HashFormat::SRI, true), ", got ",
-                                       got.to_string(nixstore::HashFormat::SRI, true)), pos);
-      }
-      info.narHash = got;
-      info.narSize = size;
-      st.store->registerValidPath(info);
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
+    nixstore::Hash want = nixstore::parseHash(pathArg(st, *args[0], "narHash", pos), nullptr);
+    nixstore::createDirs(nixstore::dirOf(real));
+    if (nixstore::pathExists(real)) nixstore::deletePathRecursive(real);
+    nixstore::restorePath(real, nixstore::readFile(nar));
+    auto [got, size] = nixstore::hashPath(real);
+    if (!(got == want)) {
+      nixstore::deletePathRecursive(real);
+      throw EvalError(composite::cat("hash mismatch in the NAR of '", path, "': wanted ", want.to_string(nixstore::HashFormat::SRI, true), ", got ",
+                                     got.to_string(nixstore::HashFormat::SRI, true)), pos);
     }
+    info.narHash = got;
+    info.narSize = size;
+    st.store->registerValidPath(info);
     st.mkNull(v);
   });
   // cryptoVerify { sig; message; key; }: an Ed25519 signature (base64) over `message` by a public key (base64).

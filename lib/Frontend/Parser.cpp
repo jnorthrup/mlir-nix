@@ -373,6 +373,14 @@ extern "C" int64_t nixfe_ts_path_text(int64_t kind, const char *home, uint64_t h
                                       const char *lit, uint64_t n, char *into, uint64_t cap);
 extern "C" int64_t nixfe_ts_partloop(void *ctx);
 
+/// Nix's ExprLambda::setName: a binding's name goes to its lambda and down the chain of curried lambdas its body is, so
+/// `f = a: b: ...` calls both 'f'.  A body not built yet (deferred) takes it from its lambda when it is minted.
+static void nameCurried(nd::LambdaOp lam, mlir::StringAttr name) {
+  for (; lam; lam = lam.getBody().empty() || lam.getBody().front().empty() || !mlir::isa<nd::ReturnOp>(lam.getBody().front().back())
+                        ? nd::LambdaOp() : lam.getBody().front().back().getOperand(0).getDefiningOp<nd::LambdaOp>())
+    lam.setNameAttr(name);
+}
+
 struct Parser {
   Parser(Mode m, Origin *o, const ParseOptions &po, confix::Bands *bands,
          mlir::ModuleOp module = {}, const GenOptions *go = nullptr)
@@ -456,6 +464,7 @@ struct Parser {
     Hdr h;
     Node body = lambdaBody(h, lam.getArgument());
     nd::ReturnOp::create(b, noLoc(), val(body));
+    if (auto name = lam.getNameAttr()) nameCurried(val(body).getDefiningOp<nd::LambdaOp>(), name);
     done();
   }
 
@@ -1221,7 +1230,7 @@ struct Parser {
     }
     if (d.val.k == K_LAMBDA && mode == Mode::Gen)
       if (auto lam = d.val.v.getDefiningOp<nd::LambdaOp>(); lam && !lam.getNameAttr())
-        lam.setNameAttr(b.getStringAttr(d.name.str()));
+        nameCurried(lam, b.getStringAttr(d.name.str()));
     appendDef(sets[si], std::move(d));
   }
   /// The value of a group member's placeholder (Gen); a name it was given ahead that nothing bound is an orphan.
