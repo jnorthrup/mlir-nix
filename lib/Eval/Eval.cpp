@@ -556,8 +556,8 @@ cp::Text EvalState::showPos(PosPtr pos) const {
 }
 
 
-void EvalState::warn(std::string_view msg) {
-  cp::Text line = cp::cat("warning: ", msg);
+void EvalState::warn(std::string_view msg, std::string_view what) {
+  cp::Text line = cp::cat(what, msg);
   nixsys::lineToStderr(line.data(), line.size());
   if (settings.abortOnWarn) throw EvalError(msg);
 }
@@ -1093,21 +1093,28 @@ void EvalState::forceValueDeep(Value &v) {
   rec(rec, v);
 }
 
+// Nix's forceInt, forceFloat, forceBool, forceFunction and forceString put their context on any error the forcing throws
+// (eval.cc: a try around forceValue); forceAttrs and forceList on their own type error alone (eval-inline.hh).
+void EvalState::forceIn(Value &v, PosPtr pos, std::string_view c) {
+  if (!v.isThunk() || c.empty()) return forceValue(v, pos); // a value, or no context: nothing to catch
+  try { forceCell(v, pos); } catch (EvalError &e) { e.addTrace(pos, cp::Text(c)); throw; }
+}
+
 int64_t EvalState::forceInt(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
+  forceIn(v, pos, c);
   if (v.type != VType::Int) throwTypeError("an integer", v, pos, c);
   return v.integer;
 }
 
 double EvalState::forceFloat(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
+  forceIn(v, pos, c);
   if (v.type == VType::Int) return (double)v.integer;
   if (v.type != VType::Float) throwTypeError("a float", v, pos, c);
   return v.fpoint;
 }
 
 bool EvalState::forceBool(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
+  forceIn(v, pos, c);
   if (v.type != VType::Bool) throwTypeError("a Boolean", v, pos, c);
   return v.boolean;
 }
@@ -1123,13 +1130,13 @@ void EvalState::forceList(Value &v, PosPtr pos, std::string_view c) {
 }
 
 void EvalState::forceFunction(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
+  forceIn(v, pos, c);
   if (!v.isFunction() && !(v.type == VType::Attrs && v.attrs->get(s.functor)))
     throwTypeError("a function", v, pos, c);
 }
 
 std::string_view EvalState::forceString(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
+  forceIn(v, pos, c);
   if (v.type != VType::String) throwTypeError("a string", v, pos, c);
   return v.sv();
 }
@@ -1146,7 +1153,8 @@ std::string_view EvalState::forceStringNoCtx(Value &v, PosPtr pos, std::string_v
     std::string_view first = v.str.ctx->elems[0];
     char head = first.empty() ? '\0' : first[0]; // first[0] of a standard string was the NUL of an empty one
     std::string_view what = head == '=' ? first.substr(1) : head == '!' ? first.substr(first.find('!', 1) + 1) : first;
-    throw EvalError(cp::cat("the string '", s, "' is not allowed to refer to a store path (such as '", nixstore::baseNameOf(what), "')"), pos);
+    throw EvalError(cp::cat("the string '", s, "' is not allowed to refer to a store path (such as '", nixstore::baseNameOf(what), "')"), pos)
+        .addTrace(pos, cp::Text(c)); // Nix's withTrace(pos, errorCtx); an empty one prints nothing
   }
   return s;
 }
@@ -1309,13 +1317,18 @@ void EvalState::checkResultKind(mlir::Operation *op, const Value &out) {
 }
 
 // A builtin runs at its own position, which it has none of (Nix calls `fn->impl` with `vCur.determinePos(noPos)`): its errors
-// and its argument contexts carry no position, and the call's position goes on the "while calling" frame alone.
+// and its argument contexts carry no position, and the call's position goes on the "while calling" frame alone.  A store's
+// error is the builtin's own too (Nix's are one Error type): it becomes an evaluation error here, once, not in each builtin.
 void EvalState::callPrimOp(const PrimOp &op, Value **args, Value &out, PosPtr pos) {
   try {
     op.call(*this, args, out, nullptr);
   } catch (EvalError &e) {
     tracePrimOp(op, e, pos);
     throw;
+  } catch (nixstore::Error &e) {
+    EvalError ee(e.what());
+    tracePrimOp(op, ee, pos);
+    throw ee;
   }
 }
 
@@ -2098,25 +2111,23 @@ extern "C" {
 int64_t nixev_ts_eq(EvalState *st, Value *v1, Value *v2, PosPtr pos, CmpError *err);
 int64_t nixev_ts_lt(EvalState *st, Value *v1, Value *v2, PosPtr pos, CmpError *err);
 }
-// the one throw of a comparison's Left: Nix's wording, with the two values' types
-[[noreturn]] void throwCmpError(const CmpError &e, PosPtr pos) {
-  if (e.code == 0)
-    throw EvalError(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b)), pos);
-  throw EvalError(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b),
-                          "; values of that type are incomparable"), pos);
+// the one throw of a comparison's Left: Nix's wording (CompareValues in primops.cc), with the two values' types and values
+[[noreturn]] void throwCmpError(EvalState &st, const CmpError &e, PosPtr pos) {
+  throw EvalError(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b), e.code ? "; values of that type are incomparable (values are " : "; values are ",
+                          st.printValueForTrace(*e.a), " and ", st.printValueForTrace(*e.b), e.code ? ")" : ""), pos);
 }
 
 bool EvalState::eqValues(Value &v1, Value &v2, PosPtr pos) {
   CmpError err{};
   int64_t r = nixev_ts_eq(this, &v1, &v2, pos, &err);
-  if (r == kCmpLeft) throwCmpError(err, pos);
+  if (r == kCmpLeft) throwCmpError(*this, err, pos);
   return r != 0;
 }
 
 bool EvalState::lessThan(Value &v1, Value &v2, PosPtr pos) {
   CmpError err{};
   int64_t r = nixev_ts_lt(this, &v1, &v2, pos, &err);
-  if (r == kCmpLeft) throwCmpError(err, pos);
+  if (r == kCmpLeft) throwCmpError(*this, err, pos);
   return r != 0;
 }
 

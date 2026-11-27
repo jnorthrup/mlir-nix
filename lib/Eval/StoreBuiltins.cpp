@@ -371,18 +371,10 @@ static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, 
       if (n == "url") url = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else if (n == "sha256") {
         auto h = st.forceStringNoCtx(*a.value, pos);
-        try {
-          expected = nixstore::parseHash(h, nixstore::HashAlgo::SHA256);
-        } catch (nixstore::Error &e) {
-          throw EvalError(e.what(), pos);
-        }
+        expected = nixstore::parseHash(h, nixstore::HashAlgo::SHA256);
       } else if (n == "hash") {
         auto h = st.forceStringNoCtx(*a.value, pos);
-        try {
-          expected = nixstore::parseHash(h, nullptr);
-        } catch (nixstore::Error &e) {
-          throw EvalError(e.what(), pos);
-        }
+        expected = nixstore::parseHash(h, nullptr);
       } else if (n == "name") name = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else throw EvalError(composite::cat("unsupported argument '", n, "' to '", who, "'"), pos);
     }
@@ -553,12 +545,7 @@ void registerStoreBuiltins(EvalState &state) {
                         pos);
       refs.insert(c);
     }
-    composite::Text p;
-    try {
-      p = st.store->addTextToStore(name, contents, refs);
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
-    }
+    composite::Text p = st.store->addTextToStore(name, contents, refs);
     st.mkStoreString(v, p);
   });
   S.addPrimOp("__storePath", [](EvalState &st, A args, Value &v, PosPtr pos) {
@@ -603,12 +590,7 @@ void registerStoreBuiltins(EvalState &state) {
     composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.readFile");
     st.realiseContext(ctx, pos);
     composite::Text real = st.realisePath(p, pos);
-    composite::Text s;
-    try {
-      s = nixstore::readFile(real);
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
-    }
+    composite::Text s = nixstore::readFile(real);
     if (s.find('\0') != composite::npos)
       throw EvalError(composite::cat("the contents of the file '", p, "' cannot be represented as a Nix string"), pos);
     NixStringContext refs;
@@ -655,11 +637,7 @@ void registerStoreBuiltins(EvalState &state) {
     NixStringContext ctx;
     composite::Text p = st.coerceToPath(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.hashFile");
     st.realiseContext(ctx, pos);
-    try {
-      st.mkString(v, nixstore::hashFile(*algo, st.realisePath(p, pos)).to_string(nixstore::HashFormat::Base16, false));
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
-    }
+    st.mkString(v, nixstore::hashFile(*algo, st.realisePath(p, pos)).to_string(nixstore::HashFormat::Base16, false));
   });
   S.addPrimOp("__hashString", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto algoS = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashString");
@@ -689,12 +667,8 @@ void registerStoreBuiltins(EvalState &state) {
     else if (fs == "base64") fmt = nixstore::HashFormat::Base64;
     else if (fs == "sri") fmt = nixstore::HashFormat::SRI;
     else throw EvalError(composite::cat("unknown hash format '", fs, "', expect 'base16', 'base32', 'base64', or 'sri'"), pos);
-    try {
-      nixstore::Hash hash = nixstore::parseHash(hs, algo);
-      st.mkString(v, hash.to_string(fmt, fmt == nixstore::HashFormat::SRI));
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
-    }
+    nixstore::Hash hash = nixstore::parseHash(hs, algo);
+    st.mkString(v, hash.to_string(fmt, fmt == nixstore::HashFormat::SRI));
   });
   S.addPrimOp("__path", [](EvalState &st, A args, Value &v, PosPtr pos) {
     st.forceAttrs(*args[0], pos, "while evaluating the argument passed to 'builtins.path'");
@@ -709,13 +683,8 @@ void registerStoreBuiltins(EvalState &state) {
       else if (n == "name") name = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else if (n == "filter") { st.forceFunction(*a.value, pos); filter = a.value; }
       else if (n == "recursive") method = st.forceBool(*a.value, pos) ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
-      else if (n == "sha256") {
-        try {
-          expected = nixstore::parseHash(st.forceStringNoCtx(*a.value, pos), nixstore::HashAlgo::SHA256);
-        } catch (nixstore::Error &e) {
-          throw EvalError(e.what(), pos);
-        }
-      } else throw EvalError(composite::cat("unsupported argument '", n, "' to 'builtins.path'"), pos);
+      else if (n == "sha256") expected = nixstore::parseHash(st.forceStringNoCtx(*a.value, pos), nixstore::HashAlgo::SHA256);
+      else throw EvalError(composite::cat("unsupported argument '", n, "' to 'builtins.path'"), pos);
     }
     if (path.empty()) throw EvalError("missing required 'path' attribute in the first argument to 'builtins.path'", pos);
     if (name.empty()) name = nixstore::baseNameOf(path);
@@ -786,11 +755,7 @@ static void registerBoundary(EvalState &S) {
   });
   S.addPrimOp("fsWrite", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path = pathArg(st, *args[0], "path", pos), text = pathArg(st, *args[0], "text", pos);
-    try {
-      nixstore::writeFile(path, text);
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
-    }
+    nixstore::writeFile(path, text);
     st.mkNull(v);
   });
   S.addPrimOp("fsUnlink", [](EvalState &st, A args, Value &v, PosPtr pos) {
@@ -838,11 +803,7 @@ static void registerBoundary(EvalState &S) {
   // storeDerivation DRVPATH: the derivation as `nix derivation show` prints it (JSON), from this evaluation's own record of it.
   S.addPrimOp("storeDerivation", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text drvPath(st.forceStringNoCtx(*args[0], pos));
-    try {
-      st.mkString(v, nixstore::derivationToJSON(st.store->storeDir(), drvPath, st.store->readDerivation(drvPath)));
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
-    }
+    st.mkString(v, nixstore::derivationToJSON(st.store->storeDir(), drvPath, st.store->readDerivation(drvPath)));
   });
   S.addPrimOp("fsReadLink", [](EvalState &st, A args, Value &v, PosPtr pos) { // the link's target, or null when it is not a link
     composite::Text path(st.forceStringNoCtx(*args[0], pos));

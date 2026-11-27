@@ -588,6 +588,8 @@ struct EvalState {
   void fail(Value &v);
   [[noreturn]] void rethrowFailed(const Value &v);
   void forceValueDeep(Value &v);
+  /// forceValue, and as Nix's forces do, the context `c` (when given) on any error the forcing throws.
+  void forceIn(Value &v, PosPtr pos, std::string_view c);
   int64_t forceInt(Value &v, PosPtr pos, std::string_view errorCtx = "");
   double forceFloat(Value &v, PosPtr pos, std::string_view errorCtx = "");
   bool forceBool(Value &v, PosPtr pos, std::string_view errorCtx = "");
@@ -637,7 +639,7 @@ struct EvalState {
 
   // -- Errors -----------------------------------------------------------------
   [[noreturn]] void throwTypeError(const char *expected, Value &v, PosPtr pos, std::string_view ctx = "");
-  void warn(std::string_view msg);
+  void warn(std::string_view msg, std::string_view what = "warning: "); // builtins.warn's: "evaluation warning: "
   composite::Text showPos(PosPtr pos) const;
 
   // -- Printing ---------------------------------------------------------------

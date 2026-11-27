@@ -474,9 +474,7 @@ void registerBuiltins(EvalState &state) {
   tracer("__traceVerbose", K<true>{});
   S.addPrimOp("__warn", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto msg = st.forceString(*args[0], pos, "while evaluating the first argument; the message passed to builtins.warn");
-    composite::Text line = composite::cat("evaluation warning: ", msg);
-    nixsys::lineToStderr(line.data(), line.size());
-    if (st.settings.abortOnWarn) throw EvalError(msg, pos);
+    st.warn(msg, "evaluation warning: ");
     st.forceValue(*args[1], pos);
     v = *args[1];
   });
@@ -550,7 +548,8 @@ void registerBuiltins(EvalState &state) {
   arith("__div", K<'/'>{});
   auto bitop = [&]<char op>(const char *name, K<op>) {
     S.addPrimOp(name, [](EvalState &st, A args, Value &v, PosPtr pos) {
-      int64_t a = st.forceInt(*args[0], pos), b = st.forceInt(*args[1], pos);
+      int64_t a = st.forceInt(*args[0], pos, op == '&' ? "while evaluating the first argument passed to builtins.bitAnd" : op == '|' ? "while evaluating the first argument passed to builtins.bitOr" : "while evaluating the first argument passed to builtins.bitXor");
+      int64_t b = st.forceInt(*args[1], pos, op == '&' ? "while evaluating the second argument passed to builtins.bitAnd" : op == '|' ? "while evaluating the second argument passed to builtins.bitOr" : "while evaluating the second argument passed to builtins.bitXor");
       st.mkInt(v, op == '&' ? (a & b) : op == '|' ? (a | b) : (a ^ b));
     });
   };
@@ -894,6 +893,7 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_mapAttrs(&st, args[0], args[1]->attrs, &v); // `f name value`, one cell a row
   });
   S.addPrimOp("__zipAttrsWith", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.zipAttrsWith"); // Nix forces it first
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.zipAttrsWith");
     nixev_ts_group(&st, args[0], args[1], &v, pos, 1);
   });
@@ -903,6 +903,7 @@ void registerBuiltins(EvalState &state) {
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.map");
     size_t n = args[1]->listSize();
     if (!n) { v = *args[1]; return; }
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.map"); // as Nix: once not empty
     Value **src = args[1]->list.elems;
     Value *f = args[0];
     st.mkList(v, cp::series(src, n) |cp::α| [&](Value *x) { return st.mkAppValue(f, x); });
@@ -941,6 +942,7 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_concatLists(&st, args[0], &v, pos);
   });
   S.addPrimOp("__concatMap", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.concatMap");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.concatMap");
     TsConcatMap cm{&st, args[0], pos, {}};
     nixev_ts_concatMap(&st, args[1], &v, &cm);
@@ -950,6 +952,7 @@ void registerBuiltins(EvalState &state) {
     // The kept cells go into stack scratch when the list is short, and straight into the arena list they will be when it is long (its
     // tail past the kept ones is left, never copied): the where of ListOps2.mlir drains them, the count comes back.
     size_t n = args[1]->listSize();
+    if (n) st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.filter"); // as map's
     Value *stackKeep[32];
     Value **keep = n <= 32 ? stackKeep : st.allocList(n);
     int64_t k = nixev_ts_filter(&st, args[0], args[1], keep, pos);
@@ -960,10 +963,12 @@ void registerBuiltins(EvalState &state) {
     v.list.elems = keep;
   });
   S.addPrimOp("__any", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.any");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.any");
     nixev_ts_any(&st, args[0], args[1], &v, pos);
   });
   S.addPrimOp("__all", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.all");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.all");
     nixev_ts_all(&st, args[0], args[1], &v, pos);
   });
@@ -991,10 +996,12 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_sort(&st, args[0], isLessThan ? 1 : 0, args[1]->list.elems, int64_t(n), v.list.elems, pos);
   });
   S.addPrimOp("__partition", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.partition");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.partition");
     nixev_ts_partition(&st, args[0], args[1], &v, pos);
   });
   S.addPrimOp("__groupBy", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.groupBy");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.groupBy");
     nixev_ts_group(&st, args[0], args[1], &v, pos, 0);
   });

@@ -99,7 +99,9 @@ def main():
     for name in names("eval-fail-"):
         flagsf = os.path.join(TESTDIR, "lang", name + ".flags")
         if os.path.exists(flagsf):
-            flags = open(flagsf).read().split("#")[0].split()
+            # Nix's lang.sh runs these with show-trace on (tests/functional/common/init.sh puts `show-trace = true` in
+            # nix.conf); a flag of the file (--no-show-trace) still turns it off, as it overrides the configuration.
+            flags = ["--show-trace"] + open(flagsf).read().split("#")[0].split()
         else:
             flags = ["--eval", "--strict", "--show-trace"]
         rc, out, err = run(instantiate + flags + ["lang/" + name + ".nix"], env=env)

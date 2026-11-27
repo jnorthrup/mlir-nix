@@ -24,7 +24,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B1d | as B1 | after pass 1, 146 misses; after pass 3, 131.  By the gaps scripts' classes (they compare bytes, and eval-fail-toJSON-non-utf-8's stderr differs from Nix's only in invalid UTF-8 that run-lang-tests' replacement decoding makes equal): at pass 1, 37 differed in positions only and 110 in frames or messages (the order a builtin forces its arguments: all, any, concatMap, groupBy, partition, zipAttrsWith, sort; wording: elemAt, the division's operands, compare's "values are" suffix; missing argument contexts: bitAnd, bitOr, bitXor, ceil, floor; readDir's errors; parse errors' expected-token lists).  B1f, B1g, B1h and B1i are split out of it; pass 3 closed 14 (match, split, head, tail, elemAt-1, storePath, substring ×2, ceil, floor, compareVersions ×2, splitVersion, sort-2) | as B1 | open |
 | B1e | as B1, without `--show-trace` (what a user sees by default) | mlnix printed the bare message and no frame; Nix prints the frames until its count passes 3, then "(stack trace truncated; use '--show-trace' to show the full, detailed trace)", and addErrorContext's frames past that; mlnix had no `--no-show-trace`.  145 probes without `--show-trace`, after pass 1: 4 identical to Nix 2.35.4 | the probe list's identical count with `--eval --strict`; eval-fail-addErrorContext-example (`--no-show-trace`) | **closed** (pass 2): 87/145 identical, none lost; exact 343/488 |
 | B1f | a lambda call's frames, as Nix prints them with `--show-trace` ("… from call site", "… while calling 'f'" or "anonymous lambda") | mlnix added neither, and had a formals error's two positions swapped: 17 tests expect a lambda's frames, none was exact | as B1 | **partly closed** (pass 4): the frames, the formals errors and the lambda argument's force as Nix has them, at no cost to a call; the tests left need B1g (mutual-recursion, infinite-recursion-lambda), B14 (scope-5) or other frames |
-| B1g | Nix folds repeated frames: a frame equal to one shown before (position and text) is held, and a run of more than 5 prints as "(N duplicate frames omitted)" | mlnix prints every frame: eval-fail-toJSON-stack-overflow prints 10,000 frames where Nix prints 3 and "(9997 duplicate frames omitted)" | as B1 | open |
+| B1g | Nix folds repeated frames: a frame equal to one shown before (position and text) is held, and a run of more than 5 prints as "(N duplicate frames omitted)" | mlnix prints every frame: eval-fail-toJSON-stack-overflow prints 10,000 frames where Nix prints 3 and "(9997 duplicate frames omitted)"; 5 tests (deepseq-stack-overflow, derivation-structuredAttrs-stack-overflow, infinite-recursion-lambda, mutual-recursion, toJSON-stack-overflow) | as B1 | open.  The rule, read from error.cc's showErrorInfo at 2.35.4: a trace equal (position and text) to one inserted into `tracesSeen` is held in a run; the next new trace, or the end, flushes the run, printed one by one when it has 5 or fewer (each adding its position to the count) and as one "(N duplicate frames omitted)" line when longer.  `printSkippedTracesMaybe` takes `tracesSeen` by value, so its `clear()` never reaches the caller: a frame seen once stays seen (eval-fail-mutual-recursion's third section, folded into 21, shows it).  Also: Nix lets a call at depth maxCallDepth through (`callDepth > max` before the increment) where mlnix throws one call earlier: infinite-recursion-lambda has 202 frames in Nix and 200 in mlnix.  Design (no C++: ErrorText.mlir): order the trace records by (position, text) (trikeshed.sorted); a record's first equal is the leftmost of its key (trikeshed.bisect); the selection fold carries the count, the cut and the run's length and positions; a held record's run is found between the new traces around it (trikeshed.where, bisect) |
 | B1h | an `assert a == b` that fails says why, as Nix 2.35.4 does ("… while evaluating the condition of the assertion", "… while comparing attribute 'x'", the values that differ) | mlnix says "assertion '...' failed": 13 misses (eval-fail-assert-equal-*, assert-nested-bool) | as B1 | open |
 | B1i | elemAt out of bounds says "'builtins.elemAt' called with index N on a list of size M", as Nix does | mlnix says "list index N is out of bounds", and so does the LLVM arm, which copies mlnix's wording (graal/src/main/kotlin/borg/trikeshed/nixtruffle/Native.kt, its two elemAt paths): the two must change together, and nix-truffle's rebuild is a Gradle job | eval-fail-elemAt-2, -3; native-check's elemAt-oob, elemAt-neg, elemAt-list-oob | open: waits for a Gradle slot (pass 3 found two other tracks' Gradle jobs running) |
 | B2 | the README's Tests list is how the suite is run | `native-check.py` (test/native, 141 cases), `fixbugs-check.py` (test/fixbugs, 27), `confix-corpus.py` (test/confix, 43 lexical hazards, plus the corpus) and the `scripts/*.cc` checks are in neither the README nor any harness of the repository (the gates live in the skill's mac-gates.sh); at `eae7ad5` they pass: 125 same / 16 refused / 0 wrong, 27/27, AGREE | each test directory under test/ named by a command in README's Tests | open |
@@ -36,14 +36,17 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B8 | the Graal arm runs the language tests (`scripts/truffle-lang-tests.py`) | counted at `f2737bf` (the main checkout's nix-truffle install, read only): 123/147 eval-okay identical, 13 not run (flags or postprocessing), as at `3ab5025`; of the 24 left, 21 are refusals of what the arm does not do yet (the builtins `__parseFlakeRef`, `__path`, `__findFile`, a path interpolated into a string, ...) and 3 print something else | its count | open |
 | B9 | a nix-truffle install holds its own copy of TrikeShed-jvm (the skill: a link into `~/.m2` makes the next `installDist` truncate the `~/.m2` jar to 0 bytes, as on 2026-11-25) | the main checkout's `graal/build/install/nix-truffle/lib/TrikeShed-jvm-0.1.0-SNAPSHOT.jar` was such a link since 2026-11-26 09:06 | `ls -la` of the install's lib, `cmp` with `~/.m2`'s jar | **closed** (pass 2): the link renamed `...jar.link-20261127` (off the classpath) and the jar copied in, byte-identical (578,577,036 bytes) |
 | B10 | ceil and floor as Nix 2.35.4 has them | an integer a double cannot hold: Nix refuses it ("Due to a bug (see https://github.com/NixOS/nix/issues/12899) a loss of precision occurred ... 9007199254740993 was rounded to 9007199254740992"), mlnix returns it unchanged (`builtins.ceil 9007199254740993`) | the probes against nixref | open: more C++, for an edge |
-| B11 | map, filter, all, any, concatMap, groupBy, partition and zipAttrsWith force their function as Nix does (primops.cc: first, or for map and filter once the list is not empty) | mlnix forces none: `builtins.length (map (throw "f") [1])` is 1 in mlnix and an error in Nix; 8 language tests | the tests, and such probes against nixref | open: +8 C++ lines to pay for |
+| B11 | map, filter, all, any, concatMap, groupBy, partition and zipAttrsWith force their function as Nix does (primops.cc: first, or for map and filter once the list is not empty) | mlnix forced none: `builtins.length (map (throw "f") [1])` was 1 in mlnix and an error in Nix; 8 language tests | the tests, and such probes against nixref | **closed** (pass 7), paid for by the store-error ladders |
 | B12 | fetchurl and fetchTarball refuse a bad store path name before fetching, in Nix's words ("invalid store path name when fetching URL '...': name '...' contains illegal character '~'. Please ...") | mlnix fetches first: the three eval-fail-fetchurl-baseName tests reach curl (a 404 from example.com) | those tests, offline | open |
 | B13 | Nix's `--max-call-depth N` (a setting as a flag) | mlnix knew only `--option max-call-depth N`: "unrecognised flag" | eval-fail-infinite-recursion-lambda runs | **closed** (pass 5); the test needs B1g |
 | B14 | `let { body = ...; }` fails with Nix's frame "… while evaluating the attribute 'body'" | not made by mlnix's lowering of the old let (eval-fail-remove, scope-5) | those tests | open |
 | B15 | docs/PRELOAD-DIALECTS.md, step 1: "every operand of the nix family, son.defer and the 105 primops takes either kind" | 121 primops are declared now (check-prims: 121/121); the sentence is in the present tense | the declaration's count | open: a doc line, to ride with a C++ cut |
 | B16 | a GC keeps what Nix's GC keeps on a store both use | mlnix reads its roots from `<stateDir>/gcroots` (`nix/var/mlnix/gcroots`), Nix from `nix/var/nix/gcroots`: on a throwaway store, a path rooted where Nix roots it was deleted by `mlnix store --gc` | gaps/gc-mlnix.sh | **blocked**: whether mlnix's store is to share Nix's roots is the maintainer's decision (U6) |
 | B17 | a sweep's last line as Nix's: "N store paths deleted, X KiB freed", with Nix's progress lines on stderr | mlnix counts no bytes and prints no progress lines | gaps/gc-nix.sh against gaps/gc-mlnix.sh | open |
-| B18 | mlnix is faster than Nix (README) | on throw-heavy code it is not: 2,000 tryEval failures, each thrown 50 calls deep, take 3.2-3.8 s of CPU in mlnix (Mac, b1d2 = c4a9fa7's tree, 36.2 G instructions) and 1.6-2.1 s of wall time in Nix 2.35.4 (nixref), before passes 4 and 5.  Evaluations that tryEval every attribute (`nix-env -qa`, release.nix) are such code | scratch gaps/throw-ab.sh (instructions), and the same expression timed in nixref | open |
+| B18 | mlnix is faster than Nix (README) on throw-heavy code too | first read as "not": 2,000 tryEval failures, each thrown 50 calls deep, took 3.2-3.8 s of CPU in mlnix on the Mac against 1.6-2.1 s in Nix 2.35.4 in nixref.  That compared macOS with Linux.  On Linux both (mlnix-os, the 2f027ac tree: 546-775 ms wall; nixref: 1,154-1,292 ms) mlnix is about twice as fast.  What is left is the platform's: on macOS a throw costs 1.5 M instructions plus 330 K a Nix call it unwinds (scratch gaps/throw-scale.sh: N=1000 at depth 0, 10, 50, 100), about 5x Linux's time | the expression on both platforms | **closed** (pass 6): not a gap against Nix.  B18b (a throw's cost on macOS: fewer C++ frames or landing pads a Nix call, or errors not as C++ exceptions) is open, a design question |
+| B19 | a strict primop's error while forcing an argument carries the argument's context, as Nix's does | the evaluator forces a strict primop's operands before it runs it (NixPrims' `nix.strict`), under the "while calling" frame but without the argument's context: `builtins.bitAnd (throw "x") 1` lacks "… while evaluating the first argument passed to builtins.bitAnd" | the probes | open: the context would have to be declared with the operand |
+| B20 | readFile and hashFile of a missing path say Nix's "path '...' does not exist" | mlnix says the OS's "opening file '...': No such file or directory" | scratch gaps/probes-p7.txt, nixref | open |
+| B21 | convertHash's SRI error says Nix's "invalid SRI hash 'bad', length 2 != expected length 32" | mlnix says "invalid SRI hash 'sha256-bad'" | as B20 | open |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -223,3 +226,66 @@ Analysis of the analysis: the misses were sorted by what differs, which found th
 of the frames was found only by measuring the binary, twice: instructions on the workloads, and a throw-heavy expression
 the workloads do not exercise.  The second is now a gap of its own (B18): mlnix spends 3.2-3.8 s of CPU on that
 expression where Nix 2.35.4 takes 1.6-2.1 s of wall time, before any of this pass's changes.
+
+### Pass 6 (2026-11-27, from `2f027ac`): the throw cost, measured on both platforms; the harness's show-trace
+
+B18 was read from the first measurement as mlnix slower than Nix on throw-heavy code (2,000 tryEval failures, each 50
+calls deep: 3.2-3.8 s of CPU on the Mac, Nix 2.35.4 1.6-2.1 s in nixref).  That compared macOS with Linux.  Measured on
+Linux both (mlnix-os: 546-775 ms wall, the 2f027ac tree; nixref: 1,154-1,292 ms), mlnix is about twice as fast.  On
+macOS a throw costs 1.5 M instructions plus 330 K a Nix call it unwinds (scratch gaps/throw-scale.sh: depth 0, 10, 50,
+100 at N=1000), about five times Linux's time: the platform's unwinder (B18b).
+
+run-lang-tests.py ran a test with a .flags file without `--show-trace`; Nix's lang.sh runs every case with it (its
+common/init.sh writes `show-trace = true` into nix.conf, and a test's own `--no-show-trace` overrides it).  Two tests
+have both a .flags file and frames (infinite-recursion-lambda, addErrorContext-example): the harness now passes
+`--show-trace` before the file's flags, as Nix's configuration does.  No count moved (infinite-recursion-lambda needs B1g).
+
+### Pass 7 (2026-11-27): the forces' contexts as Nix has them; one place for a store's error
+
+Re-analysis of the 104 misses by their first differing line: 8 lacked a builtin's argument context because Nix's force
+functions put it on any error the forcing throws (eval.cc: a try around forceValue in forceInt, forceFloat, forceBool,
+forceFunction and forceString; eval-inline.hh: forceAttrs and forceList put it on their own type error alone), 8 had the
+function forced after the list or not at all (B11), 7 lacked compare's values ("; values are 1 and \"a\"").
+
+- `EvalState::forceIn` is that try, taken only when the value is a thunk and a context is given; forceInt, forceFloat,
+  forceBool, forceFunction and forceString force through it.  forceStringNoCtx puts its context on its own error.
+- bitAnd, bitOr and bitXor give their arguments Nix's contexts.
+- map and filter force the function once the list is not empty, concatMap, any, all, partition, groupBy and
+  zipAttrsWith before the list, as primops.cc does.
+- a comparison's error names the two values, in Nix's two wordings (CompareValues).
+- builtins.warn is EvalState::warn with Nix's "evaluation warning: " prefix.
+
+The C++ was paid by a duplication the probes exposed: 11 builtins caught the store's error and threw it again as an
+evaluation error, each by hand (a try and a catch around one call).  Since pass 1 a builtin has no position, so all 11
+threw the same thing; `callPrimOp` now turns a store's error into an evaluation error once, framed as the builtin's own,
+and the 11 ladders are gone (derivationStrict's 3 stay: they are inside its own "while evaluating derivation" frame).
+A store error that escaped a builtin without a ladder now gets the builtin's frame too, as Nix's does.  tryEval catches
+an assertion alone, so it catches no more than before.
+
+Result (Mac): exact 385 -> 401 on both schedules (all, any, bitAnd ×2, bitOr ×2, bitXor ×2, concatMap-1, filter-2,
+groupBy-1, lessThan ×2, map-2, partition-1, zipAttrsWith-1), none lost by run-lang-tests' rule (eval-fail-derivation-name
+reads as lost in the gaps scripts alone: its .postprocess replaces digits and they do not run it the same way; it passes
+in both schedules' logs), semantic 488/488; 25 new probes of the changed behaviour (scratch gaps/probes-p7.txt) against
+Nix 2.35.4: 7 -> 18 identical, none lost; the throw microbenchmark 36.48 -> 36.74 G (+0.7%, the error path only).
+MACGATES: mlir 53/0, prims 121/121, fixbugs 27/27, native-check 125/16/0, difftest 74/74, confix AGREE.  PROBES: the 145
+probes against Nix 2.35.4, with and without `--show-trace`: 100 -> 111 identical, none lost.  C++ 22,802 -> 22,778.
+Linux (mlnix-os, LLVM 22, src-wt512ce71, the tree committed): built in 203 s; mlir 52/0; lang 488/488, exact 401/488 on
+both schedules; prims 121/121; mlnixci 51 PASS.  The bench workloads (instr-ab.sh, 3 rounds alternating): outputs
+unchanged; nixos-toplevel 19.97 -> 19.86 G, nixpkgs-73 16.56 -> 16.62 G (+0.4%, two of three paired rounds up), both
+inside one binary's own spread (0.7 G).
+
+OrbStack: the maintainer stopped it at about 13:30 (a load of ~100 was crashing workers); this track's `orb` calls
+(the Linux gates at 14:23 and 15:04, then an `orb status`) started it again, unaware of the order, since any `orb` CLI
+call starts it.  When the order arrived (15:20) it was stopped (`orbctl stop`; nothing else was using it).  The Linux
+and reference numbers of passes 6 and 7 come from those runs.  From pass 8 on, a commit's Linux gate and its reference
+runs are one job between `orbctl start` and `orbctl stop`, and the state is read with `test -S
+~/.orbstack/run/docker.sock`, which starts nothing.
+
+Left from these misses: B19, a strict primop's operands are forced before the primop runs (the evaluator's strict
+path), so an error forcing them has the "while calling" frame but not the argument's context
+(`builtins.bitAnd (throw "x") 1`).  Reading a missing file says the OS's words ("opening file '...': No such file or
+directory") where Nix says "path '...' does not exist" (B20); a bad SRI hash in convertHash lacks Nix's length clause
+(B21).
+
+Analysis of the analysis: the probes were written for the messages, and they found the duplication; measuring what a
+change removes, not only what it adds, is what kept the ratchet down through four passes of message work.
