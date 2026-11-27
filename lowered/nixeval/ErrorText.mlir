@@ -8,7 +8,8 @@
 //   kind 3, a parse error:        label ": " msg [pos]
 //   kind 4, the start of a trace list: "error:"
 // msg' is the message with seven spaces after each newline (a nested combineAll over its newline-ended segments;
-// kinds 0 and 3 take them with no indent).  [pos], when hasPos: "\n" + indent spaces + "at " + file + ":" + line +
+// kinds 0 and 3 take them with no indent).  [pos], when hasPos: "\n" + indent spaces (two more for a trace) + "at " + file
+// + ":" + line +
 // ":" + col + ":", then, when `with`, the code lines around `line` of `text` (a nested combineAll of four slots):
 // the text's lines are the windows between its newlines (trikeshed.where over the byte indices: one more line than
 // newlines), and each of lines line-1, line, line+1 that exists is "\n" + (indent+1) spaces + "%5u" + "| " + the
@@ -239,6 +240,9 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
       trikeshed.yield %spc : i8
     }
     %atw = trikeshed.slice %blob[%i19, %three] : !s -> !s
+    // a trace's "at" sits under its "… ", two spaces in (Nix's ellipsisIndent); its code lines and caret do not
+    %atn = arith.select %k0, %two, %z : index
+    %atpad = trikeshed.slice %blob[%one, %atn] : !s -> !s
     %fpp = llvm.inttoptr %fp : i64 to !llvm.ptr
     %fd = func.call @et_desc(%fpp, %fn) : (!llvm.ptr, i64) -> !d
     %fm = builtin.unrealized_conversion_cast %fd : !d to !m
@@ -256,7 +260,7 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
       %ch = func.call @et_digit(%col, %cnd, %k) : (i64, index, index) -> i8
       trikeshed.yield %ch : i8
     }
-    %head0 = trikeshed.combine %nlw, %spaces, %atw, %fw, %colon, %ldig, %colon, %cdig, %colon : !s, !s, !s, !s, !s, !s, !s, !s, !s -> !s
+    %head0 = trikeshed.combine %nlw, %spaces, %atpad, %atw, %fw, %colon, %ldig, %colon, %cdig, %colon : !s, !s, !s, !s, !s, !s, !s, !s, !s, !s -> !s
     %head = arith.select %has, %head0, %empty : !s
     // the code lines: four slots (line-1, line, the caret, line+1), each empty when it does not print
     %tpp = llvm.inttoptr %tp : i64 to !llvm.ptr

@@ -155,7 +155,8 @@ void nixev_json_attrs(EvalState *st, Value *v, const composite::Chars *keys, Val
 }
 }
 
-void parseJSON(EvalState &state, std::string_view json, Value &v) {
+// fromJSON's reader: its one caller is the builtin below.
+static void parseJSON(EvalState &state, std::string_view json, Value &v) {
   if (json.size() >= 0xFFFFFFFFull) throw EvalError("a JSON text of 4 GiB or more is not supported");
   JsonRec r;
   r.w[0] = uint64_t(json.data()), r.w[1] = json.size();
@@ -174,7 +175,8 @@ void parseJSON(EvalState &state, std::string_view json, Value &v) {
   uint64_t len;
   const char *what = nixev_json_what(fault, &len);
   throw EvalError(composite::cat("[json.exception.parse_error.101] parse error at line 1, column ", size_t(at) + 1,
-                                 ": syntax error while parsing value - ", std::string_view(what, len)));
+                                 ": syntax error while parsing value - ", std::string_view(what, len)))
+      .addTrace(nullptr, "while decoding a JSON string"); // Nix's fromJSON traces its parser's errors alone (JSONParseError)
 }
 
 //===----------------------------------------------------------------------===//
@@ -469,12 +471,7 @@ void registerFormatBuiltins(EvalState &state) {
   });
   S.addPrimOp("__fromJSON", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto s = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.fromJSON");
-    try {
-      parseJSON(st, s, v);
-    } catch (EvalError &e) {
-      if (!e.pos) e.pos = pos;
-      throw;
-    }
+    parseJSON(st, s, v);
   });
   S.addPrimOp("__toXML", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text xml;
@@ -485,12 +482,7 @@ void registerFormatBuiltins(EvalState &state) {
   S.addPrimOp("fromTOML", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto s = st.forceString(*args[0], pos, "while evaluating the argument passed to builtins.fromTOML");
     TomlParser P{st, tomlTimestamps};
-    try {
-      parseTOML(P, s, v);
-    } catch (EvalError &e) {
-      if (!e.pos) e.pos = pos;
-      throw;
-    }
+    parseTOML(P, s, v);
   });
 }
 

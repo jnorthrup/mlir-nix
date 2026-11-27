@@ -962,8 +962,6 @@ composite::Text formatParseError(const nixfe::ParseError &e, const char *kind = 
 
 /// Register all builtins (Builtins.cpp).
 void registerBuiltins(EvalState &state);
-/// Parse JSON into a value (FromJSON in Builtins.cpp).
-void parseJSON(EvalState &state, std::string_view json, Value &v);
 
 /// Run `fn` on a thread with a large stack (deep recursion in the evaluator); the thread is joined before this returns.
 int runWithLargeStack(composite::Fn<int()> fn);

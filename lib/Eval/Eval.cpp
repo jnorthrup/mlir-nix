@@ -1306,9 +1306,11 @@ void EvalState::checkResultKind(mlir::Operation *op, const Value &out) {
   }
 }
 
+// A builtin runs at its own position, which it has none of (Nix calls `fn->impl` with `vCur.determinePos(noPos)`): its errors
+// and its argument contexts carry no position, and the call's position goes on the "while calling" frame alone.
 void EvalState::callPrimOp(const PrimOp &op, Value **args, Value &out, PosPtr pos) {
   try {
-    op.call(*this, args, out, pos);
+    op.call(*this, args, out, nullptr);
   } catch (EvalError &e) {
     tracePrimOp(op, e, pos);
     throw;
@@ -1316,7 +1318,7 @@ void EvalState::callPrimOp(const PrimOp &op, Value **args, Value &out, PosPtr po
 }
 
 void EvalState::tracePrimOp(const PrimOp &op, EvalError &e, PosPtr pos) {
-  if (op.name != "throw" && op.name != "abort" && op.name != "addErrorContext") e.addTrace(pos, "while calling the '" + op.name + "' builtin");
+  if (op.name != "addErrorContext") e.addTrace(pos, "while calling the '" + op.name + "' builtin");
 }
 
 const PrimOp *EvalState::primOpByKey(llvm::StringRef key) {
