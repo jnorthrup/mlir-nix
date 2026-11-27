@@ -280,8 +280,8 @@ Each merge, `gap-census.py --seal` on the new master and `--diff` against the pr
   schedules, mlir 55/0, prims 121, native-check 125/16/0), the seven Composite checks plain and sanitized on the Mac
   and on mlnix-os (its first run died with the VM, restarted by OrbStack at load ~200; the rerun passed), mlnix-os
   build-test (LLVM 22), mlnixci 51 PASS, son wrong 0, numbers-check 31,010,205 comparisons 0 mismatches.
-- queued on top, gated next (2026-11-27): the store index, sidx 8fd7eef cherry-picked as 1b96b68 on branch
-  gap/wave1-sidx (C++ 22,660 -> 22,659).  <stateDir>/info.trie: an append-only mapped file derived from the info files (still the truth, written as
+- wave 1 part 7 (2026-11-27, merged as fc2924b): the store index, sidx 8fd7eef as a1dbd3a (C++ 22,660 -> 22,659; wave 1
+  since a8d3ae3: 22,822 -> 22,659, -163).  <stateDir>/info.trie: an append-only mapped file derived from the info files (still the truth, written as
   before, so older binaries share the store), paths and references keyed by the hash part's first 64 bits, 256-way
   nodes over leaves sealed as pages of sorted deltas (restarts every 16 rows, a RAW fallback), records holding the info
   text; staleness by the directory's token and its entries' count and sum, flock between processes, another boot's
@@ -294,9 +294,15 @@ Each merge, `gap-census.py --seal` on the new master and `--diff` against the pr
   store-index check (system words, 40,000 page row sets, index seeds with damage and killed writers, no-stamp,
   no-lock, orphan, uncounted: 0 failures), 594 + 1,244 store commands old/new identical (the --big stores to 20,000
   paths and a 12,000-referrer hub).  The census pays for it: dialect ops 13.5% -> 12.7% of the product MLIR, bypass
-  53 -> 62 functions (nine StoreIndex functions loop outside the dialect: a sweep after the merge).
+  53 -> 62 functions (nine StoreIndex functions loop outside the dialect: lane swsi puts them in trikeshed forms).
+  Gates at a1dbd3a: mac-gates (lang 488/488 exact 231 on both schedules, mlir 55/0, prims 121, native-check 125/16/0),
+  the seven Composite checks plain and sanitized on the Mac, mlnix-os and Kali, build-test on mlnix-os and Kali (LLVM
+  22), mlnixci 51 PASS on both, son wrong 0, and the store-index check on Kali (x86_64: its first run off arm64): the
+  system words, pages, index seeds, no-stamp, no-lock, orphan, uncounted, kills, 594 store commands, 0 failures.
+  Instructions retired against part 6's build, outputs identical: nixos-toplevel 19.891 -> 19.800 G, nixpkgs-73
+  16.481 -> 16.489 G.
 
-## Where the C++ left is, and who holds it (1b96b68: 22,659 code lines)
+## Where the C++ left is, and who holds it (fc2924b: 22,659 code lines)
 
 Wave 1 has cut 0.7% of the C++.  Of an earlier wave that cut 0.6%, the user said "that's adversarial sandbagging", and
 their standing word is to hollow the C++ out to interfaces and constants, pushing it into the trikeshed dialect, new
@@ -305,7 +311,7 @@ dialects and the existing ones not yet used.  By role (scripts/gap-census.py sca
 | role | lines | held by |
 |---|---|---|
 | evaluator | 5,460 | another session, now (branch gaps/loop, worktree wt-gaps: Nix 2.35.4's forcing and error wording in lib/Eval/*, include/Nix/Eval.h, tools/mlnix.cpp); its biggest bodies: registerBuiltins 636, registerStoreBuiltins 203, derivationStrict 202, printStats 163, registerBoundary 103 (decision 4), Indexer::index 96, callFunction 86 |
-| MLIR's API | 3,926 | free, with a design first: the dialects' hand-written C++ (NixDialect 580, SonDialect 490, ConfixDialect 483, KursiveDialect 448) and the lowering (CursorLowering about 1,200).  The repository already defines its 105 primops' 11 dialects in IRDL (include/NixDialect/NixPrims.irdl.mlir); IRDL for the rest and PDL for the rewrite patterns are the unused dialects the user means; the lowering itself would lower into calls of a runtime written in MLIR (cluster_order's pattern) |
+| MLIR's API | 3,926 | free, with a design first.  By kind (scripts/mlirapi-kinds.py of the workspace skill, 3,999 lines with the dialect headers): lowering helpers and analyses 1,573, rewrite patterns 959, passes 435, verifiers 179, registration 147, parsers and printers 127, folders 88.  IRDL (as include/NixDialect/NixPrims.irdl.mlir already does for the 105 primops' 11 dialects) and PDL reach the verifiers, the assembly, the folders and the simplest patterns (about 400 lines); most of the rest builds a fixed algorithm with the C++ builder, which moves by lowering the op into calls of a runtime written in MLIR (cluster_order's pattern).  Lane `cxrt` (17:00, from fc2924b; brief scratch gap/cxrt-brief.md) does it for Confix's index, columns and unescape (278 lines) and writes the method down for CursorLowering (1,205 lines), which waits on lane g1land's files |
 | KIF/SUMO | 2,959 | decision 3 |
 | store | 2,682 | free: lanes `stb` (the build and add path) and `stf` (files, paths, hashes, prefetch), hollowing lib/Store to interfaces; the growth callbacks are lane g1land's |
 | checks | 2,270 | shrink with their subjects (the residue tools after each merge) |
