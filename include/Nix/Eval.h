@@ -786,6 +786,7 @@ struct EvalState {
   Frame *newFrameSlow(RegionInfo *ri, Frame *up);
 
   unsigned callDepth = 0;
+  unsigned callLimit = 0; // a call past it takes the checked path: settings.maxCallDepth, or 0 under --show-trace (callLambdaIn)
   unsigned tryLevel = 0;
   // By path, in crit-bit tries (Composite/Patricia.h): the keys share long prefixes, and are copied into the arena once, when new.
   composite::Patricia<const char *> srcToStore; // a source path's store path, an arena string: the context element of every copy

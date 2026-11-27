@@ -96,7 +96,7 @@ struct Options {
   composite::MutableSeries<composite::Text> includes;
   bool fromArgs = false, readStdin = false, evalOnly = false, parseOnly = false, strict = false;
   bool json = false, xml = false, raw = false, location = true, findFile = false;
-  bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false, showTrace = false;
+  bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false;
   bool emitMLIR = false, noOpt = false;
   composite::Text outLink = "result", addRoot;
   EvalSettings eval;
@@ -145,8 +145,8 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
       if (w == "pipe-operators") o.eval.pipeOperators = true;
       if (w == "parse-toml-timestamps") nixev::tomlTimestamps = true;
     });
-  } else if (arg == "--option") {
-    std::string_view n = next(), v = next();
+  } else if (arg == "--option" || arg == "--max-call-depth") { // a setting as --option NAME VALUE, or as Nix also takes it
+    std::string_view n = arg == "--option" ? next() : arg.substr(2), v = next();
     if (n == "max-call-depth") o.eval.maxCallDepth = toUnsigned(v);
     else if ((n == "extra-experimental-features" || n == "experimental-features") && v.find("pipe-operators") != std::string_view::npos)
       o.eval.pipeOperators = true;
@@ -570,7 +570,8 @@ int cmdStore(int argc, char **argv, int start) {
   std::string_view op;
   composite::MutableSeries<composite::Text> args;
   bool queryRefs = false, queryReqs = false, queryReferrers = false, queryDeriver = false, queryOutputs = false,
-       queryHash = false, querySize = false, includeOutputs = false, printInvalid = false;
+       queryHash = false, querySize = false, includeOutputs = false;
+  int gcPrint = 0; // --gc --print-dead 1, --print-live 2
   for (int i = start; i < argc; i++) {
     std::string_view a = argv[i];
     if (parseCommon(o, a, i, argc, argv)) continue;
@@ -586,7 +587,7 @@ int cmdStore(int argc, char **argv, int start) {
     else if (a == "--hash") queryHash = true;
     else if (a == "--size") querySize = true;
     else if (a == "--include-outputs") includeOutputs = true;
-    else if (a == "--print-dead" || a == "--print-live") printInvalid = true;
+    else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") {}
     else args.append(composite::Text(a));
   }
@@ -664,15 +665,15 @@ int cmdStore(int argc, char **argv, int start) {
       if (args.size() != 1) usage("--restore requires a path");
       nixstore::restorePath(absPath(args[0]), readStdin());
     } else if (op == "--gc") {
-      composite::MutableSeries<composite::Text> deleted;
-      store.collectGarbage(printInvalid, deleted);
-      for (auto &d : deleted) {
-        if (printInvalid) lineToStdout(d);
-        else lineToStdout(composite::cat("deleting '", d, "'"));
-      }
-      composite::Text count;
-      count.putUnsigned(deleted.size()).put(" store paths deleted");
-      nixsys::lineToStderr(count.data(), count.size());
+      composite::MutableSeries<composite::Text> deleted; // a sweep's paths, in its order; nothing is deleted when one prints
+      store.collectGarbage(gcPrint != 0, deleted);
+      // As nix-store prints them: --print-dead and --print-live the paths, sorted, on stdout; a sweep its paths on stderr
+      // and its count on stdout (Nix adds the bytes freed, which this store does not count).
+      nixstore::SortedSet dead(deleted.begin(), deleted.end()), live;
+      if (gcPrint == 2) for (auto &p : store.allValidPaths()) if (!dead.count(p)) live.insert(p);
+      if (gcPrint) for (auto &p : gcPrint == 2 ? live : dead) lineToStdout(p);
+      else for (auto &d : deleted) lineToStderr(composite::cat("deleting '", d, "'"));
+      if (!gcPrint) lineToStdout(composite::cat(deleted.size(), " store paths deleted"));
     } else if (op == "--delete") {
       for (auto &a : args) {
         composite::Text p = toStore(a);

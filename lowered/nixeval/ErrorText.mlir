@@ -12,8 +12,9 @@
 // (the first record's flags are 0), once the count (one for each trace printed, one for its position) has passed 3,
 // only a trace whose flags are 1 (addErrorContext's, Nix's TracePrint::Always) does.  One fold over the records finds
 // the first trace cut and the count; each record reads its fate from those two.
-// msg' is the message with seven spaces after each newline (a nested combineAll over its newline-ended segments;
-// kinds 0 and 3 take them with no indent).  [pos], when hasPos: "\n" + indent spaces (two more for a trace) + "at " + file
+// msg' is the message with the record's indent of spaces after each newline that a non-empty line follows (a nested
+// combineAll over its newline-ended segments: Nix's indent() of its whole text, every line chomped), for every kind.
+// [pos], when hasPos: "\n" + indent spaces (two more for a trace) + "at " + file
 // + ":" + line +
 // ":" + col + ":", then, when `with`, the code lines around `line` of `text` (a nested combineAll of four slots):
 // the text's lines are the windows between its newlines (trikeshed.where over the byte indices: one more line than
@@ -260,13 +261,13 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
     %bl0 = arith.select %k0, %four, %z : index
     %bl = arith.select %k3, %two, %bl0 : index
     %leadB = trikeshed.slice %blob[%bs, %bl] : !s -> !s
-    // the message, seven spaces after each newline for the error itself (kinds 1, 2)
+    // the message, each line after its first under the lead's width (the record's indent: Nix's indent() of its whole text,
+    // which chomps every line, so a line left empty stays empty)
     %mpp = llvm.inttoptr %mp : i64 to !llvm.ptr
     %msgd = func.call @et_desc(%mpp, %mn) : (!llvm.ptr, i64) -> !d
     %msgm = builtin.unrealized_conversion_cast %msgd : !d to !m
     %msg = builtin.unrealized_conversion_cast %msgm : !m to !s
-    %k12 = arith.ori %k1, %k2 : i1
-    %step = arith.select %k12, %seven, %z : index
+    %step = arith.index_cast %indent : i64 to index
     %mni = arith.index_cast %mn : i64 to index
     %midx = trikeshed.series %mni : !s64 {
     ^bb0(%q: index):
@@ -305,7 +306,18 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
       %starti = arith.index_cast %start : i64 to index
       %leni = arith.index_cast %len : i64 to index
       %seg = trikeshed.slice %msg[%starti, %leni] : !s -> !s
-      %indn = arith.select %ended, %step, %z : index
+      %more = arith.cmpi ult, %stop, %mn : i64
+      %nextEmpty = scf.if %more -> (i1) {
+        %stopi = arith.index_cast %stop : i64 to index
+        %nc = trikeshed.at %msg[%stopi] : !s, index -> i8
+        %nl2 = arith.cmpi eq, %nc, %nlc : i8
+        scf.yield %nl2 : i1
+      } else {
+        %t = arith.constant true
+        scf.yield %t : i1
+      }
+      %indn0 = arith.select %ended, %step, %z : index
+      %indn = arith.select %nextEmpty, %z, %indn0 : index
       %tail = trikeshed.series %indn : !s {
       ^bb0(%q: index):
         trikeshed.yield %spc : i8

@@ -459,22 +459,19 @@ void registerBuiltins(EvalState &state) {
     st.forceValue(*args[1], pos);
     v = *args[1];
   });
-  S.addPrimOp("__trace", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceValue(*args[0], pos);
-    if (args[0]->type == VType::String) st.printTrace(composite::cat("trace: ", args[0]->sv()));
-    else st.printTrace("trace: " + st.printValueForTrace(*args[0]));
-    st.forceValue(*args[1], pos);
-    v = *args[1];
-  });
-  S.addPrimOp("__traceVerbose", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    if (st.settings.traceVerbose) {
-      st.forceValue(*args[0], pos);
-      if (args[0]->type == VType::String) st.printTrace(composite::cat("trace: ", args[0]->sv()));
-      else st.printTrace("trace: " + st.printValueForTrace(*args[0]));
-    }
-    st.forceValue(*args[1], pos);
-    v = *args[1];
-  });
+  auto tracer = [&]<bool verbose>(const char *name, K<verbose>) { // traceVerbose traces only under --trace-verbose
+    S.addPrimOp(name, [](EvalState &st, A args, Value &v, PosPtr pos) {
+      if (!verbose || st.settings.traceVerbose) {
+        st.forceValue(*args[0], pos);
+        if (args[0]->type == VType::String) st.printTrace(composite::cat("trace: ", args[0]->sv()));
+        else st.printTrace("trace: " + st.printValueForTrace(*args[0]));
+      }
+      st.forceValue(*args[1], pos);
+      v = *args[1];
+    });
+  };
+  tracer("__trace", K<false>{});
+  tracer("__traceVerbose", K<true>{});
   S.addPrimOp("__warn", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto msg = st.forceString(*args[0], pos, "while evaluating the first argument; the message passed to builtins.warn");
     composite::Text line = composite::cat("evaluation warning: ", msg);
@@ -520,15 +517,16 @@ void registerBuiltins(EvalState &state) {
       std::string_view first = op == '+' ? "while evaluating the first argument of the addition"
                              : op == '-' ? "while evaluating the first argument of the subtraction"
                              : op == '*' ? "while evaluating the first argument of the multiplication"
-                                         : "while evaluating the first argument of the division";
+                                         : "while evaluating the first operand of the division";
       std::string_view second = op == '+' ? "while evaluating the second argument of the addition"
                               : op == '-' ? "while evaluating the second argument of the subtraction"
                               : op == '*' ? "while evaluating the second argument of the multiplication"
-                                          : "while evaluating the second argument of the division";
+                                          : "while evaluating the second operand of the division";
+      // Nix's div takes the divisor first, as a float, and refuses a zero before it looks at the dividend
+      if (op == '/' && st.forceFloat(b, pos, second) == 0) throw EvalError("division by zero", pos);
       if (a.type == VType::Float || b.type == VType::Float) {
         double x = st.forceFloat(a, pos, first);
         double y = st.forceFloat(b, pos, second);
-        if (op == '/' && y == 0) throw EvalError("division by zero", pos);
         st.mkFloat(v, op == '+' ? x + y : op == '-' ? x - y : op == '*' ? x * y : x / y);
         return;
       }

@@ -262,6 +262,7 @@ void EvalState::copyContext(const Value &v, NixStringContext &ctx) {
 
 EvalState::EvalState(EvalSettings st, nixstore::Store *store) : settings(std::move(st)), store(store) {
   statsEnabled = getenv("MLNIX_STATS") != nullptr;
+  callLimit = settings.showTrace ? 0 : settings.maxCallDepth;
   composite::todoSink = [](const char *what) { llvm::errs() << "TODO: " << what << "\n"; };
   settings.deferBodies = getenv("MLNIX_DEFER") != nullptr; // sea-of-nodes schedule: mint bodies on first call
   // The evaluator is single-threaded.  With threading enabled every attribute
@@ -566,7 +567,8 @@ void EvalState::warn(std::string_view msg) {
 // EvalState::typeOf is hollowed out to MLIR: lowered/nixeval/TypeOps.mlir, built into NixEval by lib/CMakeLists.txt.
 
 void EvalState::throwTypeError(const char *expected, Value &v, PosPtr pos, std::string_view ctx) {
-  TypeError e(cp::cat("expected ", expected, " but found ", showType(v), ": ", printValueForTrace(v)), pos);
+  std::string_view x = expected; // Nix's forceAttrs and forceList put the position on the context alone, the other forces on both
+  TypeError e(cp::cat("expected ", x, " but found ", showType(v), ": ", printValueForTrace(v)), x == "a set" || x == "a list" ? nullptr : pos);
   if (!ctx.empty()) e.addTrace(pos, cp::Text(ctx));
   throw e;
 }
@@ -1204,15 +1206,10 @@ RegionInfo *EvalState::infoOfSlow(nd::LambdaOp lam) {
 // Error paths: the messages are built here, in functions of their own, and the compiler decides what to inline.
 //===----------------------------------------------------------------------===//
 
-static cp::Text lambdaDesc(nd::LambdaOp lam) {
-  if (auto n = lam.getName()) return cp::cat("function '", *n, "'");
-  return "function 'anonymous lambda'";
-}
-[[noreturn]] static void throwMissingArg(nd::LambdaOp lam, llvm::StringRef formal, PosPtr pos) {
-  throw EvalError(cp::cat(lambdaDesc(lam), " called without required argument '", formal, "'"), pos).addTrace(nd::posOfOp(lam), "from call site");
-}
-[[noreturn]] static void throwUnexpectedArg(nd::LambdaOp lam, llvm::StringRef name, PosPtr pos) {
-  throw EvalError(cp::cat(lambdaDesc(lam), " called with unexpected argument '", name, "'"), pos).addTrace(nd::posOfOp(lam), "from call site");
+/// A call's argument that the formals refuse: at the lambda, as Nix has it, the call site its frame.
+[[noreturn]] static void throwArgError(nd::LambdaOp lam, const char *what, llvm::StringRef name, PosPtr pos) {
+  auto n = lam.getName();
+  throw EvalError(cp::cat("function '", n ? *n : llvm::StringRef("anonymous lambda"), what, name, "'"), nd::posOfOp(lam)).addTrace(pos, "from call site");
 }
 [[noreturn]] static void throwUndefinedVariable(const nixfe::Name &n, PosPtr pos) { throw EvalError(cp::cat("undefined variable '", n.str(), "'"), pos); }
 [[noreturn]] static void throwMissingFormal(const nixfe::Name &n, PosPtr pos) { throw EvalError(cp::cat("missing formal argument '", n.str(), "'"), pos); }
@@ -1234,10 +1231,10 @@ static cp::Text lambdaDesc(nd::LambdaOp lam) {
 void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out, PosPtr pos) {
   auto lam = cast<nd::LambdaOp>(fun.thunk.node->def);
   if (ri->hasFormals) { // what the formals are was read once, at indexing: the op's attributes are read here only at a first call and on errors
-    try {
-      forceAttrs(*arg, pos, "while evaluating the value passed for the lambda argument");
+    try { // Nix forces the argument at the lambda and names the call site
+      forceAttrs(*arg, nd::posOfOp(lam), "while evaluating the value passed for the lambda argument");
     } catch (EvalError &e) {
-      e.addTrace(nd::posOfOp(lam), cp::cat("while calling ", lambdaDesc(lam)));
+      if (pos) e.addTrace(pos, "from call site");
       throw;
     }
     if (ri->formalsOf != lam.getOperation()) {
@@ -1254,22 +1251,15 @@ void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out,
     for (uint32_t i = 0, n = ri->nFormals; i < n; i++) {
       if (arg->attrs->get(formalSyms[i])) nFound++;
       else if (!defs[i])
-        throwMissingArg(lam, cast<StringAttr>((*lam.getFormals())[i]).getValue(), pos);
+        throwArgError(lam, "' called without required argument '", cast<StringAttr>((*lam.getFormals())[i]).getValue(), pos);
     }
-    if (!ri->ellipsis && nFound != arg->attrs->size()) {
-      auto formals = *lam.getFormals();
-      for (auto &a : *arg->attrs) {
-        bool known = false;
-        for (Attribute fa : formals)
-          if (cast<StringAttr>(fa).getValue() == symbols[a.name]) { known = true; break; }
-        if (!known) throwUnexpectedArg(lam, symbols[a.name], pos);
-      }
-    }
+    if (!ri->ellipsis && nFound != arg->attrs->size())
+      for (auto &a : *arg->attrs) // the first argument that is none of the formals
+        if (!cp::fold(cp::series(formalSyms, ri->nFormals), false, [&](bool, Symbol s) { return s == a.name; }, [](bool k) { return k; }))
+          throwArgError(lam, "' called with unexpected argument '", symbols[a.name], pos);
   }
-  if (callDepth >= settings.maxCallDepth)
-    throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
   DepthGuard g(callDepth);
-  auto interpret = [&] {
+  auto interpret = [&]() __attribute__((always_inline)) { // both paths below inline it: a frame a call would cost every call
     if (stackFrameOK(ri)) {
       // a body of strict ops over its one argument: the frame is two words and the argument, on the stack
       alignas(Frame) char buf[sizeof(Frame) + sizeof(Value *)];
@@ -1284,6 +1274,18 @@ void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out,
     evalTail(f, ri->resultNode, out, pos);
     if (statsEnabled) [[unlikely]] statReturn(f);
   };
+  // One compare a call, the depth check's: past callLimit (the depth limit, or 0 under --show-trace) a call is checked, and
+  // when it fails gets Nix's two frames of a call.  A catch in every call would make every throw pay a rethrow a frame.
+  if (callDepth > callLimit) [[unlikely]] {
+    if (callDepth > settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
+    try {
+      return interpret();
+    } catch (EvalError &e) {
+      e.addTrace(nd::posOfOp(lam), lam.getName() ? cp::cat("while calling '", *lam.getName(), "'") : cp::Text("while calling anonymous lambda"));
+      if (pos) e.addTrace(pos, "from call site");
+      throw;
+    }
+  }
   interpret();
 }
 
