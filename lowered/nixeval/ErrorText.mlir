@@ -1,12 +1,17 @@
 // Eval.cpp's error text hollowed into trikeshed fill-drain: formatError and formatParseError are ONE entry,
 //   nixev_et_error(recs, n, into, cap) -> size (drained into `into` only when it fits cap)
-// a combineAll over records of 14 words {kind, msg, mn, label, ln, hasPos, file, fn, line, col, indent, with, text,
-// tn}, each record's text a combine of nested compositions:
+// a combineAll over records of 15 words {kind, msg, mn, label, ln, hasPos, file, fn, line, col, indent, with, text,
+// tn, flags}, each record's text a combine of nested compositions:
 //   kind 0, a trace:              "\n       … " msg [pos] "\n"
 //   kind 1, the error, no traces: "error: " msg' [pos]
-//   kind 2, the error after them: "\n       error: " msg' [pos]
+//   kind 2, the error after them: "\n       error: " msg' [pos]; as kind 1 when no trace prints
 //   kind 3, a parse error:        label ": " msg [pos]
-//   kind 4, the start of a trace list: "error:"
+//   kind 4, the start of a trace list: "error:", when a trace prints
+//   kind 5, the note that traces were cut: "\n       " msg "\n", when one was
+// Which traces print is Nix's showErrorInfo's rule (error.cc): a trace with no text never does; without --show-trace
+// (the first record's flags are 0), once the count (one for each trace printed, one for its position) has passed 3,
+// only a trace whose flags are 1 (addErrorContext's, Nix's TracePrint::Always) does.  One fold over the records finds
+// the first trace cut and the count; each record reads its fate from those two.
 // msg' is the message with seven spaces after each newline (a nested combineAll over its newline-ended segments;
 // kinds 0 and 3 take them with no indent).  [pos], when hasPos: "\n" + indent spaces (two more for a trace) + "at " + file
 // + ":" + line +
@@ -23,7 +28,8 @@
 !s64 = !trikeshed.series<i64>
 !m = memref<?xi8, strided<[1], offset: ?>>
 !d = !llvm.struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>
-!coords = !trikeshed.series<!trikeshed.twinpacked<i32>>
+!tp = !trikeshed.twinpacked<i32>
+!coords = !trikeshed.series<!tp>
 
 // "\n       error: " 0..15 ('\n' 0, "\n       " 0..8, "error: " 8..15, "error:" 8..14, ": " 13..15, ' ' 14),
 // "… " 15..19, "at " 19..22, ':' 22, '|' 23, "      |" 24..31, '^' 31
@@ -95,13 +101,32 @@ func.func private @et_blank(%ch: i8) -> i1 {
 
 // word w of record r
 func.func private @et_word(%recs: !llvm.ptr, %r: index, %w: i64) -> i64 {
-  %c14 = arith.constant 14 : i64
+  %c15 = arith.constant 15 : i64
   %r64 = arith.index_cast %r : index to i64
-  %base = arith.muli %r64, %c14 : i64
+  %base = arith.muli %r64, %c15 : i64
   %at = arith.addi %base, %w : i64
   %p = llvm.getelementptr %recs[%at] : (!llvm.ptr, i64) -> !llvm.ptr, i64
   %v = llvm.load %p : !llvm.ptr -> i64
   return %v : i64
+}
+
+// does record r, a trace, print: it has text, and it comes before the first trace cut or is flagged to print past it
+func.func private @et_shown(%recs: !llvm.ptr, %r: index, %cutAt: i32) -> i1 {
+  %c0 = arith.constant 0 : i64
+  %c2 = arith.constant 2 : i64
+  %c14 = arith.constant 14 : i64
+  %kind = func.call @et_word(%recs, %r, %c0) : (!llvm.ptr, index, i64) -> i64
+  %mn = func.call @et_word(%recs, %r, %c2) : (!llvm.ptr, index, i64) -> i64
+  %fl = func.call @et_word(%recs, %r, %c14) : (!llvm.ptr, index, i64) -> i64
+  %r32 = arith.index_cast %r : index to i32
+  %isT = arith.cmpi eq, %kind, %c0 : i64
+  %said = arith.cmpi ne, %mn, %c0 : i64
+  %before = arith.cmpi ult, %r32, %cutAt : i32
+  %always = arith.cmpi ne, %fl, %c0 : i64
+  %goes = arith.ori %before, %always : i1
+  %t1 = arith.andi %isT, %said : i1
+  %b = arith.andi %t1, %goes : i1
+  return %b : i1
 }
 
 func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64) -> i64 {
@@ -136,6 +161,7 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
   %c11 = arith.constant 11 : i64
   %c12 = arith.constant 12 : i64
   %c13 = arith.constant 13 : i64
+  %c14 = arith.constant 14 : i64
   %spc = arith.constant 32 : i8
   %nlc = arith.constant 10 : i8
   %bg = memref.get_global @et_blob : memref<32xi8>
@@ -143,6 +169,47 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
   %nlw = trikeshed.slice %blob[%z, %one] : !s -> !s
   %empty = trikeshed.slice %blob[%z, %z] : !s -> !s
   %ni = arith.index_cast %n : i64 to index
+  // the fold: (count, first trace cut, n when none), the cut taken before a trace is weighed, as Nix's loop does
+  %n32 = arith.trunci %n : i64 to i32
+  %zero32 = arith.constant 0 : i32
+  %one32 = arith.constant 1 : i32
+  %three32 = arith.constant 3 : i32
+  %fullw = func.call @et_word(%recs, %z, %c14) : (!llvm.ptr, index, i64) -> i64
+  %partial = arith.cmpi eq, %fullw, %c0 : i64
+  %ri = trikeshed.series %ni : !s64 {
+  ^bb0(%q: index):
+    %q64 = arith.index_cast %q : index to i64
+    trikeshed.yield %q64 : i64
+  }
+  %tally0 = trikeshed.j %zero32, %n32 : i32, i32 -> !tp
+  %tally = trikeshed.fold %ri, %tally0 : !s64, !tp -> !tp {
+  ^bb0(%acc: !tp, %q64: i64):
+    %cnt = trikeshed.first %acc : !tp -> i32
+    %cut0 = trikeshed.second %acc : !tp -> i32
+    %q = arith.index_cast %q64 : i64 to index
+    %qkind = func.call @et_word(%recs, %q, %c0) : (!llvm.ptr, index, i64) -> i64
+    %qpos = func.call @et_word(%recs, %q, %c5) : (!llvm.ptr, index, i64) -> i64
+    %isT = arith.cmpi eq, %qkind, %c0 : i64
+    %open = arith.cmpi eq, %cut0, %n32 : i32
+    %over = arith.cmpi ugt, %cnt, %three32 : i32
+    %h1 = arith.andi %isT, %open : i1
+    %h2 = arith.andi %h1, %partial : i1
+    %here = arith.andi %h2, %over : i1
+    %q32 = arith.trunci %q64 : i64 to i32
+    %cut1 = arith.select %here, %q32, %cut0 : i32
+    %goes = func.call @et_shown(%recs, %q, %cut1) : (!llvm.ptr, index, i32) -> i1
+    %hasq = arith.cmpi ne, %qpos, %c0 : i64
+    %w1 = arith.extui %hasq : i1 to i32
+    %w = arith.addi %one32, %w1 : i32
+    %more = arith.addi %cnt, %w : i32
+    %cnt1 = arith.select %goes, %more, %cnt : i32
+    %next = trikeshed.j %cnt1, %cut1 : i32, i32 -> !tp
+    trikeshed.yield %next : !tp
+  }
+  %printed = trikeshed.first %tally : !tp -> i32
+  %cutAt = trikeshed.second %tally : !tp -> i32
+  %any = arith.cmpi ugt, %printed, %zero32 : i32
+  %wasCut = arith.cmpi ne, %cutAt, %n32 : i32
   %all, %where = trikeshed.combineAll %ni : !s, !coords {
   ^bb0(%r: index):
     %kind = func.call @et_word(%recs, %r, %c0) : (!llvm.ptr, index, i64) -> i64
@@ -160,13 +227,27 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
     %tp = func.call @et_word(%recs, %r, %c12) : (!llvm.ptr, index, i64) -> i64
     %tn = func.call @et_word(%recs, %r, %c13) : (!llvm.ptr, index, i64) -> i64
     %k0 = arith.cmpi eq, %kind, %c0 : i64
-    %k1 = arith.cmpi eq, %kind, %c1 : i64
-    %k2 = arith.cmpi eq, %kind, %c2 : i64
+    %k1raw = arith.cmpi eq, %kind, %c1 : i64
+    %k2raw = arith.cmpi eq, %kind, %c2 : i64
     %k3 = arith.cmpi eq, %kind, %c3 : i64
-    // the lead: "\n       " "… " (0), "error: " (1), "\n       error: " (2), label ": " (3), "error:" (4)
-    %as01 = arith.select %k0, %z, %eight : index
+    // the error after traces is the error alone when none printed
+    %k2 = arith.andi %k2raw, %any : i1
+    %alone = arith.xori %k2raw, %k2 : i1
+    %k1 = arith.ori %k1raw, %alone : i1
+    // what prints: a trace by the fold's rule, the header when a trace does, the note when one was cut, the rest always
+    %k4 = arith.cmpi eq, %kind, %c4 : i64
+    %true = arith.constant true
+    %shownT = func.call @et_shown(%recs, %r, %cutAt) : (!llvm.ptr, index, i32) -> i1
+    %p0 = arith.select %k0, %shownT, %true : i1
+    %p4 = arith.select %k4, %any, %p0 : i1
+    // a note (kind 5) leads and ends as a trace does, with no "… " and no position
+    %k5 = arith.cmpi eq, %kind, %c5 : i64
+    %k05 = arith.ori %k0, %k5 : i1
+    %prints = arith.select %k5, %wasCut, %p4 : i1
+    // the lead: "\n       " "… " (0), "error: " (1), "\n       error: " (2), label ": " (3), "error:" (4), "\n       " (5)
+    %as01 = arith.select %k05, %z, %eight : index
     %as = arith.select %k2, %z, %as01 : index
-    %al0 = arith.select %k0, %eight, %six : index
+    %al0 = arith.select %k05, %eight, %six : index
     %al1 = arith.select %k1, %seven, %al0 : index
     %al = arith.select %k2, %i15, %al1 : index
     %leadBlob = trikeshed.slice %blob[%as, %al] : !s -> !s
@@ -385,10 +466,11 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
       %part = arith.select %isCaret, %caretOr, %lineOr : !s
       trikeshed.yield %part : !s
     }
-    // a trace ends its line
-    %trl = arith.select %k0, %one, %z : index
+    // a trace and a note end their line
+    %trl = arith.select %k05, %one, %z : index
     %trailer = trikeshed.slice %blob[%z, %trl] : !s -> !s
-    %rec = trikeshed.combine %leadA, %leadB, %body, %head, %lines, %trailer : !s, !s, !s, !s, !s, !s -> !s
+    %rec0 = trikeshed.combine %leadA, %leadB, %body, %head, %lines, %trailer : !s, !s, !s, !s, !s, !s -> !s
+    %rec = arith.select %prints, %rec0, %empty : !s
     trikeshed.yield %rec : !s
   }
   %sz = trikeshed.size %all : !s

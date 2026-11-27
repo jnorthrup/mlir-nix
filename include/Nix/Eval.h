@@ -353,6 +353,7 @@ static_assert(sizeof(Node) == 64, "a node is one cache line");
 struct Trace {
   PosPtr pos;
   composite::Text msg;
+  bool always = false; // shown past the cut without --show-trace: addErrorContext's (Nix's TracePrint::Always)
 };
 
 struct EvalError : std::exception {

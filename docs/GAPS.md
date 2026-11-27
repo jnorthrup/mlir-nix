@@ -21,15 +21,19 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | id | claim | evidence of the gap | measured by | status |
 |---|---|---|---|---|
 | B1 | mlnix is a drop-in for `nix-instantiate`, its output compared with Nix 2.35.4 (README); `run-lang-tests.py`'s *exact* is stderr too | at `eae7ad5`: exact 231/488 (semantic 488/488) on both schedules.  The expectations are 2.35.4's: Nix 2.35.4 in `nixref` meets 272 of the 273 eval-fail ones (the 273rd, eval-fail-infinite-recursion-lambda, overflows the container's stack).  Of the 257 misses, 141 differed in positions alone: 158 trace `at` lines indented 7 where Nix indents 9, and 220 positions printed where Nix prints none (a builtin's argument contexts and its own errors); throw and abort had no "while calling" frame | exact count, both schedules, semantic kept at 488/488, no exact case lost; full stderr of 145 failing expressions (gaps probe list) against Nix 2.35.4 | **closed** (pass 1): exact 342/488 |
-| B1d | as B1 | after pass 1, 146 misses.  By the gaps scripts' classes (over 147: they compare bytes, and eval-fail-toJSON-non-utf-8's stderr differs from Nix's only in invalid UTF-8 that run-lang-tests' replacement decoding makes equal): 37 differ in positions only, 110 in frames or messages (assert's explanation of an `==`, about 15 tests; the order a builtin forces its arguments: all, any, concatMap; wording: elemAt, the division's operands; missing argument contexts: bitAnd, bitOr, bitXor; duplicate frames not folded) | as B1 | open |
-| B1e | as B1, without `--show-trace` (what a user sees by default) | mlnix prints the bare message and no frame; Nix prints the frames until its count passes 3, then "(stack trace truncated; use '--show-trace' to show the full, detailed trace)".  145 probes without `--show-trace`, after pass 1: 4 identical to Nix 2.35.4 | the probe list's identical count with `--eval --strict` | open |
+| B1d | as B1 | after pass 1, 146 misses.  By the gaps scripts' classes (over 147: they compare bytes, and eval-fail-toJSON-non-utf-8's stderr differs from Nix's only in invalid UTF-8 that run-lang-tests' replacement decoding makes equal): 37 differ in positions only, 110 in frames or messages (the order a builtin forces its arguments: all, any, concatMap, groupBy, partition, zipAttrsWith, sort; wording: elemAt, the division's operands, compare's "values are" suffix; missing argument contexts: bitAnd, bitOr, bitXor, ceil, floor; readDir's errors; parse errors' expected-token lists).  B1f, B1g and B1h below are split out of it | as B1 | open |
+| B1e | as B1, without `--show-trace` (what a user sees by default) | mlnix printed the bare message and no frame; Nix prints the frames until its count passes 3, then "(stack trace truncated; use '--show-trace' to show the full, detailed trace)", and addErrorContext's frames past that; mlnix had no `--no-show-trace`.  145 probes without `--show-trace`, after pass 1: 4 identical to Nix 2.35.4 | the probe list's identical count with `--eval --strict`; eval-fail-addErrorContext-example (`--no-show-trace`) | **closed** (pass 2): 87/145 identical, none lost; exact 343/488 |
+| B1f | a lambda call's frames, as Nix prints them with `--show-trace` ("… from call site", "… while calling 'f'" or "anonymous lambda") | mlnix adds neither: 12 of the misses need them (eval-fail-mutual-recursion, duplicate-traces, scope-5, genList-3, foldlStrict-strict-op-application, ...) | as B1 | open |
+| B1g | Nix folds repeated frames: a frame equal to one shown before (position and text) is held, and a run of more than 5 prints as "(N duplicate frames omitted)" | mlnix prints every frame: eval-fail-toJSON-stack-overflow prints 10,000 frames where Nix prints 3 and "(9997 duplicate frames omitted)" | as B1 | open |
+| B1h | an `assert a == b` that fails says why, as Nix 2.35.4 does ("… while evaluating the condition of the assertion", "… while comparing attribute 'x'", the values that differ) | mlnix says "assertion '...' failed": 13 misses (eval-fail-assert-equal-*, assert-nested-bool) | as B1 | open |
 | B2 | the README's Tests list is how the suite is run | `native-check.py` (test/native, 141 cases), `fixbugs-check.py` (test/fixbugs, 27), `confix-corpus.py` (test/confix, 43 lexical hazards, plus the corpus) and the `scripts/*.cc` checks are in neither the README nor any harness of the repository (the gates live in the skill's mac-gates.sh); at `eae7ad5` they pass: 125 same / 16 refused / 0 wrong, 27/27, AGREE | each test directory under test/ named by a command in README's Tests | open |
 | B3 | the README's benchmark block (mlnix demand ×0.57 of Nix's time on nixos-toplevel) | the newest generation is from 2026-10-30 (`ed817cba8`); the README says itself that the work merged since has not been through the host | a generation by `scripts/kali-gen.sh` | **blocked**: the host is Kali, off this machine, and TRACKS.md says nothing leaves the machine.  B3b, a same-machine Linux baseline (mlnix in mlnix-os against Nix 2.35.4 in nixref, both under OrbStack), is open |
 | B4 | the dialect tests run | on the Mac 3 RUN lines are skipped: lean-checkers (nanoda_bin, con-leche, con-ron) and vampire are not installed here | `run-mlir-tests.py`'s skip count | **blocked**: the tools are on Kali (off machine); installing Lean's kernels and Vampire here is the maintainer's call |
-| B5 | TrikeShed `mlirMain` (14975ac91, 2026-11-01): "a module on stdin prints as mlnix-opt prints it (byte-identical on five mlir-nix tests)" | not re-checked since; and a TrikeShed checkout without `../mlir-nix` beside it builds macosMain without the cinterop and without `src/mlirMain`, silently (`build.gradle.kts`: `if (mlirNixLib.exists())`) | link `mlirMain.kexe` with `-PmlirNix.dir`, then mlnix-opt's and mlirMain's output on the test/mlir modules byte for byte | open; the silent skip is in `build.gradle.kts`, the core track's (t_f4cb1c62) |
+| B5 | TrikeShed `mlirMain` (14975ac91, 2026-11-01): "a module on stdin prints as mlnix-opt prints it (byte-identical on five mlir-nix tests)" | not re-checked since; and a TrikeShed checkout without `../mlir-nix` beside it built macosMain without the cinterop and without `src/mlirMain`, silently (`build.gradle.kts`: `if (mlirNixLib.exists())`) | link `mlirMain.kexe` with `-PmlirNix.dir`, then mlnix-opt's and mlirMain's output on the test/mlir modules byte for byte | open.  The silent skip went to its owner, the core track (t_f4cb1c62): on `goal/gaps-20261127` the configuration now says the cinterop, `src/mlirMain` and the executable are out of the build, and names `-PmlirNix.dir` (their row C04) |
 | B6 | `mlnix store --gc --print-live` prints the live paths, as `nix-store --gc --print-live` does | it prints the dead ones: tools/mlnix.cpp's flag scan reads `--print-live` as `--print-dead` (found by GAP-ANALYSIS's gc lane) | the roots' closure against the printed set on a synthetic store | open |
 | B7 | the main checkout's tree is committed work | `graal/` holds uncommitted changes since 2026-11-26 10:23 (Main.kt, Prims.kt; Serve.kt and Teleports.kt new) over TrikeShed's `borg.trikeshed.vm` (SubVmProtocol, Teleported) | `git status` of the main checkout | open: not this track's to commit; left untouched, owner unknown |
-| B8 | the Graal arm runs the language tests (`scripts/truffle-lang-tests.py`) | last counted 123/147 eval-okay at `3ab5025`; not counted at `eae7ad5` | its count | open |
+| B8 | the Graal arm runs the language tests (`scripts/truffle-lang-tests.py`) | counted at `f2737bf` (the main checkout's nix-truffle install, read only): 123/147 eval-okay identical, 13 not run (flags or postprocessing), as at `3ab5025`; of the 24 left, 21 are refusals of what the arm does not do yet (the builtins `__parseFlakeRef`, `__path`, `__findFile`, a path interpolated into a string, ...) and 3 print something else | its count | open |
+| B9 | a nix-truffle install holds its own copy of TrikeShed-jvm (the skill: a link into `~/.m2` makes the next `installDist` truncate the `~/.m2` jar to 0 bytes, as on 2026-11-25) | the main checkout's `graal/build/install/nix-truffle/lib/TrikeShed-jvm-0.1.0-SNAPSHOT.jar` was such a link since 2026-11-26 09:06 | `ls -la` of the install's lib, `cmp` with `~/.m2`'s jar | **closed** (pass 2): the link renamed `...jar.link-20261127` (off the classpath) and the jar copied in, byte-identical (578,577,036 bytes) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -79,3 +83,41 @@ gap a test already measured stayed out of every queue: the gates report semantic
 without a target.  Exact parity is a number every pass now tracks.  B1e was missed by the first look too: the language
 tests all run with `--show-trace`, so the default output (no trace at all) is not measured by them; only probes against
 reference Nix show it.
+
+### Pass 2 (2026-11-27, from `f2737bf`)
+
+Re-analysis on the new state: of the 146 misses left, the default output was the widest gap the first pass had not
+measured (B1e: 4 of 145 probes identical without `--show-trace`, the output every user sees), and one test carried it
+(eval-fail-addErrorContext-example, refused before evaluating: `--no-show-trace` was an unknown flag).  The rest split
+into B1d, B1f (lambda call frames, 12), B1g (repeated frames, the stack overflows) and B1h (assert's explanation, 13).
+
+Picked B1e.  Nix's rule (error.cc, showErrorInfo, at 2.35.4): traces print outermost first; a trace with no text never
+prints; without `--show-trace`, once the count (one for each trace printed, one more for its position) has passed 3,
+only a trace marked `TracePrint::Always` (addErrorContext's) prints, and the note "(stack trace truncated; ...)" follows.
+mlnix printed no trace at all without `--show-trace`.
+
+The fix puts the rule in ErrorText.mlir, not in C++: the bridge now hands every trace over (it handed none without
+`--show-trace`), with a note record (kind 5) and a flags word per record (a trace's 1: it prints past the cut; the
+header's 1: `--show-trace`).  One `trikeshed.fold` over the records carries the count and the first trace cut as a
+`trikeshed.j` pair; each record of the combineAll reads its fate from those two (`et_shown`), the header prints when a
+trace does, the note when one was cut, and the error after traces falls back to the bare form when none printed.
+`Trace` gained `always` (addErrorContext's frames set it); `--no-show-trace` is parsed; errorText asks the composition
+for its size instead of estimating it.  The C++ was paid for in tools/mlnix.cpp: the four copies of the command line's
+error ladder (ParseError, EvalError, the store's Error) are one `reportError`.  C++ 22,811 -> 22,808.
+native-check compared the first line of stderr, which is now the header "error:" when frames come first; it compares
+the `error: ` line (the message) instead, which the native program prints as its first line.
+
+Result (Mac): exact 342 -> 343 on both schedules (eval-fail-addErrorContext-example), none lost, semantic 488/488; the
+145 probes without `--show-trace`: 4 -> 87 identical to Nix 2.35.4, none lost; with `--show-trace` 87, unchanged; mlir
+53/0, prims 121/121, fixbugs 27/27, native-check 125/16/0 (it read 101/16/24 before its comparison moved to the message line), difftest 74/74, confix AGREE; the bench workloads' outputs unchanged (instr-ab.sh, 1 round: nixos-toplevel 19.57 / 19.77 G, nixpkgs-73 16.64 / 16.62 G old / new, inside the rounds' spread of pass 1).  Linux (mlnix-os, LLVM 22, src-wt26e234b): built in 161 s; mlir 52/0;
+lang 488/488, exact 343/488 on both schedules; prims 121/121; mlnixci 51 PASS.
+
+Also measured this pass: the Graal arm at `f2737bf`, 123/147 (B8, unchanged); and B9, a hazard closed outside git (the
+nix-truffle install's TrikeShed jar was a link into `~/.m2`).
+
+Analysis of the analysis: the first pass ranked B1e below B1's position classes because the language tests barely see
+it (one test); the probes against reference Nix are the instrument that sizes it, so they now run without
+`--show-trace` as well as with it.  Two of this pass's costs were found only by running everything: native-check's
+reliance on the old first line (24 cases went wrong until it read the message line), and the C++ ratchet, which a
+C++ implementation of the rule would have failed (+7 lines at its first cut); moving the rule into the MLIR and
+deduplicating the error ladder paid for it.

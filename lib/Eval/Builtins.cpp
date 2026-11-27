@@ -432,7 +432,7 @@ void registerBuiltins(EvalState &state) {
     } catch (EvalError &e) {
       NixStringContext ctx;
       auto msg = st.coerceToString(*args[0], ctx, false, false, pos);
-      e.addTrace(nullptr, composite::mv(msg));
+      e.traces.append({nullptr, composite::mv(msg), true});
       throw;
     }
   });

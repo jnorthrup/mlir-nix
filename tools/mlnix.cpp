@@ -126,8 +126,8 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
     o.attrPaths.append(composite::Text(next()));
   } else if (arg == "-E" || arg == "--expr") {
     o.fromArgs = true;
-  } else if (arg == "--show-trace") {
-    o.eval.showTrace = true;
+  } else if (arg == "--show-trace" || arg == "--no-show-trace") {
+    o.eval.showTrace = arg == "--show-trace";
   } else if (arg == "--trace-verbose") {
     o.eval.traceVerbose = true;
   } else if (arg == "--abort-on-warn") {
@@ -359,6 +359,21 @@ composite::Text lookupFileArg(EvalState &st, std::string_view s) {
 
 int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *store);
 
+/// In a handler: the error being handled, written as the command line writes each kind (with `st`'s sources and traces
+/// for an evaluation's), and the exit status 1.  Any other exception goes on up.
+int reportError(EvalState *st) {
+  try {
+    throw;
+  } catch (nixfe::ParseError &e) {
+    lineToStderr(formatParseError(e));
+  } catch (EvalError &e) {
+    lineToStderr(formatError(st, e));
+  } catch (nixstore::Error &e) {
+    lineToStderr(composite::cat("error: ", e.what()));
+  }
+  return 1;
+}
+
 int runEvalCommand(Options &o, bool build) {
   finishOptions(o);
   if (o.evalOnly && !o.readWrite) o.store.readOnly = true;
@@ -382,15 +397,8 @@ int runEvalCommand(Options &o, bool build) {
   EvalState &st = *stp;
   try {
     return runEvalCommandIn(o, build, st, store);
-  } catch (nixfe::ParseError &e) {
-    lineToStderr(formatParseError(e));
-    return 1;
-  } catch (EvalError &e) {
-    lineToStderr(formatError(&st, e));
-    return 1;
-  } catch (nixstore::Error &e) {
-    lineToStderr(composite::cat("error: ", e.what()));
-    return 1;
+  } catch (...) {
+    return reportError(&st);
   }
 }
 
@@ -696,9 +704,8 @@ int cmdStore(int argc, char **argv, int start) {
     } else {
       usage("no operation specified");
     }
-  } catch (nixstore::Error &e) {
-    lineToStderr(composite::cat("error: ", e.what()));
-    return 1;
+  } catch (...) {
+    return reportError(nullptr);
   }
   return 0;
 }
@@ -745,9 +752,8 @@ int cmdHash(int argc, char **argv, int start) {
                                                   : nixstore::hashPath(absPath(a), nullptr, algo).a;
       lineToStdout(sri ? h.to_string(nixstore::HashFormat::SRI, true) : h.to_string(fmt, false));
     }
-  } catch (nixstore::Error &e) {
-    lineToStderr(composite::cat("error: ", e.what()));
-    return 1;
+  } catch (...) {
+    return reportError(nullptr);
   }
   return 0;
 }
@@ -880,15 +886,8 @@ int main(int argc, char **argv) {
     rc = runWithLargeStack([&]() -> int {
       try {
         return realMain(argc, argv);
-      } catch (nixfe::ParseError &e) {
-        lineToStderr(formatParseError(e));
-        return 1;
-      } catch (EvalError &e) {
-        lineToStderr(formatError(nullptr, e));
-        return 1;
-      } catch (nixstore::Error &e) {
-        lineToStderr(composite::cat("error: ", e.what()));
-        return 1;
+      } catch (...) {
+        return reportError(nullptr);
       }
     });
   } catch (std::exception &e) {

@@ -1051,7 +1051,7 @@ void EvalState::fail(Value &v) {
 
 template <class E> [[noreturn]] static void throwCopy(const E &e) {
   E c(e.msg.clone(), e.pos);
-  for (const Trace &t : e.traces) c.traces.append(Trace{t.pos, t.msg.clone()});
+  for (const Trace &t : e.traces) c.traces.append(Trace{t.pos, t.msg.clone(), t.always});
   throw c;
 }
 
@@ -2795,9 +2795,9 @@ static cp::Text sourceFor(EvalState *state, std::string_view file) {
 
 // formatError and formatParseError are lowered/nixeval/ErrorText.mlir's nixev_et_error, one fill-drain over records: a
 // trace, the error or a parse error, its message and its position (with the code lines when its source is known).  The
-// bridge decodes the positions, reads the sources and sizes the room; every byte of the composition is made there.
+// bridge decodes the positions and reads the sources; which traces print, and every byte of the text, is decided there.
 struct ErrRec {
-  uint64_t kind; // 0 a trace, 1 the error, 2 the error after traces, 3 a parse error (label ": " message), 4 "error:"
+  uint64_t kind; // 0 a trace, 1 the error, 2 the error after traces, 3 a parse error (label ": " message), 4 "error:", 5 a note
   const char *msg;
   uint64_t mn;
   const char *label;
@@ -2805,35 +2805,36 @@ struct ErrRec {
   const char *file;
   uint64_t fn, line, col, indent, with;
   const char *text;
-  uint64_t tn;
+  uint64_t tn, flags; // flags: a trace's 1 prints past the cut; the header's (kind 4) 1 is --show-trace
 };
 extern "C" int64_t nixev_et_error(const ErrRec *recs, uint64_t n, char *into, uint64_t cap);
 
 static cp::Text errorText(const cp::MutableSeries<ErrRec> &rs) {
-  size_t room = 64;
-  for (const ErrRec &r : rs) room += 8 * r.mn + r.ln + r.fn + r.tn + 5 * r.indent + r.col + 128; // always enough
-  cp::Text out;
-  out.resize(room);
-  out.truncate(size_t(nixev_et_error(rs.data(), rs.size(), out.begin(), room)));
+  cp::Text out; // the composition's size first (into no room nothing is drained), then its bytes
+  out.resize(size_t(nixev_et_error(rs.data(), rs.size(), nullptr, 0)));
+  nixev_et_error(rs.data(), rs.size(), out.begin(), out.size());
   return out;
 }
 
 cp::Text formatError(EvalState *state, const EvalError &e) {
-  // Traces are printed outermost first, then the error; each position's source is read here and kept for the call.
-  size_t nt = state && state->settings.showTrace ? e.traces.size() : 0;
+  // The header, every trace outermost first, the note that traces were cut, then the error; each position's source is
+  // read here and kept for the call.
+  size_t nt = state ? e.traces.size() : 0;
   cp::MutableSeries<cp::Maybe<nd::SrcPos>> at;
   for (size_t i = nt; i > 0; i--) at.append(nd::decodePos(e.traces.begin()[i - 1].pos));
-  at.append(nd::decodePos(e.pos));
+  at.append(nullptr), at.append(nd::decodePos(e.pos)); // the note has no position
   cp::MutableSeries<cp::Text> srcs;
   for (auto &f : at) srcs.append(f ? sourceFor(state, f->file) : cp::Text());
   cp::MutableSeries<ErrRec> rs;
-  if (nt) rs.append(ErrRec{4});
-  for (size_t k = 0; k <= nt; k++) {
-    const cp::Text &m = k == nt ? e.msg : e.traces.begin()[nt - 1 - k].msg;
+  rs.append(ErrRec{.kind = 4, .flags = uint64_t(state && state->settings.showTrace)});
+  cp::Text note("(stack trace truncated; use '--show-trace' to show the full, detailed trace)");
+  for (size_t k = 0; k <= nt + 1; k++) {
+    const Trace *t = k < nt ? &e.traces.begin()[nt - 1 - k] : nullptr;
+    const cp::Text &m = t ? t->msg : k == nt ? note : e.msg;
     const auto &f = at.begin()[k];
     const cp::Text &src = srcs.begin()[k];
-    rs.append(ErrRec{k < nt ? 0u : nt ? 2u : 1u, m.data(), m.size(), nullptr, 0, f.has_value(), f ? f->file.data() : nullptr,
-                     f ? f->file.size() : 0, f ? f->line : 0, f ? f->col : 0, 7, !src.empty(), src.data(), src.size()});
+    rs.append(ErrRec{t ? 0u : k == nt ? 5u : 2u, m.data(), m.size(), nullptr, 0, f.has_value(), f ? f->file.data() : nullptr,
+                     f ? f->file.size() : 0, f ? f->line : 0, f ? f->col : 0, 7, !src.empty(), src.data(), src.size(), t && t->always});
   }
   return errorText(rs);
 }
