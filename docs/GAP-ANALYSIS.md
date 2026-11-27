@@ -365,6 +365,18 @@ the form timed out, so all five stand open.
    (16:00, from 1b96b68; brief scratch gap/g1land-brief.md) rebases G1, moves the parked JSON printer onto lanes as a
    single-pass writer and retires the growth callbacks, so that the wave's net stays at or below zero; it stops and
    reports the numbers if that cannot be done honestly.
+   Its first pass (17:15, branch gap/g1 645b557, wip): G1 rebased (copyRows over the drain lane's moveBlock: all 68
+   lowered modules identical to 1b96b68's but the two readers) and builtins.toJSON as lowered/nixeval/JsonWrite.mlir,
+   the whole walk in MLIR, pieces filled into a lane and drained once into room of the text's exact size
+   (printValueAsJSON's recursion, JsonOut::putInt and the jsonFloat wrapper gone: C++ -30).  The wave's net with it:
+   22,803, -19 since a8d3ae3: G1 paid inside its wave.  toJSON, instructions against 1b96b68: sets of 1e6 0.736, nested
+   0.863, strings 0.868, records 0.896, wide sets 0.922, small 0.985, int lists 0.997, deep 1.006.  fromJSON on the lane:
+   0.967 and 0.985 on two workloads, but 1.022 / 1.026 / 1.025 on lock files, a 300,000-member object and 2.4 M rows
+   (peak RSS +12 and +30 MB on the big ones): past the 2% bar, being attributed.  The growth callbacks stay: four size
+   once, and of the two that grow, nixstore_walk_room's lane prototype ran 1.027x on small graphs for a 2-line saving.
+   Its depth guard needs care at the merge: branch gaps/loop (another session) changes the C++ CallDepth this branch
+   deletes to Nix's addCallDepth (the depth compared before it counts); whoever merges second moves that rule into
+   JsonWrite.mlir's guard.
 2. **The scanners (G6).**  ConfixScan, LexScan, TomlScan and the readers are the largest bypass rows (confix_scan_nix
    944 non-dialect ops, lx_default 482, the TOML scan 204 + 115 + 74).  The standing rule: a scanner already merged is
    redone only on the user's word; regex goes only to combinators.  kursive2's lexer as a kursive grammar is proven
