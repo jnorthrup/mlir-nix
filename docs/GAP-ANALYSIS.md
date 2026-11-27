@@ -114,6 +114,27 @@ Declared with no lowering: `trikeshed.append`, `anchor`, `cell`, `resolve`, `rev
 
 Each gap names what it blocks and what closes it.  A child gap closes only after its root.
 
+Status at fc2924b (2026-11-27 17:30; the ledger has each merge):
+- G1: landed by lane g1land on branch gap/g1 inside the wave's ratchet (-19 since a8d3ae3, with the toJSON writer on a
+  lane); merges when fromJSON's 2.2-2.6% on three workloads is attributed or decided.
+- G2's root closed (part 6: a drain of plain elements is one memmove, the sorts' row moves are drains at parity);
+  `rows`/`cursorSelect` still do not lower.  G3a closed (Patricia, address arithmetic left), G3b closed (part 7, the
+  store index), G3c open (after G1: the address-keyed tables are the evaluator's, another session's files now).
+  G4a closed, G4b closed by measure, G4c closed (the store index's sealed pages are its first client).  G5 closed
+  (SHA-256, SHA-1, MD5 in MLIR).  G6 the user's word.  G7 partly (ciq, swci; mini-luci links no C++).  G8 another
+  session's files now (branch gaps/loop: Nix 2.35.4's forcing and error wording across lib/Eval, 811 lines changed).
+- New:
+  - **G9, the store's C++** (lib/Store 1,904 + its headers): lanes stb and stf hollow it to interfaces.
+  - **G10, MLIR's API C++** (3,926).  The lowerings that build a fixed algorithm with the C++ builder go into calls of
+    a runtime written in MLIR (cluster_order's pattern): lane cxrt on Confix's three (278 lines), then CursorLowering
+    (1,205) after G1 lands.  The unused upstream dialects' reach, read off the code: PDL takes the laws of j
+    (TrikeShedDialect's folds, TwinRouting's foldPairs: about 40 lines) and needs native constraints for the rest
+    (ForwardUnobservableIdentity's one-use and dialect tests); devirtualizePrims runs at evaluation time and was moved
+    off the pattern driver for 1.5% of the evaluator's cycles, so it stays a walk; eliminateDeadBindings and son's
+    passes (MustForce, defer, mint, release, export) are analyses over graph regions, which PDL and the transform dialect
+    do not express.  So G10's mass moves by the runtime method, not by PDL.
+  - **G11, the store index's bypass**: nine StoreIndex functions loop outside the dialect (lane swsi).
+
 - **G1, MutableSeries is not in the dialect** (root).  `append` and `anchor` have no lowering, and `append` has no count
   operand, so a growable series cannot be lowered without changing every cursor's ABI (the append lane, 2026-11-25).
   TrikeShed's answer is LaneTrie's: rows in fixed pages, a published count, a row that never moves; the fill is appends,
@@ -158,8 +179,10 @@ Each gap names what it blocks and what closes it.  A child gap closes only after
 - **G8, the eval core** (Eval.cpp 2,459 lines: dispatch, forcing, calls).  Either is lowered now (`eitherLeft/Right/Fold`,
   CmpOps' error channel), so a module can return its error and the bridge throw once; the dispatch itself waits on son
   ops the evaluator runs.
-- **What stays C++ by the recipe**: MLIR's API (dialects, passes, the lowering itself: lib/Dialect, CursorLowering.cpp),
-  the KIF tools (on the user's scope decision), registration tables, process and file I/O, Nix's error wording.
+- **What stays C++ by the recipe**: MLIR's API where it builds regions from an op's own region or analyses IR
+  (passes, verifiers, the type conversions), the KIF tools (on the user's scope decision), registration tables, Nix's
+  error wording (the evaluator's callbacks).  Retired from the list on 2026-11-27: process and file I/O (the store index
+  and mini-luci call the C library from MLIR, with per-system words) and the lowering of a fixed algorithm (G10).
 
 ## The queue
 
@@ -321,6 +344,21 @@ dialects and the existing ones not yet used.  By role (scripts/gap-census.py sca
 
 The old recipe kept "process and file I/O" in C++; the store index (libc from MLIR, with per-system words) and
 mini-luci (liburing from MLIR) retired it.
+
+The account at fc2924b, all 22,659 lines:
+
+| | lines | share |
+|---|---|---|
+| held by the user's decisions (KIF/SUMO 2,959, the parser 2,102) | 5,061 | 22% |
+| in another session's files now (the evaluator 5,460, tools/mlnix.cpp 821) | 6,281 | 28% |
+| in lanes (the store 2,682: stb, stf; Confix's lowerings 278: cxrt) | 2,960 | 13% |
+| queued behind a lane (CursorLowering 1,205: cxrt's method after G1) | 1,205 | 5% |
+| free, with only small levers (the rest of MLIR's API 2,443: passes and analyses; mlnix-parse, mlnix-opt and mlnix-c 301) | 2,744 | 12% |
+| shrinking with their subjects (the checks 2,270, the vocabulary 1,829: the residue tools after each merge) | 4,099 | 18% |
+| the rest (include/Nix's Arena, MLIRGen, Source, Confix and Name headers 303; tests 6) | 309 | 1% |
+
+Half of the C++ waits on the user's word or on another session's files.  Of the rest, the lanes carry the mass that
+moves; what is free beyond them is mostly passes and analyses on MLIR's API.
 
 ## Divergences found on the way (reported, not fixed)
 
