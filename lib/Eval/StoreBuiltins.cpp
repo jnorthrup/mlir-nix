@@ -564,7 +564,7 @@ void registerStoreBuiltins(EvalState &state) {
   S.addPrimOp("__storePath", [](EvalState &st, A args, Value &v, PosPtr pos) {
     if (st.settings.pureEval) throw EvalError("'builtins.storePath' is not allowed in pure evaluation mode", pos);
     NixStringContext ctx;
-    composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.storePath");
+    composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to 'builtins.storePath'");
     if (!nixstore::isInStore(st.store->storeDir(), p))
       throw EvalError(composite::cat("path '", p, "' is not in the Nix store"), pos);
     composite::Text sp = nixstore::toStorePath(st.store->storeDir(), p);

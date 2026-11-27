@@ -21,11 +21,12 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | id | claim | evidence of the gap | measured by | status |
 |---|---|---|---|---|
 | B1 | mlnix is a drop-in for `nix-instantiate`, its output compared with Nix 2.35.4 (README); `run-lang-tests.py`'s *exact* is stderr too | at `eae7ad5`: exact 231/488 (semantic 488/488) on both schedules.  The expectations are 2.35.4's: Nix 2.35.4 in `nixref` meets 272 of the 273 eval-fail ones (the 273rd, eval-fail-infinite-recursion-lambda, overflows the container's stack).  Of the 257 misses, 141 differed in positions alone: 158 trace `at` lines indented 7 where Nix indents 9, and 220 positions printed where Nix prints none (a builtin's argument contexts and its own errors); throw and abort had no "while calling" frame | exact count, both schedules, semantic kept at 488/488, no exact case lost; full stderr of 145 failing expressions (gaps probe list) against Nix 2.35.4 | **closed** (pass 1): exact 342/488 |
-| B1d | as B1 | after pass 1, 146 misses.  By the gaps scripts' classes (over 147: they compare bytes, and eval-fail-toJSON-non-utf-8's stderr differs from Nix's only in invalid UTF-8 that run-lang-tests' replacement decoding makes equal): 37 differ in positions only, 110 in frames or messages (the order a builtin forces its arguments: all, any, concatMap, groupBy, partition, zipAttrsWith, sort; wording: elemAt, the division's operands, compare's "values are" suffix; missing argument contexts: bitAnd, bitOr, bitXor, ceil, floor; readDir's errors; parse errors' expected-token lists).  B1f, B1g and B1h below are split out of it | as B1 | open |
+| B1d | as B1 | after pass 1, 146 misses; after pass 3, 131.  By the gaps scripts' classes (they compare bytes, and eval-fail-toJSON-non-utf-8's stderr differs from Nix's only in invalid UTF-8 that run-lang-tests' replacement decoding makes equal): at pass 1, 37 differed in positions only and 110 in frames or messages (the order a builtin forces its arguments: all, any, concatMap, groupBy, partition, zipAttrsWith, sort; wording: elemAt, the division's operands, compare's "values are" suffix; missing argument contexts: bitAnd, bitOr, bitXor, ceil, floor; readDir's errors; parse errors' expected-token lists).  B1f, B1g, B1h and B1i are split out of it; pass 3 closed 14 (match, split, head, tail, elemAt-1, storePath, substring ×2, ceil, floor, compareVersions ×2, splitVersion, sort-2) | as B1 | open |
 | B1e | as B1, without `--show-trace` (what a user sees by default) | mlnix printed the bare message and no frame; Nix prints the frames until its count passes 3, then "(stack trace truncated; use '--show-trace' to show the full, detailed trace)", and addErrorContext's frames past that; mlnix had no `--no-show-trace`.  145 probes without `--show-trace`, after pass 1: 4 identical to Nix 2.35.4 | the probe list's identical count with `--eval --strict`; eval-fail-addErrorContext-example (`--no-show-trace`) | **closed** (pass 2): 87/145 identical, none lost; exact 343/488 |
 | B1f | a lambda call's frames, as Nix prints them with `--show-trace` ("… from call site", "… while calling 'f'" or "anonymous lambda") | mlnix adds neither: 12 of the misses need them (eval-fail-mutual-recursion, duplicate-traces, scope-5, genList-3, foldlStrict-strict-op-application, ...) | as B1 | open |
 | B1g | Nix folds repeated frames: a frame equal to one shown before (position and text) is held, and a run of more than 5 prints as "(N duplicate frames omitted)" | mlnix prints every frame: eval-fail-toJSON-stack-overflow prints 10,000 frames where Nix prints 3 and "(9997 duplicate frames omitted)" | as B1 | open |
 | B1h | an `assert a == b` that fails says why, as Nix 2.35.4 does ("… while evaluating the condition of the assertion", "… while comparing attribute 'x'", the values that differ) | mlnix says "assertion '...' failed": 13 misses (eval-fail-assert-equal-*, assert-nested-bool) | as B1 | open |
+| B1i | elemAt out of bounds says "'builtins.elemAt' called with index N on a list of size M", as Nix does | mlnix says "list index N is out of bounds", and so does the LLVM arm, which copies mlnix's wording (graal/src/main/kotlin/borg/trikeshed/nixtruffle/Native.kt, its two elemAt paths): the two must change together, and nix-truffle's rebuild is a Gradle job | eval-fail-elemAt-2, -3; native-check's elemAt-oob, elemAt-neg, elemAt-list-oob | open: waits for a Gradle slot (pass 3 found two other tracks' Gradle jobs running) |
 | B2 | the README's Tests list is how the suite is run | `native-check.py` (test/native, 141 cases), `fixbugs-check.py` (test/fixbugs, 27), `confix-corpus.py` (test/confix, 43 lexical hazards, plus the corpus) and the `scripts/*.cc` checks are in neither the README nor any harness of the repository (the gates live in the skill's mac-gates.sh); at `eae7ad5` they pass: 125 same / 16 refused / 0 wrong, 27/27, AGREE | each test directory under test/ named by a command in README's Tests | open |
 | B3 | the README's benchmark block (mlnix demand ×0.57 of Nix's time on nixos-toplevel) | the newest generation is from 2026-10-30 (`ed817cba8`); the README says itself that the work merged since has not been through the host | a generation by `scripts/kali-gen.sh` | **blocked**: the host is Kali, off this machine, and TRACKS.md says nothing leaves the machine.  B3b, a same-machine Linux baseline (mlnix in mlnix-os against Nix 2.35.4 in nixref, both under OrbStack), is open |
 | B4 | the dialect tests run | on the Mac 3 RUN lines are skipped: lean-checkers (nanoda_bin, con-leche, con-ron) and vampire are not installed here | `run-mlir-tests.py`'s skip count | **blocked**: the tools are on Kali (off machine); installing Lean's kernels and Vampire here is the maintainer's call |
@@ -121,3 +122,37 @@ it (one test); the probes against reference Nix are the instrument that sizes it
 reliance on the old first line (24 cases went wrong until it read the message line), and the C++ ratchet, which a
 C++ implementation of the rule would have failed (+7 lines at its first cut); moving the rule into the MLIR and
 deduplicating the error ladder paid for it.
+
+### Pass 3 (2026-11-27, from `9f2a827`)
+
+Re-analysis: B1d's 110 frame and message misses were read against Nix 2.35.4's primops.cc one by one.  Most are a
+builtin forcing its arguments in another order, under another context, or saying its error in other words; each such
+fix is a string or a reordering, so a C++ cut had to come from the same code.  It did: Nix forces a string for the
+input of `match` and `split` (forceString), where mlnix coerced it (coerceToWindow into a scratch text).  With a
+string's own bytes always the input, `pieceOf` and `kursiveGroups` lost their copy-or-window test and the scratch
+parameter, and a path or a set is refused as Nix refuses it ("expected a string but found a set").
+
+Picked the batch of B1d fixes that cost no C++: match and split (the forcing); head, tail, elemAt and storePath (the
+quoted 'builtins.X' of Nix's contexts, and elemAt's index forced before its list, as Nix forces them); substring
+("negative start position in 'substring'"); ceil, floor, compareVersions and splitVersion (their argument contexts);
+sort ("the first argument passed to builtins.sort").  elemAt's bounds message ("'builtins.elemAt' called with index N on
+a list of size M") was made and taken back: the LLVM arm prints mlnix's old message (graal/.../Native.kt), native-check
+caught the 3 cases, and rebuilding nix-truffle needs a Gradle run while two other tracks' Gradle jobs hold the machine
+(TRACKS.md: one at a time).  It waits as B1i with its two tests.  Left for later batches, with their C++ cost measured:
+the function forced before the list in all, any, concatMap, groupBy, partition and zipAttrsWith (6 tests, a line each);
+bitAnd, bitOr and bitXor's contexts (6 tests); compare's "values are" (7 tests).
+
+Result (Mac): exact 343 -> 357 on both schedules (14 tests), none lost, semantic 488/488; the 145 probes against Nix
+2.35.4, with and without `--show-trace`: 87 -> 97 identical, none lost; mlir 53/0, prims 121/121, fixbugs 27/27,
+native-check 125/16/0 (122 in the full run, plus its 3 elemAt cases re-run once the message was taken back), difftest
+74/74, confix AGREE.  C++ 22,808 -> 22,806.  Linux (mlnix-os, LLVM 22, src-wt3d5039d, the tree committed): built in
+207 s; mlir 52/0; lang 488/488, exact 357/488 on both schedules; prims 121/121; mlnixci 51 PASS.  The bench workloads
+(instr-ab.sh, 1 round): outputs unchanged; instructions nixos-toplevel 19.94 G before, 20.06 G after, nixpkgs-73 16.74 G,
+16.73 G, inside the spread of 0.7 G that two rounds of one binary showed in pass 1.
+
+Analysis of the analysis: the two earlier passes changed the printer and the call path, where one rule moved a hundred
+tests; this one is the per-builtin tail, where each test is its own fix and the C++ ratchet, not the diagnosis, sets the
+pace.  What paid for it was a place where mlnix did more than Nix (a coercion Nix does not do), which is where to look
+for the next cuts: code that exists only because mlnix accepts more than Nix accepts.  The analysis also missed that a
+message is shared with the LLVM arm, whose emitter copies mlnix's wording: every message change now runs native-check
+before it is kept.

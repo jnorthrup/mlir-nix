@@ -216,30 +216,29 @@ template <class Walk> static ku::Result kursiveRun(const ku::Program &p, std::st
   }
 }
 
-/// A piece of the input of a match or a split: a window on its bytes when they are an arena string's, which stay; a copy when they are the
-/// text a coercion made in `scratch`.
+/// A piece of the input of a match or a split: a window on its bytes, which are a string value's (Nix forces a string there, so
+/// no coercion made them) and stay.
 /// The pieces of one split or match: equal pieces are one cell (a string has no identity Nix can see; kif.nix's tokens of
 /// sumo.full are 1.43 M pieces of 143 k texts).  The table lives for the one call.
 using PieceMemo = llvm::StringMap<Value *>;
-static Value *pieceOf(EvalState &st, std::string_view s, size_t b, size_t n, const composite::Text &scratch, PieceMemo *memo = nullptr) {
+static Value *pieceOf(EvalState &st, std::string_view s, size_t b, size_t n, PieceMemo *memo = nullptr) {
   std::string_view piece = s.substr(b, n);
   if (Value *v = st.sharedShortString(piece)) return v;
   if (memo) {
     auto [it, fresh] = memo->try_emplace(llvm::StringRef(piece.data(), piece.size()), nullptr);
     if (!fresh) return it->second;
-    return it->second = s.data() == scratch.data() ? st.newString(piece) : st.newStringWindow(piece);
+    return it->second = st.newStringWindow(piece);
   }
-  return s.data() == scratch.data() ? st.newString(piece) : st.newStringWindow(piece);
+  return st.newStringWindow(piece);
 }
 
 /// The groups of a walk's answer as Nix gives them: each group's text, or null where it took no part.
-static void kursiveGroups(EvalState &st, Value &v, const ku::Program &p, std::string_view s, const composite::Text &scratch,
-                          PieceMemo *memo = nullptr) {
+static void kursiveGroups(EvalState &st, Value &v, const ku::Program &p, std::string_view s, PieceMemo *memo = nullptr) {
   const uint32_t *best = kursiveScratch().best.data();
   st.mkList(v, p.groups |cp::j| [&](uint32_t i) -> Value * {
     uint32_t b = best[2 * (i + 1)], e = best[2 * (i + 1) + 1];
     if (b == ~0u || e == ~0u) return st.sharedNull();
-    return pieceOf(st, s, b, e - b, scratch, memo);
+    return pieceOf(st, s, b, e - b, memo);
   });
 }
 
@@ -567,7 +566,7 @@ void registerBuiltins(EvalState &state) {
     S.addPrimOp(name, [](EvalState &st, A args, Value &v, PosPtr pos) {
       st.forceValue(*args[0], pos);
       if (args[0]->type == VType::Int) { v = *args[0]; return; }
-      double d = st.forceFloat(*args[0], pos);
+      double d = st.forceFloat(*args[0], pos, up ? "while evaluating the first argument passed to builtins.ceil" : "while evaluating the first argument passed to builtins.floor");
       // The ceil/floor core, the range test and the cast are Rounding.mlir; the wording quotes the original float.
       int64_t r;
       if (!mlnix_round(up, d, &r))
@@ -593,7 +592,7 @@ void registerBuiltins(EvalState &state) {
   });
   S.addPrimOp("__substring", [](EvalState &st, A args, Value &v, PosPtr pos) {
     int64_t start = st.forceInt(*args[0], pos, "while evaluating the first argument (the start offset) passed to builtins.substring");
-    if (start < 0) throw EvalError("negative start position in substring", pos);
+    if (start < 0) throw EvalError("negative start position in 'substring'", pos);
     int64_t len = st.forceInt(*args[1], pos, "while evaluating the second argument (the substring length) passed to builtins.substring");
     st.forceValue(*args[2], pos);
     if (args[2]->type == VType::String) {
@@ -653,9 +652,8 @@ void registerBuiltins(EvalState &state) {
   S.addPrimOp("__match", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto re = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.match");
     const ku::Program &prog = kursiveOf(st, re, pos); // an invalid pattern throws before the input is evaluated
-    NixStringContext ctx;
-    composite::Text scratch;
-    auto s = composite::view(st.coerceToWindow(*args[1], ctx, false, true, pos, "while evaluating the second argument passed to builtins.match", scratch));
+    NixStringContext ctx; // Nix forces a string here (no path, no set): it coerces nothing
+    auto s = st.forceString(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.match");
     composite::Text &key = st.matchKey; // built in a buffer that is reused
     // The answer is a function of the pattern's bytes and the input's, and it is a value nothing writes (null, or a list of strings with no
     // context): a pair met before is answered from the memo, keyed by its content (more than half of the calls of a NixOS evaluation repeat
@@ -667,15 +665,14 @@ void registerBuiltins(EvalState &state) {
     // Kursive walks the pattern's program over the input's bytes where they lie: the groups are marks, and nothing is allocated.
     ku::Result r = kursiveRun(prog, re, pos, [&](ku::Scratch &k) { return ku::matchAll(prog, s.data(), uint32_t(s.size()), k); });
     if (r == ku::Result::NoMatch) st.mkNull(v);
-    else kursiveGroups(st, v, prog, s, scratch);
+    else kursiveGroups(st, v, prog, s);
     st.matchMemo.set(key.data(), key.size(), v, [&] { return st.keyText.copy(key.data(), key.size()); });
   });
   S.addPrimOp("__split", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto re = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.split");
     const ku::Program &prog = kursiveOf(st, re, pos);
     NixStringContext ctx;
-    composite::Text scratch;
-    auto s = composite::view(st.coerceToWindow(*args[1], ctx, false, true, pos, "while evaluating the second argument passed to builtins.split", scratch));
+    auto s = st.forceString(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.split");
     // std::cregex_iterator's walk: each match at the leftmost start that has one, the longest there; after an empty match, a non-empty one
     // at the same place, else the search goes on one byte later.  Between matches the text in between, and each match's groups.
     uint32_t n = uint32_t(s.size()), lastEnd = 0, from = 0;
@@ -692,24 +689,25 @@ void registerBuiltins(EvalState &state) {
       }
       const uint32_t *best = kursiveScratch().best.data();
       uint32_t ms = best[0], me = best[1];
-      out.append(pieceOf(st, s, lastEnd, ms - lastEnd, scratch, &memo));
+      out.append(pieceOf(st, s, lastEnd, ms - lastEnd, &memo));
       Value *groups = st.allocValue();
-      kursiveGroups(st, *groups, prog, s, scratch, &memo);
+      kursiveGroups(st, *groups, prog, s, &memo);
       out.append(groups);
       lastEnd = me;
       from = me;
       afterEmpty = ms == me;
       if (afterEmpty && me == n) break;
     }
-    out.append(pieceOf(st, s, lastEnd, n - lastEnd, scratch, &memo));
+    out.append(pieceOf(st, s, lastEnd, n - lastEnd, &memo));
     st.mkList(v, out);
   });
   S.addPrimOp("__compareVersions", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto a = st.forceStringNoCtx(*args[0], pos), b = st.forceStringNoCtx(*args[1], pos);
+    auto a = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.compareVersions");
+    auto b = st.forceStringNoCtx(*args[1], pos, "while evaluating the second argument passed to builtins.compareVersions");
     st.mkInt(v, nixev_ts_compare_versions(a.data(), int64_t(a.size()), b.data(), int64_t(b.size())));
   });
   S.addPrimOp("__splitVersion", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto ver = st.forceStringNoCtx(*args[0], pos);
+    auto ver = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.splitVersion");
     composite::MutableSeries<std::string_view> comps;
     int64_t n = int64_t(ver.size()), p = 0, s = 0, l = 0;
     while (p < n) {
@@ -916,22 +914,22 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_length(args[0], &v);
   });
   S.addPrimOp("__head", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceList(*args[0], pos, "while evaluating the first argument passed to builtins.head");
+    st.forceList(*args[0], pos, "while evaluating the first argument passed to 'builtins.head'");
     if (!args[0]->listSize()) throw EvalError("'builtins.head' called on an empty list", pos);
     Value *e = args[0]->list.elems[0];
     st.forceValue(*e, pos);
     v = *e;
   });
   S.addPrimOp("__tail", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceList(*args[0], pos, "while evaluating the first argument passed to builtins.tail");
+    st.forceList(*args[0], pos, "while evaluating the first argument passed to 'builtins.tail'");
     if (!args[0]->listSize()) throw EvalError("'builtins.tail' called on an empty list", pos);
     size_t n = args[0]->listSize() - 1;
     Value **src = args[0]->list.elems;
     st.mkList(v, cp::series(src + 1, n));
   });
   S.addPrimOp("__elemAt", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceList(*args[0], pos, "while evaluating the first argument passed to builtins.elemAt");
-    int64_t n = st.forceInt(*args[1], pos, "while evaluating the second argument passed to builtins.elemAt");
+    int64_t n = st.forceInt(*args[1], pos, "while evaluating the second argument passed to 'builtins.elemAt'"); // Nix's order
+    st.forceList(*args[0], pos, "while evaluating the first argument passed to 'builtins.elemAt'");
     if (n < 0 || (uint64_t)n >= args[0]->listSize())
       throw EvalError(composite::cat("list index ", n, " is out of bounds"), pos);
     nixev_ts_elemAt(&st, args[0], n, &v, pos);
@@ -987,7 +985,7 @@ void registerBuiltins(EvalState &state) {
     size_t n = args[1]->listSize();
     for (size_t k = 0; k < n; k++) st.forceValue(*args[1]->list.elems[k], pos);
     if (n == 0) { v = *args[1]; return; }
-    st.forceFunction(*args[0], pos, "while evaluating the sorting function passed to builtins.sort");
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.sort");
     // Fast path for __lessThan.
     bool isLessThan = args[0]->type == VType::PrimOp && args[0]->primOp->name == "lessThan";
     // The argument's cells are const and read where they lie: trikeshed.sorted drains them into the result list.
