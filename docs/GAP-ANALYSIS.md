@@ -360,6 +360,20 @@ The account at fc2924b, all 22,659 lines:
 Half of the C++ waits on the user's word or on another session's files.  Of the rest, the lanes carry the mass that
 moves; what is free beyond them is mostly passes and analyses on MLIR's API.
 
+In flight, simulated at 17:55 (the workspace skill's scripts/integrate-sim.sh: the five lanes' heads stacked on fc2924b,
+each with its own merge base, all clean): stb 9480191, stf 9fb2cf8, cxrt 6184558, g1 b22a5dd, swsi 77340ed together
+take the C++ to 22,056 (-603 on master, -766 since a8d3ae3: 3.4% of the wave's base, against 0.7% merged so far).  The
+census of the same tree finds the price: the bypass 62 -> 70 functions (6,304 -> 6,621 ops), the dialect share 12.7% ->
+12.3% (lowered/nixstore 12.4% -> 11.2%).  Eleven new rows: StoreRun's nixsb_build 108 and sbr_args 40, StoreWalks'
+sbw_copy 88, sbw_scan 62, sbw_canon 55 and sbw_roots 31 (stb); FileOps' nixstore_fs_read 93, fs_list 56 and
+nixstore_fs_write 37, HashOps' nixstore_ts_hashfile 47 (stf); JsonWrite's jw_list 37 (g1).  Three rows left it
+(JsonRead's confix_scan_checked and js_reify on the lane, StoreIndex's nxsi_index by swsi).  Both store lanes were
+steered at 17:55 to put their scans, copies and record reads in trikeshed forms before they report (effectful loops stay
+scf), each within 2% by instructions.  Against the other session's branch (gaps/loop at 27c5ab1), the stack conflicts in
+lib/Eval/Formats.cpp (g1: the depth guard) and lib/Store/Hash.cpp and StorePaths.cpp (stf: gaps/loop's ENOENT wording
+for readFile and hashFile, and typeOf/typeName moved and declared in Store.h); stf keeps each moved wording in one place
+and names it in its commits.
+
 ## Divergences found on the way (reported, not fixed)
 
 - `mlnix store --gc --print-live` prints the dead paths: tools/mlnix.cpp (cmdStore's flag scan, 0d02917 L581) reads
