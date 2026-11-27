@@ -47,7 +47,8 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B19 | a strict primop's error while forcing an argument carries the argument's context, as Nix's does | the evaluator forces a strict primop's operands before it runs it (NixPrims' `nix.strict`), under the "while calling" frame but without the argument's context: `builtins.bitAnd (throw "x") 1` lacks "… while evaluating the first argument passed to builtins.bitAnd" | the probes | open: the context would have to be declared with the operand |
 | B20 | readFile and hashFile of a missing path say Nix's "path '...' does not exist" | mlnix says the OS's "opening file '...': No such file or directory" | scratch gaps/probes-p7.txt, nixref | open |
 | B21 | convertHash's SRI error says Nix's "invalid SRI hash 'bad', length 2 != expected length 32" | mlnix says "invalid SRI hash 'sha256-bad'" | as B20 | open |
-| B22 | a stack overflow in forceValueDeep carries the position of the value being forced, as Nix's (addCallDepth(v.determinePos(noPos)): a set's own position, a lambda's) | mlnix's walk throws with no position: eval-fail-deepseq-stack-overflow lacks the "at ...:5:28:" block | that test | open: mlnix keeps no position on a set's Bindings |
+| B22 | a stack overflow in forceValueDeep carries the position of the value being forced, as Nix's (addCallDepth(v.determinePos(noPos)): a set's own position, a lambda's) | mlnix's walk throws with no position: eval-fail-deepseq-stack-overflow lacks the "at ...:5:28:" block | that test | open: mlnix keeps no position on a set's Bindings (B25) |
+| B25 | a value's position where Nix keeps one (Value::determinePos: a set's Bindings carry `pos`, a blackholed thunk is still its expression) | mlnix's Bindings have no position, and a cell marked Blackhole has lost its node: infinite recursion is reported at the forcing site (eval-fail-blackhole, eval-fail-recursion), a deep force's overflow at none (B22) | those 3 tests | open: a word of every Bindings, or the node kept beside the Blackhole tag; both are memory on every set or cell, to be measured |
 | B23 | `derivation` and `<nix/fetchurl.nix>` are Nix's own text, as lib/Corepkgs files | they were C++ raw strings (Builtins.cpp, Eval.cpp), Nix's derivation.nix without its 28-line doc comment, so an error in them named lines 28 too early | eval-fail-derivation-structuredAttrs-stack-overflow; C++ lines | **closed** (pass 9): lib/Corepkgs/derivation-internal.nix and fetchurl.nix, byte-identical to Nix 2.35.4's, at Nix's line numbers; C++ -105 |
 | B24 | the call depth is counted as Nix counts it (addCallDepth: compared before counted, in every callFunction, a builtin's too, and in forceValueDeep's and toJSON's walks) | mlnix compared one call early in callLambdaIn, counted no builtin, compared with >= in forceValueDeep: 3 of 8 depth probes (scratch gaps/probes-depth2.txt) gave Nix's least --max-call-depth | those probes against Nix 2.35.4 | **closed** (pass 9): 8 of 8 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
@@ -372,3 +373,28 @@ measured once against Nix, settled it in one step; reading Nix's code had given 
 Result (Mac): exact 415 -> 418 on both schedules (mapAttrs-2, -3, -4), none lost, semantic 488/488, fixbugs 27/27; C++
 +0.  Then master (fc2924b: GAP-ANALYSIS wave 1, parts 6 and 7, SHA-256 in MLIR and the store index as a trie CAS) merged
 into gaps/loop (no file in common); the merged tree's gates are in the merge commit's message.
+
+### Pass 11 (2026-11-27, from the merge `ed8bf76`): Nix's evalBool, `//`'s order, determinePos
+
+- Nix's evalBool and evalAttrs put their context on ANY error the operand throws (a try around the evaluation), not
+  only on the type error: `!(throw "x")` says "… in the argument of the not operator" first, and so do `a <= b` and
+  `a >= b`, which Nix desugars to `!(b < a)` and `!(a < b)`.  mlnix forced the operand and put the context on the type
+  error alone.  One `evalBool` helper now serves if, assert, not, &&, || and ->; a not is at its operand's position, as
+  Nix's ExprOpNot (its getPos()).
+- `//` evaluates its right operand first (Nix's evalForUpdate), each side under the evalAttrs rule; the type error
+  itself carries no position.
+- `determinePos` (Nix's Value::determinePos, for what mlnix keeps: a lambda's own position, an application's function's,
+  else the given one; a set keeps none in mlnix): concatMap forces the function's result at it.  Not reachable yet:
+  infinite recursion at the blackholed cell's position (eval-fail-blackhole, eval-fail-recursion) and deepseq's
+  overflow at the forced set's (B22), as a blackholed cell has lost its node and a set its position (B25).
+- Paid for by derivationStrict's three store-error ladders (a hash, a fixed path, the write): one catch of a store's
+  error at its end, framed as its evaluation errors are.
+
+Result (Mac): exact 418 -> 423 on both schedules (concatMap-3, -4, not-throws, sort-5, -6), none lost, semantic 488/488,
+fixbugs 27/27; C++ 22,530 -> 22,529.  The throw microbenchmark 36.75 -> 35.03 G instructions (-4.7%: a condition's
+forceBool no longer wraps a try when it has no context of its own); mlir 55/0, prims 121/121, native-check 125/16/0,
+confix AGREE.  The bench workloads (instr-ab.sh, 3 rounds alternating, against the merge): outputs unchanged;
+nixos-toplevel 20.12 -> 19.98 G, nixpkgs-73 16.71 -> 16.73 G, inside the spread.  Linux (mlnix-os, LLVM 22,
+src-wte736abd, the tree committed; one OrbStack session, stopped after): built in 174 s; mlir 54/0; lang 488/488, exact
+423/488 on both schedules; prims 121/121; mlnixci 51 PASS; difftest 74/74; the 145 probes against Nix 2.35.4, with and
+without `--show-trace`: 115 -> 118 identical, none lost.

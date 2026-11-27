@@ -1801,10 +1801,15 @@ void evalSelect(EvalState &st, Node *n, Frame *env, Value &out) {
   copyFrom(st, cur, out, pos);
 }
 
+// Nix's evalBool: a condition's or operand's context goes on any error its evaluation throws, not only on its type error
+static bool evalBool(EvalState &st, Frame *env, Node *v, PosPtr pos, const char *ctx) {
+  Value t;
+  try { return st.forceBool(st.operand(env, v, t), pos, ""); } catch (EvalError &e) { e.addTrace(pos, cp::Text(ctx)); throw; }
+}
+
 void evalIf(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value tc;
   PosPtr pos = n->pos();
-  bool c = st.forceBool(st.operand(env, n->operands[0], tc), pos, "while evaluating a branch condition");
+  bool c = evalBool(st, env, n->operands[0], pos, "while evaluating a branch condition");
   st.evalTail(env, n->operands[c ? 1 : 2], out, pos);
 }
 
@@ -1845,35 +1850,37 @@ void evalList(EvalState &st, Node *n, Frame *env, Value &out) { st.mkList(out, n
 void evalString(EvalState &st, Node *n, Frame *, Value &out) { st.mkStringWindow(out, cast<nd::StringOp>(n->def).getValue().str()); }
 
 void evalAnd(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value t1, t2;
   PosPtr pos = n->pos();
-  if (!st.forceBool(st.operand(env, n->operands[0], t1), pos, "in the left operand of the AND (&&) operator")) return st.mkBool(out, false);
-  st.mkBool(out, st.forceBool(st.operand(env, n->operands[1], t2), pos, "in the right operand of the AND (&&) operator"));
+  if (!evalBool(st, env, n->operands[0], pos, "in the left operand of the AND (&&) operator")) return st.mkBool(out, false);
+  st.mkBool(out, evalBool(st, env, n->operands[1], pos, "in the right operand of the AND (&&) operator"));
 }
 void evalOr(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value t1, t2;
   PosPtr pos = n->pos();
-  if (st.forceBool(st.operand(env, n->operands[0], t1), pos, "in the left operand of the OR (||) operator")) return st.mkBool(out, true);
-  st.mkBool(out, st.forceBool(st.operand(env, n->operands[1], t2), pos, "in the right operand of the OR (||) operator"));
+  if (evalBool(st, env, n->operands[0], pos, "in the left operand of the OR (||) operator")) return st.mkBool(out, true);
+  st.mkBool(out, evalBool(st, env, n->operands[1], pos, "in the right operand of the OR (||) operator"));
 }
 void evalImpl(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value t1, t2;
   PosPtr pos = n->pos();
-  if (!st.forceBool(st.operand(env, n->operands[0], t1), pos, "in the left operand of the IMPL (->) operator")) return st.mkBool(out, true);
-  st.mkBool(out, st.forceBool(st.operand(env, n->operands[1], t2), pos, "in the right operand of the IMPL (->) operator"));
+  if (!evalBool(st, env, n->operands[0], pos, "in the left operand of the IMPL (->) operator")) return st.mkBool(out, true);
+  st.mkBool(out, evalBool(st, env, n->operands[1], pos, "in the right operand of the IMPL (->) operator"));
 }
 void evalNot(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value t;
-  st.mkBool(out, !st.forceBool(st.operand(env, n->operands[0], t), n->pos(), "in the argument of the not operator"));
+  st.mkBool(out, !evalBool(st, env, n->operands[0], n->pos(), "in the argument of the not operator"));
 }
 
 void evalUpdate(EvalState &st, Node *n, Frame *env, Value &out) {
+  // Nix's evalForUpdate: the right operand first, each forced as Nix's evalAttrs does (its context on any error)
   Value tl, tr;
   PosPtr pos = n->pos();
-  Value *l = &st.operand(env, n->operands[0], tl);
-  st.forceAttrs(*l, pos, "in the left operand of the update (//) operator");
-  Value *r = &st.operand(env, n->operands[1], tr);
-  st.forceAttrs(*r, pos, "in the right operand of the update (//) operator");
+  auto side = [&](unsigned k, Value &t, const char *ctx) -> Value * {
+    try {
+      Value *x = &st.operand(env, n->operands[k], t);
+      st.forceAttrs(*x, nullptr, "");
+      return x;
+    } catch (EvalError &e) { e.addTrace(pos, cp::Text(ctx)); throw; }
+  };
+  Value *r = side(1, tr, "in the right operand of the update (//) operator");
+  Value *l = side(0, tl, "in the left operand of the update (//) operator");
   if (l->attrs->empty()) { out = *r; return; }
   if (r->attrs->empty()) { out = *l; return; }
   st.mkAttrs(out, st.updateAttrs(l->attrs, r->attrs));
@@ -1916,9 +1923,8 @@ void evalWithVar(EvalState &st, Node *n, Frame *env, Value &out) {
 }
 
 void evalAssert(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value tc;
   PosPtr pos = n->pos();
-  bool c = st.forceBool(st.operand(env, n->operands[0], tc), pos, "in the condition of the assert statement");
+  bool c = evalBool(st, env, n->operands[0], pos, "in the condition of the assert statement");
   if (!c) throwAssertFailed(cast<nd::AssertOp>(n->def), pos);
   st.evalTail(env, n->operands[1], out, pos);
 }

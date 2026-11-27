@@ -1839,7 +1839,8 @@ struct Parser {
     Pos pos = cur().pos;
     if (atChar('!')) {
       take();
-      lhs = not_(pos, parseOp(P_NOT));
+      Node e = parseOp(P_NOT);
+      lhs = not_(e.pos, std::move(e)); // Nix's ExprOpNot is at its operand's position (moving a Node leaves its trivial Pos)
     } else if (atChar('-')) {
       take();
       Node zero = intLit(0, Pos{});

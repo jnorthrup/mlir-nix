@@ -131,7 +131,8 @@ void nixev_concatmap_part(TsConcatMap *cm, int64_t k, Value *x, void **elems, in
   Value *r = size_t(k) < cm->rs.size() ? cm->rs[uint32_t(k)] : nullptr;
   if (!r) {
     r = cm->st->allocValue(); cm->st->callFunction(*cm->f, *x, *r, cm->pos);
-    cm->st->forceList(*r, cm->pos, "while evaluating the return value of the function passed to builtins.concatMap"); cm->rs.append(r);
+    cm->st->forceList(*r, cm->st->determinePos(*r, cm->st->determinePos(*cm->f, cm->pos)),
+                      "while evaluating the return value of the function passed to builtins.concatMap"); cm->rs.append(r);
   }
   *elems = r->list.elems; *n = int64_t(r->listSize());
 }

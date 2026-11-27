@@ -218,23 +218,14 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
     if (outputHash) {
       if (outputs.size() != 1 || *outputs.begin() != "out") throw fail(DM_MULTI);
       composite::Text warning;
-      nixstore::Hash h;
-      try {
-        h = nixstore::parseHashAllowEmpty(*outputHash, outputHashAlgo, &warning);
-      } catch (nixstore::Error &e) {
-        throw EvalError(e.what(), pos);
-      }
+      nixstore::Hash h = nixstore::parseHashAllowEmpty(*outputHash, outputHashAlgo, &warning);
       if (!warning.empty()) st.warn(warning);
       nixstore::DerivationOutput o;
       o.kind = nixstore::DerivationOutput::CAFixed;
       o.method = ingestionMethod.value_or(nixstore::FileIngestionMethod::Flat);
       o.hash = h;
       o.hashAlgo = h.algo;
-      try {
-        o.path = o.fixedPath(st.store->storeDir(), drvName, "out");
-      } catch (nixstore::Error &e) {
-        throw EvalError(e.what(), pos);
-      }
+      o.path = o.fixedPath(st.store->storeDir(), drvName, "out");
       drv.env["out"] = o.path.clone();
       drv.outputs["out"] = o;
     } else {
@@ -251,14 +242,10 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
     if (const composite::Text *same = st.store->sameDerivation(drv, fingerprint)) {
       drvPath = same->clone();
     } else {
-      try {
-        if (!outputHash) st.store->fillInOutputPaths(drv, &moduloInputs);
-        drvPath = st.store->writeDerivation(std::move(drv));
-        st.store->rememberDerivation(fingerprint, drvPath);
-        if (!outputHash) st.store->hashLater(drvPath, std::move(moduloInputs)); // its modulo hash, for its dependents, made off this thread
-      } catch (nixstore::Error &e) {
-        throw EvalError(e.what(), pos);
-      }
+      if (!outputHash) st.store->fillInOutputPaths(drv, &moduloInputs);
+      drvPath = st.store->writeDerivation(std::move(drv));
+      st.store->rememberDerivation(fingerprint, drvPath);
+      if (!outputHash) st.store->hashLater(drvPath, std::move(moduloInputs)); // its modulo hash, for its dependents, made off this thread
     }
     EvalState::BindingsBuilder bb(st);
     st.mkString(bb.alloc(st.s.drvPath), drvPath, NixStringContext{st.copyString(drvMsg(DM_DRVCTX, drvPath))});
@@ -267,6 +254,10 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
   } catch (EvalError &e) {
     e.addTrace(nullptr, drvMsg(DM_DRV, drvName, st.showPos(st.positionOf(*nameAttr))));
     throw;
+  } catch (nixstore::Error &se) { // a store's error (a hash, a path, the derivation's write): an evaluation error at the call, framed
+    EvalError e(se.what(), pos);
+    e.addTrace(nullptr, drvMsg(DM_DRV, drvName, st.showPos(st.positionOf(*nameAttr))));
+    throw e;
   }
 }
 

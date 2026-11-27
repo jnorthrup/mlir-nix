@@ -588,6 +588,9 @@ struct EvalState {
   void fail(Value &v);
   [[noreturn]] void rethrowFailed(const Value &v);
   void forceValueDeep(Value &v);
+  PosPtr determinePos(const Value &v, PosPtr pos) const { // Nix's Value::determinePos, of what mlnix keeps (a set keeps none)
+    return v.type == VType::Lambda ? v.thunk.node->pos() : v.type == VType::App ? determinePos(*v.app.left, pos) : pos;
+  }
   /// forceValue, and as Nix's forces do, the context `c` (when given) on any error the forcing throws.
   void forceIn(Value &v, PosPtr pos, std::string_view c);
   int64_t forceInt(Value &v, PosPtr pos, std::string_view errorCtx = "");
