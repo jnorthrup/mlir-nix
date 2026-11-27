@@ -31,7 +31,8 @@ composite::Text readFile(std::string_view path) {
   nixsys::CStr file(path);
   nixprefetch::note('F', file);
   int fd = open(file, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) throw Error(composite::cat("opening file '", path, "': ", strerror(errno)));
+  if (fd < 0) throw Error(errno == ENOENT ? composite::cat("path '", path, "' does not exist") // Nix's source accessor
+                                          : composite::cat("opening file '", path, "': ", strerror(errno)));
   composite::Text s;
   char buf[65536];
   while (true) {
@@ -298,21 +299,6 @@ struct Prehash {
 /// The trees by root, filtered or not; built before the helper starts and only read after, so the tries need no lock.
 composite::Patricia<Prehash *> *prehashes = nullptr; // [2]
 
-char typeOf(std::string_view path) {
-  struct stat st;
-  if (lstat(nixsys::CStr(path), &st) != 0) return 0;
-  return S_ISREG(st.st_mode) ? 'r' : S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 's' : 'u';
-}
-std::string_view typeName(char t) {
-  switch (t) {
-  case 'r': return "regular";
-  case 'd': return "directory";
-  case 's': return "symlink";
-  case 'u': return "unknown";
-  default: return {}; // the filter finds it itself
-  }
-}
-
 /// A tree being hashed is waited for here (the evaluator asks for one now and then): the helper signals after each tree it finishes.
 nixsys::Lock prehashLock;
 nixsys::Signal prehashDone;
@@ -332,6 +318,21 @@ Prehash *takePrehash(std::string_view path, bool filtered) {
   return p->ok ? p : nullptr;
 }
 } // namespace
+
+char typeOf(std::string_view path) {
+  struct stat st;
+  if (lstat(nixsys::CStr(path), &st) != 0) return 0;
+  return S_ISREG(st.st_mode) ? 'r' : S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 's' : 'u';
+}
+std::string_view typeName(char t) {
+  switch (t) {
+  case 'r': return "regular";
+  case 'd': return "directory";
+  case 's': return "symlink";
+  case 'u': return "unknown";
+  default: return {}; // none: the caller finds it itself
+  }
+}
 
 void startPrehash() {
   if (prehashes || nixprefetch::replayHashes.empty()) return;

@@ -2580,14 +2580,16 @@ cp::Text readSource(std::string_view path) {
   }
 }
 
-cp::Text EvalState::resolveExprPath(std::string_view pathIn) {
-  cp::Text path(pathIn);
-  if (path.starts_with("/__corepkgs__/")) return path;
-  // Follow symlinks (to the final target), then use default.nix for dirs.
+// A path with its symlinks followed to the final target (Nix's SymlinkResolution::Full); a missing one throws when it must
+// exist, else stays as it is.
+cp::Text followLinks(cp::Text path, bool mustExist) {
   for (int i = 0; i < 1024; i++) {
     struct stat st;
     nixprefetch::note('L', path.c_str());
-    if (lstat(path.c_str(), &st) != 0) throw EvalError(cp::cat("path '", path, "' does not exist"));
+    if (lstat(path.c_str(), &st) != 0) {
+      if (mustExist) throw EvalError(cp::cat("path '", path, "' does not exist"));
+      break;
+    }
     if (!S_ISLNK(st.st_mode)) break;
     char buf[PATH_MAX + 1];
     ssize_t n = readlink(path.c_str(), buf, PATH_MAX);
@@ -2596,6 +2598,12 @@ cp::Text EvalState::resolveExprPath(std::string_view pathIn) {
     if (tgt.empty() || tgt[0] != '/') tgt = cp::cat(nixstore::dirOf(path), '/', tgt); // (tgt[0] of an empty standard string was its NUL)
     path = nixfe::canonPath(tgt);
   }
+  return path;
+}
+
+cp::Text EvalState::resolveExprPath(std::string_view pathIn) {
+  if (pathIn.starts_with("/__corepkgs__/")) return cp::Text(pathIn);
+  cp::Text path = followLinks(cp::Text(pathIn), true); // then default.nix for a directory
   struct stat st;
   nixprefetch::note('S', path.c_str());
   if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) path += "/default.nix";

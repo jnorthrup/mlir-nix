@@ -261,26 +261,14 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
   }
 }
 
-static std::string_view fileTypeOf(std::string_view path) {
-  struct stat st;
-  if (lstat(nixsys::CStr(path), &st) != 0) return "";
-  if (S_ISREG(st.st_mode)) return "regular";
-  if (S_ISDIR(st.st_mode)) return "directory";
-  if (S_ISLNK(st.st_mode)) return "symlink";
-  return "unknown";
-}
-
 /// The type of a directory entry: the file system already told `readdir` (d_type), so no stat;
 /// DT_UNKNOWN (some file systems) falls back to lstat, as upstream does.
-static const char *dirEntryType(std::string_view dir, const dirent &e) {
+static std::string_view dirEntryType(std::string_view dir, const dirent &e) {
   switch (e.d_type) {
   case DT_REG: return "regular";
   case DT_DIR: return "directory";
   case DT_LNK: return "symlink";
-  case DT_UNKNOWN: {
-    std::string_view t = fileTypeOf(composite::cat(dir, '/', e.d_name));
-    return t == "regular" ? "regular" : t == "directory" ? "directory" : t == "symlink" ? "symlink" : t.empty() ? "" : "unknown";
-  }
+  case DT_UNKNOWN: return nixstore::typeName(nixstore::typeOf(composite::cat(dir, '/', e.d_name)));
   default: return "unknown";
   }
 }
@@ -297,7 +285,7 @@ static void addPath(EvalState &st, PosPtr pos, std::string_view name, std::strin
     // Map physical path back to the logical one.
     composite::Text logical = composite::cat(path, p.substr(real.size()));
     Value *arg1 = st.newString(logical);
-    Value *arg2 = st.newString(type.empty() ? fileTypeOf(p) : type); // a prehashed tree's walk knows the type
+    Value *arg2 = st.newString(type.empty() ? nixstore::typeName(nixstore::typeOf(p)) : type); // a prehashed tree's walk knows the type
     Value *fargs[2] = {arg1, arg2};
     Value r;
     st.callFunction(*filterFun, 2, fargs, r, pos);
@@ -403,7 +391,7 @@ static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, 
       closedir(d);
     }
     composite::Text root(dtmpl);
-    if (entries.size() == 1 && fileTypeOf(composite::cat(root, '/', entries[0])) == "directory") root.put('/').put(entries[0]);
+    if (entries.size() == 1 && nixstore::typeOf(composite::cat(root, '/', entries[0])) == 'd') root.put('/').put(entries[0]);
     dst = st.store->addToStore(name, root, method, nixstore::HashAlgo::SHA256, nullptr, {}, expected);
     nixstore::deletePathRecursive(dtmpl);
   } else {
@@ -588,12 +576,12 @@ void registerStoreBuiltins(EvalState &state) {
     NixStringContext ctx;
     composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.readDir");
     st.realiseContext(ctx, pos);
-    composite::Text real = st.realisePath(p, pos);
+    composite::Text real = followLinks(st.realisePath(p, pos), false); // Nix's realisePath: its symlinks followed
     nixprefetch::note('D', real.c_str());
-    DIR *d = opendir(real.c_str());
-    if (!d) throw EvalError(composite::cat("cannot read directory '", p, "': ", strerror(errno)), pos);
+    DIR *d = opendir(real.c_str()); // Nix's readDirectory's messages
+    if (!d) throw EvalError(errno == ENOENT ? composite::cat("path '", real, "' does not exist") : errno == ENOTDIR ? composite::cat("'", real, "' is not a directory") : composite::cat("opening directory '", real, "': ", strerror(errno)), pos);
     // The entries first, then the set at their count, written where it lives; a type is a window on its literal, not a copy.
-    struct Entry { Symbol name; const char *type; };
+    struct Entry { Symbol name; std::string_view type; };
     composite::MutableSeries<Entry> entries;
     while (auto *e = readdir(d)) {
       std::string_view n = e->d_name;
@@ -609,7 +597,7 @@ void registerStoreBuiltins(EvalState &state) {
     NixStringContext ctx;
     composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.readFileType");
     st.realiseContext(ctx, pos);
-    std::string_view t = fileTypeOf(st.realisePath(p, pos));
+    std::string_view t = nixstore::typeName(nixstore::typeOf(st.realisePath(p, pos)));
     if (t.empty()) throw EvalError(composite::cat("getting status of '", p, "': No such file or directory"), pos);
     st.mkString(v, t);
   });

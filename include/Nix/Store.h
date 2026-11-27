@@ -484,6 +484,10 @@ composite::Text rewritePlaceholders(std::string_view s, const SortedMap<composit
 composite::Text readFile(std::string_view path);
 void writeFile(std::string_view path, std::string_view data, mode_t mode = 0644);
 bool pathExists(std::string_view path);
+/// A path's type by lstat: 'r', 'd', 's', 'u' (anything else), 0 when it does not exist; and Nix's name of it
+/// ("regular", "directory", "symlink", "unknown"; empty for 0).
+char typeOf(std::string_view path);
+std::string_view typeName(char t);
 void createDirs(std::string_view path);
 void deletePathRecursive(std::string_view path);
 composite::Text baseNameOf(std::string_view p);
