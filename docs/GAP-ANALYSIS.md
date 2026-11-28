@@ -349,7 +349,7 @@ The account at fc2924b, all 22,659 lines:
 
 | | lines | share |
 |---|---|---|
-| held by the user's decisions (KIF/SUMO 2,959, the parser 2,102) | 5,061 | 22% |
+| held by the user's decisions (KIF/SUMO 2,959, the parser 2,102; KIF's chase, Lean writer and TPTP translation, 2,130, prepared on parked branches by lanes kifc and kift) | 5,061 | 22% |
 | in another session's files now (the evaluator 5,460, tools/mlnix.cpp 821) | 6,281 | 28% |
 | in lanes (the store 2,682: stb, stf; Confix's lowerings 278: cxrt) | 2,960 | 13% |
 | queued behind a lane (CursorLowering 1,205: cxrt's method after G1) | 1,205 | 5% |
@@ -454,6 +454,11 @@ the form timed out, so all five stand open.
    (152M text positions) and deletes 152 C++ lines, but costs 5-9% on both bench workloads (held back as 2fffc12).
 3. **KIF/SUMO's C++ (2,959 code lines, 13.0%).**  KifTptp, KifLean, KifChase, KifTrikeShed and SumoDialect: whether
    they stay in mlir-nix as C++, move to MLIR, or move out (sumo-nix) is a scope decision.
+   Prepared, not taken (2026-11-27 18:30): the decision waited unanswered while 22% of the C++ sat behind it, so lanes
+   `kifc` (KifChase 409 + KifLean 723: the chase and its Lean proofs) and `kift` (KifTptp 998: SigmaKEE's translation)
+   move their algorithms into MLIR kernels on parked branches gap/kif-chase and gap/kif-tptp (brief scratch
+   gap/kif-brief.md), proven old == new on sumo.full on Kali.  Nothing merges until the user says so: the answer
+   "in scope" becomes a merge with its numbers, "out of scope" or "move it out" leaves master as it is.
 4. **The boundary primops.**  fsMkdir, fsSymlink, fsRename, fsWrite, fsUnlink, fsReadLink, procSelf, procRun, procExec
    (StoreBuiltins.cpp registerBoundary, 103 code lines, for lib/Corepkgs/cli.nix) are global names in every
    evaluation, --pure-eval and --restrict-eval included; in Nix they are undefined variables.  Any expression mlnix
