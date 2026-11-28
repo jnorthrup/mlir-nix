@@ -140,6 +140,15 @@ Status at fc2924b (2026-11-27 17:30; the ledger has each merge):
     off the pattern driver for 1.5% of the evaluator's cycles, so it stays a walk; eliminateDeadBindings and son's
     passes (MustForce, defer, mint, release, export) are analyses over graph regions, which PDL and the transform dialect
     do not express.  So G10's mass moves by the runtime method, not by PDL.
+    Sized at 3cd96ea (CursorLowering.cpp 1,733 lines with G1's lane ops): the lowerings of region-free ops, whose
+    algorithm is fixed, are the method's reach: adjacency 57 (users JsonRead, StoreGraph, StructuredAttrsOps: hot, the
+    fromJSON children phase), closure 80 (tests and KIF's parked TptpClosure only), compare 38 (ten nixeval modules:
+    hot, inlined today), parts 42 (seven modules and mini-luci), and the lane's page management (G1 assessed it: every
+    lane op a call saves about 100 lines, but costs a JSON read 11-33% unless the runtime's IR is inlined).  About 300
+    lines; the ops with a region (fold, where, sorted, bisect, anchor, drain) inline the caller's region and stay.  The
+    method's price on a hot op is cxrt's measurement to come (its columns phase cost 20% more as a call before
+    inlining).  A runtime that implements a trikeshed op cannot itself be written in that op: the census should report
+    such kernels apart (as it does scalar cores), or they read as bypass rows (ClusterOps' mmx_sift is one today).
   - **G11, the store index's bypass**: nine StoreIndex functions loop outside the dialect (lane swsi).
   - **G12, KIF/SUMO's theory has four representations** (the user's scope decision 3 gates it): KifChase.cpp's
     `struct Terms` (interned ids), KifLean.cpp's own `struct Terms` (a second interner, with its own unify and subst to
