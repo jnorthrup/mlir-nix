@@ -241,7 +241,6 @@ bool isInStore(std::string_view storeDir, std::string_view path);
 composite::Text toStorePath(std::string_view storeDir, std::string_view path);
 bool isStorePath(std::string_view storeDir, std::string_view path);
 composite::Text storePathName(std::string_view storePath);
-composite::Text storePathHashPart(std::string_view storePath);
 
 //===----------------------------------------------------------------------===//
 // Derivations
