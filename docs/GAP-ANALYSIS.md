@@ -374,6 +374,25 @@ lib/Eval/Formats.cpp (g1: the depth guard) and lib/Store/Hash.cpp and StorePaths
 for readFile and hashFile, and typeOf/typeName moved and declared in Store.h); stf keeps each moved wording in one place
 and names it in its commits.
 
+Lane swsi finished at 18:00 and is queued on gap/wave1 (c058816 + 519e025, branch gap/swsi; C++ +0): nxsi_walk reads a
+node's 256 child words through one view; nxsi_put, nxsi_sync and nxsi_pass read the header and slot words through one
+view of the image; nxsi_index folds its bad-row scan and drains the record head in one fill, and leaves the bypass list
+(62 -> 61 functions, 6,304 -> 6,160 ops; lowered/nixstore's dialect share 12.4% -> 12.5%).  The other four keep their
+loops: nxsi_lock's flock retries, nixsi_register's write(2), nixsi_names' lock and state machine (ordered effects, their
+one record already read through trikeshed.at), and nixsi_os_local, an llvm-dialect system-word module built by
+mlnix_lower_interface, which has no trikeshed lowering.  Proof on the final tree: the store-index check (pages, index
+seeds, no-stamp, no-lock, kills, orphan, uncounted, 594 store commands against eae7ad5: 0 failures), the --big
+differential (1,244 commands, 0 differ), gc-ab at 1,000 / 5,000 / 20,000 (output, rc and tree the same), mac-gates;
+gap/wave1's build of it is byte-identical to the lane's (StoreIndex.o, bin/mlnix).  The price: instructions retired,
+medians of alternating rounds against 1b96b68: referrers at 20,000 paths +1.2%, a dry GC in steady state +1.3%, deletes
+and the index build -0.3% to +0.5%, all within the 2% bar and small in absolute terms (referrers: 0.19 G a query).
+Its open question is closed: a dry GC of the same unchanged 20,000-path store read 1.73 G or 3.01 G instructions, the
+same binary either way, the old one too.  The extra 1.3 G is the kernel's: user time the same (0.18-0.19 s), sys time
+0.20 -> 0.67 s and 0 -> 1,900 voluntary context switches, i.e. the name and vnode caches of a machine whose other
+sessions churn them (macOS's "instructions retired" counts the kernel's instructions too).  Store commands that touch
+every entry of a 20,000-path directory are bimodal by the kernel's cache; their A/B compares user time or medians of
+many rounds, never one run.
+
 ## Divergences found on the way (reported, not fixed)
 
 - `mlnix store --gc --print-live` prints the dead paths: tools/mlnix.cpp (cmdStore's flag scan, 0d02917 L581) reads
