@@ -307,28 +307,16 @@ struct Tptp {
         if (h == "domain") domainClass.insert(pairKey(rel, arg(f, 2)->name), 1);
       }
     }
-    // KBcache.buildRelationsSet: from Relation down subclass, instance and subrelation
-    SymSet frontier, visited, rels, done;
-    frontier.insert(sym("Relation")), rels.insert(sym("TransitiveRelation"));
-    while (!frontier.empty()) {
-      SymSet next;
-      for (Sym r : frontier) {
-        if (!visited.insert(r)) continue;
-        next.insertAll(info(r).subclassChildren);
-        for (Sym i : info(r).instancesOf) relations.insert(i), next.insert(i);
-        for (Sym s : info(r).subrelationChildren) relations.insert(s), next.insert(s);
-      }
-      frontier = mv(next);
+    // KBcache.buildRelationsSet: the relations are the instances and subrelations of each name Relation reaches down
+    // every child edge (its subclass, instance and subrelation children); buildTransitiveRelationsSet: the same for
+    // TransitiveRelation down its subclass children alone.  Each name reached is expanded, as the walks did.
+    for (Sym r : below(true, sym("Relation"))) {
+      relations.insertAll(info(r).instancesOf);
+      relations.insertAll(info(r).subrelationChildren);
     }
-    // KBcache.buildTransitiveRelationsSet: from TransitiveRelation down subclass; its instances and subrelations
-    while (!rels.empty()) {
-      SymSet next;
-      for (Sym r : rels) {
-        if (!done.insert(r)) continue;
-        next.insertAll(info(r).subclassChildren);
-        transRels.insertAll(info(r).instancesOf), transRels.insertAll(info(r).subrelationChildren);
-      }
-      rels = mv(next);
+    for (Sym r : below(false, sym("TransitiveRelation"))) {
+      transRels.insertAll(info(r).instancesOf);
+      transRels.insertAll(info(r).subrelationChildren);
     }
     // KBcache.collectDomains
     Sym entity = sym("Entity");
@@ -386,6 +374,11 @@ struct Tptp {
     MutableSeries<int32_t> from, to;
     for (Sym a : info(rel).binKeys)
       for (Sym b : *edgesOf(rel, a)) from.append(a), to.append(b);
+    return closeGraph(rel + 1, from, to);
+  }
+
+  /// The closure of a graph under key (a relation's name + 1, or a derived graph's key above the names).
+  const Closed &closeGraph(uint32_t key, const MutableSeries<int32_t> &from, const MutableSeries<int32_t> &to) {
     uint32_t n = names.rows.size();
     Closed c;
     c.first.resize(n), c.count.resize(n);
@@ -399,9 +392,36 @@ struct Tptp {
       }
       c.members.resize(total);
       uint32_t row = closedRels.append(mv(c));
-      closedAt.insert(rel + 1, row);
+      closedAt.insert(key, row);
       return closedRels[row];
     }
+  }
+
+  /// The derived child graphs of the cache: every child edge (subclass, instance, subrelation) from each name, or only
+  /// the subclass ones; from is the parent, to the child, so a closure is what lies below.
+  const Closed &childClosure(bool all) {
+    constexpr uint32_t kAll = 0x80000000u, kSub = 0x80000001u;
+    uint32_t key = all ? kAll : kSub;
+    if (const uint32_t *i = closedAt.find(key)) return closedRels[*i];
+    MutableSeries<int32_t> from, to;
+    for (Sym s = 0; s < infos.size(); s++) {
+      for (Sym c : infos[s].subclassChildren) from.append(s), to.append(c);
+      if (all) {
+        for (Sym c : infos[s].instancesOf) from.append(s), to.append(c);
+        for (Sym c : infos[s].subrelationChildren) from.append(s), to.append(c);
+      }
+    }
+    return closeGraph(key, from, to);
+  }
+
+  /// the root and what the closure reaches from it (over the child graph)
+  SymSet below(bool all, Sym root) {
+    const Closed &c = childClosure(all);
+    Syms m;
+    m.append(root);
+    if (root < c.first.size())
+      for (uint32_t k = c.first[root], end = k + c.count[root]; k < end; k++) m.append(c.members[k]);
+    return SymSet::of(mv(m));
   }
 
   /// KBcache.getChildRelations' closure: the names rel reaches from a by one or more (rel a _) edges, a not among them.
