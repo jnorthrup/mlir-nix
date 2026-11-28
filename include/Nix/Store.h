@@ -290,7 +290,6 @@ struct Derivation {
     return *this;
   }
 
-  bool isFixed() const;
   composite::Text unparse(bool maskOutputs, const DrvInputs *actualInputs = nullptr) const;
   /// SHA-256 of unparse(...): the ATerm text composed once in DrvUnparse.mlir and drained into a Text, then hashed.
   Hash hashUnparsed(bool maskOutputs, const DrvInputs *actualInputs = nullptr) const;
