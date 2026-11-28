@@ -61,6 +61,10 @@ using composite::mv;
 using composite::MutableSeries;
 using composite::Text;
 
+// lowered/kif/TptpClosure.mlir: one relation's transitive closure over its edges (from[e] -> to[e]), by node.
+extern "C" int64_t kift_closure(const int32_t *from, const int32_t *to, int64_t e, int64_t n, uint32_t *first,
+                                uint32_t *count, uint32_t *members, int64_t cap);
+
 namespace {
 
 /// Bytes to the stream.  (A Text or a window given to `<<` is tried against each of raw_ostream's overloads, some incomplete here.)
@@ -178,7 +182,7 @@ struct Info {
   Syms subclassParents, subclassChildren, subrelationParents, subrelationChildren, instanceClasses, instancesOf;
   Syms sig;     // the signature: arg 0 the range, arg i the domain (0 none)
   Syms binKeys; // as a relation: the a of each (rel a b) of atoms, the first seen first
-  composite::Maybe<SymSet> supers, inst; // memos
+  composite::Maybe<SymSet> inst; // memo
   Sym range = 0, rangeSub = 0;
   int valence = 0;
   bool hasSig = false, hasValence = false, hasClasses = false;
@@ -221,6 +225,9 @@ struct Tptp {
   SymSet transRels, relations, functions, predicates, subrelated; // subrelated: what is a subrelation of something
   SymSet fresh; // instances() before the cache is built
   bool cacheBuilt = false, sigsKnown = false;
+  struct Closed { MutableSeries<uint32_t> first, count, members; }; // a relation's closure by node: kift_closure's shape
+  MutableSeries<Closed, composite::Chunked<Closed>> closedRels;     // by row, stable
+  composite::WordTable<uint32_t> closedAt;                          // relation (+1) -> its row
 
   Info &info(Sym s) {
     if (s >= infos.size()) infos.resize(s + 1);
@@ -372,33 +379,45 @@ struct Tptp {
     cacheBuilt = true;
   }
 
-  const SymSet &supers(Sym c) {
-    Info &ci = info(c);
-    if (ci.supers) return *ci.supers;
-    ci.supers = SymSet(); // a cycle reads what is there so far
-    for (Syms todo = copy(ci.subclassParents); !todo.empty();) {
-      Sym p = todo.back();
-      todo.pop();
-      if (p == c || !ci.supers->insert(p)) continue;
-      for (Sym g : info(p).subclassParents) todo.append(g);
+  /// The closure of rel's edges, built once (the edges are all in before any closure is read): kift_closure over
+  /// (from, to) for every (rel a b) of the atoms.  Nodes are the names so far; a name made later has no edges.
+  const Closed &closed(Sym rel) {
+    if (const uint32_t *i = closedAt.find(rel + 1)) return closedRels[*i];
+    MutableSeries<int32_t> from, to;
+    for (Sym a : info(rel).binKeys)
+      for (Sym b : *edgesOf(rel, a)) from.append(a), to.append(b);
+    uint32_t n = names.rows.size();
+    Closed c;
+    c.first.resize(n), c.count.resize(n);
+    for (int64_t cap = 4 * from.size() + 64;;) {
+      c.members.resize(cap);
+      int64_t total = kift_closure(from.data(), to.data(), from.size(), n, c.first.data(), c.count.data(),
+                                   c.members.data(), cap);
+      if (total > cap) {
+        cap = total;
+        continue;
+      }
+      c.members.resize(total);
+      uint32_t row = closedRels.append(mv(c));
+      closedAt.insert(rel + 1, row);
+      return closedRels[row];
     }
-    return *ci.supers;
   }
 
+  /// KBcache.getChildRelations' closure: the names rel reaches from a by one or more (rel a _) edges, a not among them.
   const SymSet &reach(Sym rel, Sym a) {
     if (const uint32_t *i = reachAt.find(pairKey(rel, a))) return reachSets[*i];
-    uint32_t at = reachSets.append(SymSet());
+    const Closed &c = closed(rel);
+    Syms m;
+    if (a < c.first.size())
+      for (uint32_t k = c.first[a], end = k + c.count[a]; k < end; k++) m.append(c.members[k]);
+    uint32_t at = reachSets.append(SymSet::of(mv(m)));
     reachAt.insert(pairKey(rel, a), at);
-    SymSet &out = reachSets[at];
-    const Syms *e = edgesOf(rel, a);
-    for (Syms todo = e ? copy(*e) : Syms(); !todo.empty();) {
-      Sym b = todo.back();
-      todo.pop();
-      if (b == a || !out.insert(b)) continue;
-      if (const Syms *f = edgesOf(rel, b)) for (Sym x : *f) todo.append(x);
-    }
-    return out;
+    return reachSets[at];
   }
+
+  /// The subclass ancestors of c: what subclass (c p) reaches, the same closure as reach over the subclass edges.
+  const SymSet &supers(Sym c) { return reach(sym("subclass"), c); }
 
   bool instTransRel(Sym rel) { // KBcache.buildInstTransRels: no argument is a class
     Sym cls = sym("Class");
