@@ -452,9 +452,6 @@ struct Store {
   composite::Text infoFile(std::string_view path) const;
   SortedMap<composite::Text> realise(std::string_view drvPath,
                                              SortedSet &visiting);
-  void runBuilder(std::string_view drvPath, const Derivation &drv,
-                  const SortedMap<composite::Text> &outputs);
-  void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
 };
 
 /// (.attrs.json, .attrs.sh) contents for a structured-attrs derivation.

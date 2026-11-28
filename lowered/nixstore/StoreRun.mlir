@@ -934,7 +934,7 @@ func.func private @sbr_env(%c: !llvm.ptr, %h: !llvm.ptr, %drv: !llvm.ptr, %outpu
 
 // The arguments' rows (a pointer and a length each, as a Text's first words): the builder's base name, then the
 // derivation's arguments with the placeholders rewritten.  The store keeps each rewritten argument as a Text, one after
-// another (the context's texts, at 64: their rows and how many), so the rows are the base name's and theirs: one combine
+// another (the context's texts, at 112: their rows and how many), so the rows are the base name's and theirs: one combine
 // drained once into the handle's 4th room (the base name is its 9th).  The loop asks the store for each argument in
 // turn, which allocates: it stays a loop.  Returns how many rows.
 func.func private @sbr_args(%c: !llvm.ptr, %h: !llvm.ptr, %drv: !llvm.ptr) -> i64 {
@@ -944,7 +944,7 @@ func.func private @sbr_args(%c: !llvm.ptr, %h: !llvm.ptr, %drv: !llvm.ptr) -> i6
   %c9 = arith.constant 9 : i64
   %c16 = arith.constant 16 : i64
   %c80 = arith.constant 80 : i64
-  %c64 = arith.constant 64 : i64
+  %c112 = arith.constant 112 : i64
   %low32 = arith.constant 4294967295 : i64
   %z = arith.constant 0 : index
   %i1 = arith.constant 1 : index
@@ -977,7 +977,7 @@ func.func private @sbr_args(%c: !llvm.ptr, %h: !llvm.ptr, %drv: !llvm.ptr) -> i6
   memref.store %bb, %bm[%z] : !m64
   memref.store %bl, %bm[%i1] : !m64
   // each argument rewritten: one more Text of the store's
-  %tt = llvm.getelementptr %c[%c64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %tt = llvm.getelementptr %c[%c112] : (!llvm.ptr, i64) -> !llvm.ptr, i8
   %t0, %before = func.call @sbr_text(%tt) : (!llvm.ptr) -> (!llvm.ptr, i64)
   %na2 = arith.muli %na, %c2 : i64
   %ad = func.call @sbr_d(%arows, %na2) : (!llvm.ptr, i64) -> !d
