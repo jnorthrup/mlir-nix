@@ -537,11 +537,6 @@ composite::Text DerivationOutput::fixedPath(std::string_view storeDir, std::stri
   return makeFixedOutputPath(storeDir, outputPathName(drvName, output), method, hash);
 }
 
-bool Derivation::isFixed() const {
-  return outputs.size() == 1 && outputs.begin()->first == "out" &&
-         outputs.begin()->second.kind == DerivationOutput::CAFixed;
-}
-
 // The derivation ATerm text is composed in lowered/nixstore/DrvUnparse.mlir (trikeshed.combineAll + combine + drain over
 // series<i8>, built into NixStore by lib/CMakeLists.txt): one lazy composition of the whole ATerm drained once into a
 // pre-sized buffer.  The bridge here only marshals the Derivation into flat record arrays -- normalizing each output's
