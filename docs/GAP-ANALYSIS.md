@@ -486,6 +486,7 @@ the form timed out, so all five stand open.
    gap/kif-chase-c (store remote) for its notes and its oracle (mlnix-kif --chase matches datalog.nix at sumo-nix
    6fbf726 on test/kif: 65 facts, 42 derived; with the ontology 69 / 46).  So KIF/SUMO's C++ moves only as whole passes
    over one row layout of the theory, a multi-lane conversion: the preparation stops here until the user's word.
+   Asked with these numbers at 20:00 (in scope as whole passes / out of scope / into sumo-nix): unanswered.
 4. **The boundary primops.**  fsMkdir, fsSymlink, fsRename, fsWrite, fsUnlink, fsReadLink, procSelf, procRun, procExec
    (StoreBuiltins.cpp registerBoundary, 103 code lines, for lib/Corepkgs/cli.nix) are global names in every
    evaluation, --pure-eval and --restrict-eval included; in Nix they are undefined variables.  Any expression mlnix
