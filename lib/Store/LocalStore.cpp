@@ -151,16 +151,7 @@ static void canonicalisePathMetaData(const composite::Text &path) {
   struct stat st;
   if (lstat(path.c_str(), &st) != 0) throw Error(composite::cat("getting attributes of '", path, "'"));
   if (S_ISDIR(st.st_mode)) {
-    DIR *d = opendir(path.c_str());
-    if (d) {
-      composite::MutableSeries<composite::Text> names;
-      while (auto *e = readdir(d)) {
-        std::string_view n = e->d_name;
-        if (n != "." && n != "..") names.append(composite::Text(n));
-      }
-      closedir(d);
-      for (auto &n : names) canonicalisePathMetaData(path + "/" + n);
-    }
+    for (auto &n : dirNames(path)) canonicalisePathMetaData(path + "/" + n);
   }
   if (!S_ISLNK(st.st_mode)) {
     mode_t mode = (st.st_mode & S_IXUSR) || S_ISDIR(st.st_mode) ? 0555 : 0444;
@@ -178,14 +169,9 @@ static void copyRecursive(const composite::Text &from, const composite::Text &to
     writeFile(to, readFile(from), (st.st_mode & S_IXUSR) ? 0755 : 0644);
   } else if (S_ISDIR(st.st_mode)) {
     if (mkdir(to.c_str(), 0755) != 0) throw Error(composite::cat("creating directory '", to, "': ", strerror(errno)));
-    DIR *d = opendir(from.c_str());
-    if (!d) throw Error(composite::cat("opening directory '", from, "'"));
-    composite::MutableSeries<composite::Text> names;
-    while (auto *e = readdir(d)) {
-      std::string_view n = e->d_name;
-      if (n != "." && n != "..") names.append(composite::Text(n));
-    }
-    closedir(d);
+    bool ok;
+    composite::MutableSeries<composite::Text> names = dirNames(from, &ok);
+    if (!ok) throw Error(composite::cat("opening directory '", from, "'"));
     for (auto &n : names) {
       composite::Text c = from + "/" + n;
       if (filter && !filter(c, {})) continue;
@@ -561,15 +547,7 @@ static SortedSet scanForReferences(const composite::Text &path, const SortedSet 
       ssize_t n = readlink(p.c_str(), buf, PATH_MAX);
       if (n > 0) data.assign(buf, n);
     } else if (S_ISDIR(st.st_mode)) {
-      DIR *d = opendir(p.c_str());
-      if (!d) return;
-      composite::MutableSeries<composite::Text> names;
-      while (auto *e = readdir(d)) {
-        std::string_view n = e->d_name;
-        if (n != "." && n != "..") names.append(composite::Text(n));
-      }
-      closedir(d);
-      for (auto &n : names) self(self, p + "/" + n);
+      for (auto &n : dirNames(p)) self(self, p + "/" + n);
       return;
     }
     nixstore_ts_refscan(data.data(), data.size(), w.data(), order.data(), nu, found.data());
@@ -821,15 +799,7 @@ bool Store::deletePath(std::string_view path) {
 bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted) {
   SortedSet roots;
   auto scanRoots = [&](auto &self, const composite::Text &dir) -> void {
-    DIR *d = opendir(dir.c_str());
-    if (!d) return;
-    composite::MutableSeries<composite::Text> names;
-    while (auto *e = readdir(d)) {
-      std::string_view n = e->d_name;
-      if (n != "." && n != "..") names.append(composite::Text(n));
-    }
-    closedir(d);
-    for (auto &n : names) {
+    for (auto &n : dirNames(dir)) {
       composite::Text p = dir + "/" + n;
       struct stat st;
       if (lstat(p.c_str(), &st) != 0) continue;

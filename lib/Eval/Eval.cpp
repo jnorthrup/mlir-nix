@@ -1075,7 +1075,7 @@ void EvalState::forceValueDeep(Value &v) {
   auto rec = [&](auto &self, Value &v) -> void {
     if (callDepth > settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded"); // Nix's addCallDepth
     DepthGuard g(callDepth);
-    forceValue(v);
+    forceValue(v, determinePos(v, nullptr)); // Nix forces at v.determinePos(noPos): an application's call has its function's place
     if (!seen.insert(uint64_t(uintptr_t(&v)), 1)) return;
     if (v.type == VType::Attrs) {
       for (auto &a : *v.attrs) {

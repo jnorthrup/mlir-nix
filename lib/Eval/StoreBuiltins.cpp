@@ -382,14 +382,7 @@ static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, 
       throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
     }
     // Use the single top-level directory if there is one.
-    composite::MutableSeries<composite::Text> entries;
-    if (DIR *d = opendir(dtmpl)) {
-      while (auto *e = readdir(d)) {
-        std::string_view n = e->d_name;
-        if (n != "." && n != "..") entries.append(composite::Text(n));
-      }
-      closedir(d);
-    }
+    composite::MutableSeries<composite::Text> entries = nixstore::dirNames(dtmpl);
     composite::Text root(dtmpl);
     if (entries.size() == 1 && nixstore::typeOf(composite::cat(root, '/', entries[0])) == 'd') root.put('/').put(entries[0]);
     dst = st.store->addToStore(name, root, method, nixstore::HashAlgo::SHA256, nullptr, {}, expected);

@@ -86,21 +86,24 @@ void createDirs(std::string_view path) {
     throw Error(composite::cat("creating directory '", path, "': ", strerror(errno)));
 }
 
+composite::MutableSeries<composite::Text> dirNames(std::string_view path, bool *ok) {
+  composite::MutableSeries<composite::Text> names;
+  DIR *d = opendir(nixsys::CStr(path));
+  if (ok) *ok = d != nullptr;
+  if (!d) return names;
+  while (auto *e = readdir(d))
+    if (std::string_view n = e->d_name; n != "." && n != "..") names.append(composite::Text(n));
+  closedir(d);
+  return names;
+}
+
 void deletePathRecursive(std::string_view path) {
   struct stat st;
   nixsys::CStr file(path);
   if (lstat(file, &st) != 0) return;
   if (S_ISDIR(st.st_mode)) {
     chmod(file, st.st_mode | S_IRWXU);
-    if (DIR *d = opendir(file)) {
-      composite::MutableSeries<composite::Text> names;
-      while (auto *e = readdir(d)) {
-        std::string_view n = e->d_name;
-        if (n != "." && n != "..") names.append(composite::Text(n));
-      }
-      closedir(d);
-      for (auto &n : names) deletePathRecursive(composite::cat(path, '/', n));
-    }
+    for (auto &n : dirNames(path)) deletePathRecursive(composite::cat(path, '/', n));
     if (rmdir(file) != 0) throw Error(composite::cat("removing '", path, "': ", strerror(errno)));
   } else {
     if (unlink(file) != 0) throw Error(composite::cat("removing '", path, "': ", strerror(errno)));

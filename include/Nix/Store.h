@@ -484,6 +484,8 @@ composite::Text rewritePlaceholders(std::string_view s, const SortedMap<composit
 composite::Text readFile(std::string_view path);
 void writeFile(std::string_view path, std::string_view data, mode_t mode = 0644);
 bool pathExists(std::string_view path);
+/// The names in a directory, without "." and "..", in readdir's order; `ok` false (when given) when it cannot be opened.
+composite::MutableSeries<composite::Text> dirNames(std::string_view path, bool *ok = nullptr);
 /// A path's type by lstat: 'r', 'd', 's', 'u' (anything else), 0 when it does not exist; and Nix's name of it
 /// ("regular", "directory", "symlink", "unknown"; empty for 0).
 char typeOf(std::string_view path);
