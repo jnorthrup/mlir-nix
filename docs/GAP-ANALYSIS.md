@@ -115,8 +115,15 @@ Declared with no lowering: `trikeshed.append`, `anchor`, `cell`, `resolve`, `rev
 Each gap names what it blocks and what closes it.  A child gap closes only after its root.
 
 Status at fc2924b (2026-11-27 17:30; the ledger has each merge):
-- G1: landed by lane g1land on branch gap/g1 inside the wave's ratchet (-19 since a8d3ae3, with the toJSON writer on a
-  lane); merges when fromJSON's 2.2-2.6% on three workloads is attributed or decided.
+- 19:00: Anthropic's usage limit on claude-fable-5-2 ran out (it resets at 00:00 on 2026-12-03): lanes g1land, stb, stf
+  and cxrt died mid-finish and kifc and kift before their first step.  Their heads are pushed as branches (gap/g1,
+  gap/stb-wip, gap/stf-wip with the lead's checkpoint of f4's unbuilt work, gap/cxrt-wip, gap/cxrt-all-wip).  G1 is
+  being gated by the lead on gap/wave1 (its proofs were done on its final tree); stb, stf and cxrt are being finished by
+  Sonnet 5.5 lanes (brief scratch gap/finish-brief.md: the user's hierarchy, "Sonnet fixes"), kifc and kift restarted
+  on Haiku 5.5 ("Haiku performs").
+- G1: landed by lane g1land on branch gap/g1 inside the wave's ratchet (-24 since a8d3ae3 with the toJSON writer on a
+  lane and swsi); fromJSON's 2.2-2.6% was attributed (the children phase: adjacency's node test) and fixed in the
+  lowering (3cd96ea: 1.011-1.014 now); on gap/wave1 at 3cd96ea, gated next.
 - G2's root closed (part 6: a drain of plain elements is one memmove, the sorts' row moves are drains at parity);
   `rows`/`cursorSelect` still do not lower.  G3a closed (Patricia, address arithmetic left), G3b closed (part 7, the
   store index), G3c open (after G1: the address-keyed tables are the evaluator's, another session's files now).
@@ -134,6 +141,15 @@ Status at fc2924b (2026-11-27 17:30; the ledger has each merge):
     passes (MustForce, defer, mint, release, export) are analyses over graph regions, which PDL and the transform dialect
     do not express.  So G10's mass moves by the runtime method, not by PDL.
   - **G11, the store index's bypass**: nine StoreIndex functions loop outside the dialect (lane swsi).
+  - **G12, KIF/SUMO's theory has four representations** (the user's scope decision 3 gates it): KifChase.cpp's
+    `struct Terms` (interned ids), KifLean.cpp's own `struct Terms` (a second interner, with its own unify and subst to
+    replay the chase's proofs) and KifTptp.cpp's Node tree, Names and SymSet; kif-to-trikeshed (KifTrikeShed.cpp) has a
+    fourth, the KifTerm rows (tag, name, kids) that compiled queries read.  The root: the theory as rows once, one
+    layout every pass reads; then each pass's algorithm moves whole into a kernel over the rows (the chase: a round a
+    fold over the rules, its index sorted rows and bisect; Lean's replay over the same rows; the TPTP cache's closures
+    as adjacency and closure, kift's first family).  Moved a piece at a time a pass costs C++ (kift's first family +24:
+    the C++ cache's sets laid out as graphs and read back), and a kernel that brings its own interning is C in MLIR
+    syntax (kifc's, rejected): measured 2026-11-27, decision 3 below.
 
 - **G1, MutableSeries is not in the dialect** (root).  `append` and `anchor` have no lowering, and `append` has no count
   operand, so a growable series cannot be lowered without changing every cursor's ABI (the append lane, 2026-11-25).
@@ -459,6 +475,17 @@ the form timed out, so all five stand open.
    move their algorithms into MLIR kernels on parked branches gap/kif-chase and gap/kif-tptp (brief scratch
    gap/kif-brief.md), proven old == new on sumo.full on Kali.  Nothing merges until the user says so: the answer
    "in scope" becomes a merge with its numbers, "out of scope" or "move it out" leaves master as it is.
+   What the preparation found (19:55, both lanes on Haiku 5.5 after Fable's limit, both stopped at an execute_code
+   approval nobody could answer): G12 below.  kift's first family, the KB cache's relation closures as
+   trikeshed.adjacency + trikeshed.closure (lowered/kif/TptpClosure.mlir, 90 lines, every function in the dialect), is
+   byte-identical on test/kif and on sumo.full on Kali (Merge.kif 2,585,800 bytes; the 78 PINS files 81,600,710 bytes;
+   peak RSS 412 -> 431 MB) and passes the Mac gates, but costs C++ +24 (branch gap/kif-tptp 9ad7e11, on the store
+   remote only): the C++ cache's sets have to be laid out as graphs for the kernel and read back.  kifc's kernel
+   (2,305 lines) had no trikeshed op at all: the chase transliterated into arith/llvm/scf with its own interning,
+   hash table and arena, 11 functions on the bypass list (scripts/census-fns.py); rejected unbuilt, kept on branch
+   gap/kif-chase-c (store remote) for its notes and its oracle (mlnix-kif --chase matches datalog.nix at sumo-nix
+   6fbf726 on test/kif: 65 facts, 42 derived; with the ontology 69 / 46).  So KIF/SUMO's C++ moves only as whole passes
+   over one row layout of the theory, a multi-lane conversion: the preparation stops here until the user's word.
 4. **The boundary primops.**  fsMkdir, fsSymlink, fsRename, fsWrite, fsUnlink, fsReadLink, procSelf, procRun, procExec
    (StoreBuiltins.cpp registerBoundary, 103 code lines, for lib/Corepkgs/cli.nix) are global names in every
    evaluation, --pure-eval and --restrict-eval included; in Nix they are undefined variables.  Any expression mlnix
