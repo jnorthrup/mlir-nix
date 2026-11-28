@@ -306,15 +306,15 @@ add_custom_command(OUTPUT ${MLNIX_LOWERED_DIR}/ClusterOps.pic.o
 set_source_files_properties(${MLNIX_LOWERED_DIR}/ClusterOps.pic.o PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 add_dependencies(TrikeShedRuntime mlnix_lowered_ClusterOps)
 target_sources(TrikeShedRuntime PRIVATE ${MLNIX_LOWERED_DIR}/ClusterOps.pic.o)
-# The bodies of confix.index and confix.columns (lib/Dialect/ConfixDialect.cpp's lowerings of the ops are calls of them):
-# the index a series a column over the scan's record (confix.scan, confix.row and confix.kid, which --confix-to-llvm
-# lowers: the one module whose lowering takes MLNIX_LOWER_OPT_ARGS), the Columns facet's table one pass over the objects'
-# members with the names as data.  TrikeShedRuntime carries them, position independent, with the scanner they call
-# (confix.ll's), for whatever runs a module that lowered the ops (test/mlir); mini-luci's Makefile lowers the same file
-# for its server.
+# The bodies of confix.index, confix.columns and confix.unescape (lib/Dialect/ConfixDialect.cpp's lowerings of them are
+# calls of these): the index a series a column over the scan's record (confix.scan, confix.row and confix.kid, which
+# --confix-to-llvm lowers), the Columns facet's table one pass over the objects' members with the names as data, a
+# string's value the runs between its escapes drained into cells sized for the text.  TrikeShedRuntime carries them,
+# position independent, with the scanner they call (confix.ll's), for whatever runs a module that lowered these ops
+# (test/mlir); mini-luci's Makefile lowers the same file for its server.
 set(MLNIX_LOWER_OPT_ARGS --confix-to-llvm)
 set(MLNIX_LOWER_CLANG_ARGS -fPIC)
-mlnix_lower_trikeshed(TrikeShedRuntime lowered/confix/ConfixIndex.mlir ConfixIndex)
+mlnix_lower_trikeshed(TrikeShedRuntime lowered/confix/ConfixIndex.mlir ConfixIndex --inline --symbol-dce)
 unset(MLNIX_LOWER_OPT_ARGS)
 unset(MLNIX_LOWER_CLANG_ARGS)
 target_sources(TrikeShedRuntime PRIVATE ${CONFIX_OBJ})

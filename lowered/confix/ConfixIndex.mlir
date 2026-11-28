@@ -1,8 +1,8 @@
-// ConfixIndex.mlir -- the bodies of the confix dialect's confix.index and confix.columns (Confix.td): a JSON or CBOR
-// text's index as TrikeShed hands it out (ConfixIndexK's Spans, Tags and DirectChildren, and the kid series) and its
-// Columns facet (ConfixColumns.kt).  trikeshed-lower-cursors lowers each of the two ops into a call of its function here
-// (ConfixDialect.cpp), so what the ops do is written once, in the confix dialect's reads of the scan's record and in
-// TrikeShed's ops, and not built op by op by the lowering.
+// ConfixIndex.mlir -- the bodies of the confix dialect's confix.index, confix.columns and confix.unescape (Confix.td):
+// a JSON or CBOR text's index as TrikeShed hands it out (ConfixIndexK's Spans, Tags and DirectChildren, and the kid
+// series), its Columns facet (ConfixColumns.kt), and a string's value (KnownSchema.decodeEscaped).  trikeshed-lower-cursors
+// lowers each of the three ops into a call of its function here (ConfixDialect.cpp), so what the ops do is written once,
+// in the confix dialect's reads of the scan's record and in TrikeShed's ops, and not built op by op by the lowering.
 //
 //   confix_index(bytes, syntax) -> spans, tags, kids, kid, fault, at
 //       the scan (confix.scan, into a record sized for the text), then the rows' columns, each a series over
@@ -13,13 +13,19 @@
 //       (start, length) in it), the last such member's, or -1.
 //   confix_column(table, width, c) -> column
 //       column c of that table as cells of its own: a cursor's column, which whoever holds the cursor frees.
+//   confix_unescape(text) -> value
+//       one walk over the text: the bytes between two escapes are a slice drained into the value's cells (sized for the
+//       text: no value is longer), an escape's value is written after it.
 //
 // A series is its buffer at a function's boundary (memref<?xT, strided<[1], offset: ?>>: trikeshed-lower-cursors), so a
-// module that lowers one of the ops calls these by name with the buffers it has, and every result is a buffer of its own, which
-// the caller frees.  Lowered by mlnix-opt --trikeshed-lower-cursors --confix-to-llvm (the scan's ops), then the buffer
-// pipeline.  Whoever links a module that lowered one of the ops links this: lib/CMakeLists.txt puts it in TrikeShedRuntime with
-// the scanner (lib/Confix/confix.ll) for the tests that run a lowered module; utils/mlnixci's Makefile links its LLVM IR
-// into the modules that call it.  The rows are numbered in 32 bits and read unsigned, as the scanner writes them.
+// module that lowers one of the ops calls these by name with the buffers it has, and every result is a buffer of its own,
+// which the caller frees (confix_unescape's is the first cells of one).  Lowered by mlnix-opt --trikeshed-lower-cursors
+// --confix-to-llvm (the scan's ops), then the buffer pipeline with the helpers inlined (--inline --symbol-dce).  Whoever
+// links a module that lowered one of the ops links this: lib/CMakeLists.txt puts it in TrikeShedRuntime with the scanner
+// (lib/Confix/confix.ll) for the tests that run a lowered module; utils/mlnixci's Makefile links its LLVM IR into the
+// modules that call it, and there inlines confix_unescape, which opt_text calls twice a row in each of two passes: the
+// pass that only measures must make no cells.  The rows are numbered in 32 bits and read unsigned, as the scanner writes
+// them.
 
 !text = !trikeshed.series<i8>
 !s32 = !trikeshed.series<i32>
@@ -33,6 +39,11 @@
 // (size, data, pos, limit, mark)
 !flat = !llvm.struct<(i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr)>
 !chars = !llvm.struct<(i32, ptr, i32, i32, i32)>
+
+// what a backslash and a byte name in JSON (\" \\ \/ \b \f \n \r \t), 0 where they name nothing; a hex digit's value,
+// 16 where the byte is not one
+memref.global "private" constant @confix_named : memref<256xi8> = dense<"0x00000000000000000000000000000000000000000000000000000000000000000000220000000000000000000000002F00000000000000000000000000000000000000000000000000000000000000000000000000000000000000005C0000000000080000000C000000000000000A0000000D000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000">
+memref.global "private" constant @confix_hex : memref<256xi8> = dense<"0x10101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101000010203040506070809101010101010100A0B0C0D0E0F10101010101010101010101010101010101010101010101010100A0B0C0D0E0F101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010">
 
 // ---- confix.index
 
@@ -300,4 +311,246 @@ func.func @confix_column(%table: !s32, %width: index, %c: index) -> !s32 {
   %end = trikeshed.drain %run, %cells : !s32, memref<?xi32> -> index
   %column = trikeshed.text %cells : memref<?xi32> -> !s32
   return %column : !s32
+}
+
+// ---- confix.unescape
+
+// four hex digits from p on: (their value, 16 or more when one of them is not a hex digit)
+func.func private @confix_hex4(%text: !text, %p: index) -> !tp {
+  %c4 = arith.constant 4 : index
+  %zero = arith.constant 0 : i32
+  %four = arith.constant 4 : i32
+  %low = arith.constant 15 : i32
+  %table = memref.get_global @confix_hex : memref<256xi8>
+  %hex = trikeshed.text %table : memref<256xi8> -> !text
+  %digits = trikeshed.slice %text[%p, %c4] : !text -> !text
+  %none = trikeshed.j %zero, %zero : i32, i32 -> !tp
+  %read = trikeshed.fold %digits, %none : !text, !tp -> !tp {
+  ^bb0(%acc: !tp, %b: i8):
+    %u = trikeshed.first %acc : !tp -> i32
+    %bad = trikeshed.second %acc : !tp -> i32
+    %b32 = arith.extui %b : i8 to i32
+    %d8 = trikeshed.at %hex[%b32] : !text, i32 -> i8
+    %d = arith.extui %d8 : i8 to i32
+    %shifted = arith.shli %u, %four : i32
+    %digit = arith.andi %d, %low : i32
+    %u2 = arith.ori %shifted, %digit : i32
+    %bad2 = arith.ori %bad, %d : i32
+    %next = trikeshed.j %u2, %bad2 : i32, i32 -> !tp
+    trikeshed.yield %next : !tp
+  }
+  return %read : !tp
+}
+
+// i is the byte read, w the next free cell, run where the bytes not yet written begin: the bytes of [run, i) are
+// themselves, and are drained when an escape ends them or the text does.  A backslash that begins none of JSON's escapes
+// is kept as written: it begins the next run.
+func.func @confix_unescape(%text: !text) -> !text {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  %c6 = arith.constant 6 : index
+  %zero8 = arith.constant 0 : i8
+  %backslash = arith.constant 92 : i8
+  %letterU = arith.constant 117 : i8
+  %bad16 = arith.constant 16 : i32
+  %n = trikeshed.size %text : !text
+  %cells = memref.alloc(%n) : memref<?xi8>
+  %table = memref.get_global @confix_named : memref<256xi8>
+  %named = trikeshed.text %table : memref<256xi8> -> !text
+  %iEnd, %wEnd, %runEnd = scf.while (%i = %c0, %w = %c0, %run = %c0) : (index, index, index) -> (index, index, index) {
+    %going = arith.cmpi ult, %i, %n : index
+    scf.condition(%going) %i, %w, %run : index, index, index
+  } do {
+  ^bb0(%i: index, %w: index, %run: index):
+    %x = trikeshed.at %text[%i] : !text, index -> i8
+    %i1 = arith.addi %i, %c1 : index
+    %isBackslash = arith.cmpi eq, %x, %backslash : i8
+    %more = arith.cmpi ult, %i1, %n : index
+    %escape = arith.andi %isBackslash, %more : i1
+    %i2, %w2, %run2 = scf.if %escape -> (index, index, index) {
+      // the run before the backslash
+      %len = arith.subi %i, %run : index
+      %some = arith.cmpi ne, %len, %c0 : index
+      scf.if %some {
+        %bytes = trikeshed.slice %text[%run, %len] : !text -> !text
+        %room = memref.subview %cells[%w] [%len] [1] : memref<?xi8> to memref<?xi8, strided<[1], offset: ?>>
+        %end = trikeshed.drain %bytes, %room : !text, memref<?xi8, strided<[1], offset: ?>> -> index
+      }
+      %wr = arith.addi %w, %len : index
+      %y = trikeshed.at %text[%i1] : !text, index -> i8
+      %y32 = arith.extui %y : i8 to i32
+      %name = trikeshed.at %named[%y32] : !text, i32 -> i8
+      %simple = arith.cmpi ne, %name, %zero8 : i8
+      %i3, %w3, %run3 = scf.if %simple -> (index, index, index) {
+        // \" \\ \/ \b \f \n \r \t: the byte each names
+        memref.store %name, %cells[%wr] : memref<?xi8>
+        %ie = arith.addi %i, %c2 : index
+        %we = arith.addi %wr, %c1 : index
+        scf.yield %ie, %we, %ie : index, index, index
+      } else {
+        // \uXXXX, its four digits within the text
+        %isU = arith.cmpi eq, %y, %letterU : i8
+        %i6 = arith.addi %i, %c6 : index
+        %fits = arith.cmpi ule, %i6, %n : index
+        %maybeU = arith.andi %isU, %fits : i1
+        %i4, %w4, %run4 = scf.if %maybeU -> (index, index, index) {
+          %p = arith.addi %i, %c2 : index
+          %h = func.call @confix_hex4(%text, %p) : (!text, index) -> !tp
+          %u = trikeshed.first %h : !tp -> i32
+          %bad = trikeshed.second %h : !tp -> i32
+          %isHex = arith.cmpi ult, %bad, %bad16 : i32
+          %i5, %w5, %run5 = scf.if %isHex -> (index, index, index) {
+            %cp, %used = func.call @confix_point(%text, %i, %u) : (!text, index, i32) -> (i32, index)
+            %b0, %b1, %b2, %b3, %wide = func.call @confix_utf8(%cp) : (i32) -> (i8, i8, i8, i8, index)
+            // four cells written (wr + 3 < i + 6 <= n), the first `wide` of them the value
+            %wr1 = arith.addi %wr, %c1 : index
+            %wr2 = arith.addi %wr, %c2 : index
+            %wr3 = arith.addi %wr, %c3 : index
+            memref.store %b0, %cells[%wr] : memref<?xi8>
+            memref.store %b1, %cells[%wr1] : memref<?xi8>
+            memref.store %b2, %cells[%wr2] : memref<?xi8>
+            memref.store %b3, %cells[%wr3] : memref<?xi8>
+            %ie = arith.addi %i, %used : index
+            %we = arith.addi %wr, %wide : index
+            scf.yield %ie, %we, %ie : index, index, index
+          } else {
+            scf.yield %i1, %wr, %i : index, index, index
+          }
+          scf.yield %i5, %w5, %run5 : index, index, index
+        } else {
+          scf.yield %i1, %wr, %i : index, index, index
+        }
+        scf.yield %i4, %w4, %run4 : index, index, index
+      }
+      scf.yield %i3, %w3, %run3 : index, index, index
+    } else {
+      scf.yield %i1, %w, %run : index, index, index
+    }
+    scf.yield %i2, %w2, %run2 : index, index, index
+  }
+  // the last run
+  %tail = arith.subi %n, %runEnd : index
+  %left = arith.cmpi ne, %tail, %c0 : index
+  scf.if %left {
+    %bytes = trikeshed.slice %text[%runEnd, %tail] : !text -> !text
+    %room = memref.subview %cells[%wEnd] [%tail] [1] : memref<?xi8> to memref<?xi8, strided<[1], offset: ?>>
+    %end = trikeshed.drain %bytes, %room : !text, memref<?xi8, strided<[1], offset: ?>> -> index
+  }
+  %size = arith.addi %wEnd, %tail : index
+  %all = trikeshed.text %cells : memref<?xi8> -> !text
+  %value = trikeshed.slice %all[%c0, %size] : !text -> !text
+  return %value : !text
+}
+
+// The code point of the \uXXXX at i, whose digits are u, and how many bytes of the text it is: a high surrogate followed
+// by \u and a low one is one code point (12 bytes); any other surrogate is U+FFFD.
+func.func private @confix_point(%text: !text, %i: index, %u: i32) -> (i32, index) {
+  %c6 = arith.constant 6 : index
+  %c7 = arith.constant 7 : index
+  %c8 = arith.constant 8 : index
+  %c12 = arith.constant 12 : index
+  %backslash = arith.constant 92 : i8
+  %letterU = arith.constant 117 : i8
+  %bad16 = arith.constant 16 : i32
+  %ten = arith.constant 10 : i32
+  %highFrom = arith.constant 55296 : i32   // 0xD800
+  %lowFrom = arith.constant 56320 : i32    // 0xDC00
+  %lowTo = arith.constant 57344 : i32      // 0xE000
+  %plane = arith.constant 65536 : i32      // 0x10000
+  %replacement = arith.constant 65533 : i32  // 0xFFFD
+  %n = trikeshed.size %text : !text
+  %geHigh = arith.cmpi uge, %u, %highFrom : i32
+  %ltLow = arith.cmpi ult, %u, %lowFrom : i32
+  %ltEnd = arith.cmpi ult, %u, %lowTo : i32
+  %high = arith.andi %geHigh, %ltLow : i1
+  %surrogate = arith.andi %geHigh, %ltEnd : i1
+  %i12 = arith.addi %i, %c12 : index
+  %room = arith.cmpi ule, %i12, %n : index
+  %both = arith.andi %high, %room : i1
+  %cp, %used = scf.if %both -> (i32, index) {
+    %i6 = arith.addi %i, %c6 : index
+    %i7 = arith.addi %i, %c7 : index
+    %i8 = arith.addi %i, %c8 : index
+    %b6 = trikeshed.at %text[%i6] : !text, index -> i8
+    %b7 = trikeshed.at %text[%i7] : !text, index -> i8
+    %isBackslash = arith.cmpi eq, %b6, %backslash : i8
+    %isU = arith.cmpi eq, %b7, %letterU : i8
+    %h = func.call @confix_hex4(%text, %i8) : (!text, index) -> !tp
+    %v = trikeshed.first %h : !tp -> i32
+    %bad = trikeshed.second %h : !tp -> i32
+    %isHex = arith.cmpi ult, %bad, %bad16 : i32
+    %vGe = arith.cmpi uge, %v, %lowFrom : i32
+    %vLt = arith.cmpi ult, %v, %lowTo : i32
+    %escaped = arith.andi %isBackslash, %isU : i1
+    %low = arith.andi %vGe, %vLt : i1
+    %read = arith.andi %isHex, %low : i1
+    %pair = arith.andi %escaped, %read : i1
+    %top = arith.subi %u, %highFrom : i32
+    %topBits = arith.shli %top, %ten : i32
+    %bottom = arith.subi %v, %lowFrom : i32
+    %upper = arith.addi %plane, %topBits : i32
+    %point = arith.addi %upper, %bottom : i32
+    %cp1 = arith.select %pair, %point, %replacement : i32
+    %used1 = arith.select %pair, %c12, %c6 : index
+    scf.yield %cp1, %used1 : i32, index
+  } else {
+    %cp2 = arith.select %surrogate, %replacement, %u : i32
+    scf.yield %cp2, %c6 : i32, index
+  }
+  return %cp, %used : i32, index
+}
+
+// A code point in UTF-8: its four bytes' cells and how many of them it is (the cells past that are not its value).
+func.func private @confix_utf8(%cp: i32) -> (i8, i8, i8, i8, index) {
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  %s6 = arith.constant 6 : i32
+  %s12 = arith.constant 12 : i32
+  %s18 = arith.constant 18 : i32
+  %from2 = arith.constant 128 : i32      // 0x80
+  %from3 = arith.constant 2048 : i32     // 0x800
+  %from4 = arith.constant 65536 : i32    // 0x10000
+  %six = arith.constant 63 : i32         // 0x3F
+  %lead2 = arith.constant 192 : i32      // 0xC0
+  %lead3 = arith.constant 224 : i32      // 0xE0
+  %lead4 = arith.constant 240 : i32      // 0xF0
+  %ge2 = arith.cmpi uge, %cp, %from2 : i32
+  %ge3 = arith.cmpi uge, %cp, %from3 : i32
+  %ge4 = arith.cmpi uge, %cp, %from4 : i32
+  %n2 = arith.extui %ge2 : i1 to i32
+  %n3 = arith.extui %ge3 : i1 to i32
+  %n4 = arith.extui %ge4 : i1 to i32
+  %n23 = arith.addi %n2, %n3 : i32
+  %more = arith.addi %n23, %n4 : i32
+  %moreAt = arith.index_castui %more : i32 to index
+  %size = arith.addi %moreAt, %c1 : index
+  %is1 = arith.cmpi eq, %size, %c1 : index
+  %is2 = arith.cmpi eq, %size, %c2 : index
+  %is3 = arith.cmpi eq, %size, %c3 : index
+  %r6 = arith.shrui %cp, %s6 : i32
+  %r12 = arith.shrui %cp, %s12 : i32
+  %r18 = arith.shrui %cp, %s18 : i32
+  %m0 = arith.andi %cp, %six : i32
+  %m6 = arith.andi %r6, %six : i32
+  %m12 = arith.andi %r12, %six : i32
+  %t0 = arith.ori %from2, %m0 : i32
+  %t6 = arith.ori %from2, %m6 : i32
+  %t12 = arith.ori %from2, %m12 : i32
+  %l2 = arith.ori %lead2, %r6 : i32
+  %l3 = arith.ori %lead3, %r12 : i32
+  %l4 = arith.ori %lead4, %r18 : i32
+  %a34 = arith.select %is3, %l3, %l4 : i32
+  %a234 = arith.select %is2, %l2, %a34 : i32
+  %a = arith.select %is1, %cp, %a234 : i32
+  %b34 = arith.select %is3, %t6, %t12 : i32
+  %b = arith.select %is2, %t0, %b34 : i32
+  %c = arith.select %is3, %t0, %t6 : i32
+  %b0 = arith.trunci %a : i32 to i8
+  %b1 = arith.trunci %b : i32 to i8
+  %b2 = arith.trunci %c : i32 to i8
+  %b3 = arith.trunci %t0 : i32 to i8
+  return %b0, %b1, %b2, %b3, %size : i8, i8, i8, i8, index
 }
