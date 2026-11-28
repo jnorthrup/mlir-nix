@@ -1,7 +1,7 @@
 // confix.index and confix.columns: a JSON text's index as TrikeShed's cursor and series, its Columns facet, and the
-// series ops that read it (slice, compare, sorted, bisect, first, second, j), lowered by trikeshed-lower-cursors
-// (confix.index into a call of its body, lowered/confix/ConfixIndex.mlir's confix_index), taken to LLVM by the stock
-// pipeline and run with that body and confix.ll's scanner (build/lib's TrikeShedRuntime carries both).  The text is
+// series ops that read it (slice, compare, sorted, bisect, first, second, j), lowered by trikeshed-lower-cursors (the two
+// confix ops into calls of their bodies, lowered/confix/ConfixIndex.mlir's functions), taken to LLVM by the stock pipeline
+// and run with those bodies and confix.ll's scanner (build/lib's TrikeShedRuntime carries both).  The text is
 //   {"options":[{"path":["a","b"],"kind":"bool x","state":"set"},{"state":"none","path":["c"]},7,{"kind":"str","kind":"int"}],"etc":{"p":1}}
 // The expected values come from a separate reader of the text (rows in the order they open, a span's close inclusive,
 // an object's children its keys and values alternating), not from the scanner:
@@ -73,8 +73,16 @@
 
 // LOWERED-NOT: trikeshed.
 // LOWERED-NOT: confix.
-// LOWERED: func.func private @confix_index(memref<?xi8, strided<[1], offset: ?>>, i32) -> (memref<?xi64, strided<[1], offset: ?>>, memref<?xi8, strided<[1], offset: ?>>, memref<?xi64, strided<[1], offset: ?>>, memref<?xi32, strided<[1], offset: ?>>, i32, i32)
+// the names are data: one text of them, and each one's (start, length) in it
+// LOWERED-DAG: memref.global "private" constant @confix_names_{{[0-9]+}} : memref<10xi8> = dense<[111, 112, 116, 105, 111, 110, 115, 101, 116, 99]>
+// LOWERED-DAG: memref.global "private" constant @confix_names_{{[0-9]+}} : memref<2xi64> = dense<[7, 30064771075]>
+// LOWERED-DAG: func.func private @confix_index(memref<?xi8, strided<[1], offset: ?>>, i32) -> (memref<?xi64, strided<[1], offset: ?>>, memref<?xi8, strided<[1], offset: ?>>, memref<?xi64, strided<[1], offset: ?>>, memref<?xi32, strided<[1], offset: ?>>, i32, i32)
 // LOWERED: call @confix_index(
+// LOWERED: call @confix_columns(
+// LOWERED: call @confix_column(%[[TOP:.*]], %{{.*}}, %{{.*}})
+// LOWERED: call @confix_column(%[[TOP]], %{{.*}}, %{{.*}})
+// LOWERED: call @confix_columns(
+// LOWERED-COUNT-4: call @confix_column(
 
 !text = !trikeshed.series<i8>
 !s32 = !trikeshed.series<i32>

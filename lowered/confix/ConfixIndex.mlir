@@ -1,18 +1,25 @@
-// ConfixIndex.mlir -- the body of the confix dialect's confix.index (Confix.td): a JSON or CBOR text's index as TrikeShed
-// hands it out (ConfixIndexK's Spans, Tags and DirectChildren, and the kid series).  trikeshed-lower-cursors lowers the
-// op into a call of its function here (ConfixDialect.cpp), so what the op does is written once, in the confix dialect's
-// reads of the scan's record and in TrikeShed's ops, and not built op by op by the lowering.
+// ConfixIndex.mlir -- the bodies of the confix dialect's confix.index and confix.columns (Confix.td): a JSON or CBOR
+// text's index as TrikeShed hands it out (ConfixIndexK's Spans, Tags and DirectChildren, and the kid series) and its
+// Columns facet (ConfixColumns.kt).  trikeshed-lower-cursors lowers each of the two ops into a call of its function here
+// (ConfixDialect.cpp), so what the ops do is written once, in the confix dialect's reads of the scan's record and in
+// TrikeShed's ops, and not built op by op by the lowering.
 //
 //   confix_index(bytes, syntax) -> spans, tags, kids, kid, fault, at
 //       the scan (confix.scan, into a record sized for the text), then the rows' columns, each a series over
 //       confix.row, and the kid series over confix.kid.  After a fault the series are empty.
+//   confix_columns(rows, kids, text, objects, names, at) -> table
+//       ConfixColumns.kt's slots, a column after the other: cell c * size(objects) + r is the row of the value of the
+//       member of objects[r] whose key is written as name c (names[at[c]]: the names are one text and each one's
+//       (start, length) in it), the last such member's, or -1.
+//   confix_column(table, width, c) -> column
+//       column c of that table as cells of its own: a cursor's column, which whoever holds the cursor frees.
 //
 // A series is its buffer at a function's boundary (memref<?xT, strided<[1], offset: ?>>: trikeshed-lower-cursors), so a
-// module that lowers the op calls this by name with the buffers it has, and every result is a buffer of its own, which
+// module that lowers one of the ops calls these by name with the buffers it has, and every result is a buffer of its own, which
 // the caller frees.  Lowered by mlnix-opt --trikeshed-lower-cursors --confix-to-llvm (the scan's ops), then the buffer
-// pipeline.  Whoever links a module that lowered the op links this: lib/CMakeLists.txt puts it in TrikeShedRuntime with
+// pipeline.  Whoever links a module that lowered one of the ops links this: lib/CMakeLists.txt puts it in TrikeShedRuntime with
 // the scanner (lib/Confix/confix.ll) for the tests that run a lowered module; utils/mlnixci's Makefile links its LLVM IR
-// into the module that calls it.  The rows are numbered in 32 bits and read unsigned, as the scanner writes them.
+// into the modules that call it.  The rows are numbered in 32 bits and read unsigned, as the scanner writes them.
 
 !text = !trikeshed.series<i8>
 !s32 = !trikeshed.series<i32>
@@ -156,4 +163,141 @@ func.func @confix_index(%bytes: memref<?xi8, strided<[1], offset: ?>>, %syntax: 
     trikeshed.yield %row : i32
   }
   return %spans, %tags, %kids, %kid_series, %fault, %at : !spans, !text, !pieces, !s32, i32, i32
+}
+
+// ---- confix.columns
+
+func.func @confix_columns(%rows: !ix, %kids: !s32, %text: !text, %objects: !s32, %names: !text, %at: !pieces) -> !s32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %zero = arith.constant 0 : i32
+  %none = arith.constant -1 : i32
+  %one64 = arith.constant 1 : i64
+  %c63_64 = arith.constant 63 : i64
+  %string = arith.constant 4 : i8
+  %object = arith.constant 5 : i8
+  %k0 = trikeshed.key 0 : !ik
+  %k1 = trikeshed.key 1 : !ik
+  %k2 = trikeshed.key 2 : !ik
+  %spans = trikeshed.column %rows[%k0] : !ix, !ik -> !spans
+  %tags = trikeshed.column %rows[%k1] : !ix, !ik -> !text
+  %children = trikeshed.column %rows[%k2] : !ix, !ik -> !pieces
+  %m = trikeshed.size %objects : !s32
+  %width = trikeshed.size %at : !pieces
+  %cells = arith.muli %m, %width : index
+  %slots = memref.alloc(%cells) : memref<?xi32>
+  scf.for %i = %c0 to %cells step %c1 {
+    memref.store %none, %slots[%i] : memref<?xi32>
+  }
+  // the names by length: head[min(length, 63)] the last name of that length, next[c] the one before it
+  %c63 = arith.constant 63 : index
+  %c64 = arith.constant 64 : index
+  %head = memref.alloca() : memref<64xi32>
+  %next = memref.alloca(%width) : memref<?xi32>
+  scf.for %b = %c0 to %c64 step %c1 {
+    memref.store %none, %head[%b] : memref<64xi32>
+  }
+  scf.for %c = %c0 to %width step %c1 {
+    %piece = trikeshed.at %at[%c] : !pieces, index -> !tp
+    %size32 = trikeshed.second %piece : !tp -> i32
+    %size = arith.index_castui %size32 : i32 to index
+    %b = arith.minui %size, %c63 : index
+    %before = memref.load %head[%b] : memref<64xi32>
+    memref.store %before, %next[%c] : memref<?xi32>
+    %me = arith.index_castui %c : index to i32
+    memref.store %me, %head[%b] : memref<64xi32>
+  }
+  scf.for %r = %c0 to %m step %c1 {
+    %obj32 = trikeshed.at %objects[%r] : !s32, index -> i32
+    %obj = arith.index_castui %obj32 : i32 to index
+    %tag = trikeshed.at %tags[%obj] : !text, index -> i8
+    %isObject = arith.cmpi eq, %tag, %object : i8
+    scf.if %isObject {
+      // its members: a key and a value, alternating (a key with no value after it is none)
+      %fc = trikeshed.at %children[%obj] : !pieces, index -> !tp
+      %first32 = trikeshed.first %fc : !tp -> i32
+      %count32 = trikeshed.second %fc : !tp -> i32
+      %first = arith.index_castui %first32 : i32 to index
+      %count = arith.index_castui %count32 : i32 to index
+      %members = arith.divui %count, %c2 : index
+      scf.for %j = %c0 to %members step %c1 {
+        %j2 = arith.muli %j, %c2 : index
+        %keyAt = arith.addi %first, %j2 : index
+        %valueAt = arith.addi %keyAt, %c1 : index
+        %key32 = trikeshed.at %kids[%keyAt] : !s32, index -> i32
+        %value = trikeshed.at %kids[%valueAt] : !s32, index -> i32
+        %key = arith.index_castui %key32 : i32 to index
+        %keyTag = trikeshed.at %tags[%key] : !text, index -> i8
+        %isString = arith.cmpi eq, %keyTag, %string : i8
+        scf.if %isString {
+          // the key as written, between its quotes: [open + 1, close); in 64 bits, so that a string cut short at the
+          // text's end (close = open) has the length -1, which is no name's
+          %span = trikeshed.at %spans[%key] : !spans, index -> !tw
+          %open32 = trikeshed.first %span : !tw -> i32
+          %close32 = trikeshed.second %span : !tw -> i32
+          %open = arith.extui %open32 : i32 to i64
+          %close = arith.extui %close32 : i32 to i64
+          %inner = arith.addi %open, %one64 : i64
+          %len = arith.subi %close, %inner : i64
+          %bucket64 = arith.minui %len, %c63_64 : i64
+          %bucket = arith.index_castui %bucket64 : i64 to index
+          %chain = memref.load %head[%bucket] : memref<64xi32>
+          scf.while (%cur = %chain) : (i32) -> i32 {
+            %more = arith.cmpi ne, %cur, %none : i32
+            scf.condition(%more) %cur : i32
+          } do {
+          ^bb0(%c32: i32):
+            %c = arith.index_castui %c32 : i32 to index
+            %piece = trikeshed.at %at[%c] : !pieces, index -> !tp
+            %size32 = trikeshed.second %piece : !tp -> i32
+            %size = arith.extui %size32 : i32 to i64
+            %sized = arith.cmpi eq, %len, %size : i64
+            scf.if %sized {
+              %from32 = trikeshed.first %piece : !tp -> i32
+              %from = arith.index_castui %from32 : i32 to index
+              %innerAt = arith.index_castui %inner : i64 to index
+              %n = arith.index_castui %len : i64 to index
+              %empty = arith.cmpi eq, %n, %c0 : index
+              %lead = scf.if %empty -> i1 {
+                %yes = arith.constant true
+                scf.yield %yes : i1
+              } else {
+                %b0 = trikeshed.at %text[%innerAt] : !text, index -> i8
+                %b1 = trikeshed.at %names[%from] : !text, index -> i8
+                %e0 = arith.cmpi eq, %b0, %b1 : i8
+                scf.yield %e0 : i1
+              }
+              scf.if %lead {
+                %written = trikeshed.slice %text[%innerAt, %n] : !text -> !text
+                %name = trikeshed.slice %names[%from, %n] : !text -> !text
+                %order = trikeshed.compare %written, %name : !text, !text
+                %same = arith.cmpi eq, %order, %zero : i32
+                scf.if %same {
+                  %column = arith.muli %c, %m : index
+                  %cell = arith.addi %column, %r : index
+                  memref.store %value, %slots[%cell] : memref<?xi32>
+                }
+              }
+            }
+            %after = memref.load %next[%c] : memref<?xi32>
+            scf.yield %after : i32
+          }
+        }
+      }
+    }
+  }
+  %table = trikeshed.text %slots : memref<?xi32> -> !s32
+  return %table : !s32
+}
+
+func.func @confix_column(%table: !s32, %width: index, %c: index) -> !s32 {
+  %all = trikeshed.size %table : !s32
+  %m = arith.divui %all, %width : index
+  %from = arith.muli %c, %m : index
+  %run = trikeshed.slice %table[%from, %m] : !s32 -> !s32
+  %cells = memref.alloc(%m) : memref<?xi32>
+  %end = trikeshed.drain %run, %cells : !s32, memref<?xi32> -> index
+  %column = trikeshed.text %cells : memref<?xi32> -> !s32
+  return %column : !s32
 }

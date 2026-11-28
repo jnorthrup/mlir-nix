@@ -4,8 +4,8 @@
 // confix_scan_json, confix_scan_cbor or confix_scan_yaml, `confix.bands` to a call of ConfixScan.mlir's confix_scan_nix (the Nix delimiter
 // scan, lowered at build time), and the reads of a Flat record (include/NixDialect/Confix.td) to loads from it.
 // `confix.index`, `confix.columns` and `confix.unescape` make and read TrikeShed's series and cursors; trikeshed-lower-cursors lowers
-// them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h): `confix.index` into a
-// call of its body, lowered/confix/ConfixIndex.mlir's confix_index, as it lowers
+// them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h): `confix.index` and
+// `confix.columns` into calls of their bodies, functions of lowered/confix/ConfixIndex.mlir, as it lowers
 // `confix.checked` (builtins.fromJSON's scan) to a call of its body, JsonRead.mlir's confix_scan_checked.
 
 #include "NixDialect/Confix.h"
@@ -82,9 +82,10 @@ LogicalResult ColumnsOp::verify() {
 
 namespace {
 
-// ---- confix.index, confix.columns and confix.unescape, lowered in trikeshed-lower-cursors' conversion.  confix.index is
-// a call of its body, a function of lowered/confix/ConfixIndex.mlir (the confix dialect's reads of the scan's record and
-// TrikeShed's ops), over the buffer its operand lowered to; the other two are still built here, op by op.
+// ---- confix.index, confix.columns and confix.unescape, lowered in trikeshed-lower-cursors' conversion.  confix.index
+// and confix.columns are calls of their bodies, functions of lowered/confix/ConfixIndex.mlir (the confix dialect's reads
+// of the scan's record and TrikeShed's ops), over the buffers their operands lowered to; confix.unescape is still built
+// here, op by op.
 
 Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
 Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
@@ -107,6 +108,21 @@ ResultRange body(ConversionPatternRewriter &rw, Operation *op, StringRef name, A
   return func::CallOp::create(rw, op->getLoc(), name, results, args)->getResults();
 }
 
+/// `data` as a constant of the module, seen as a series' buffer.
+Value constant(ConversionPatternRewriter &rw, Operation *op, DenseElementsAttr data) {
+  auto module = op->getParentOfType<ModuleOp>();
+  auto type = MemRefType::get(data.getType().getShape(), data.getElementType());
+  unsigned k = 0;
+  auto name = SymbolTable::generateSymbolName<32>("confix_names", [&](StringRef n) { return module.lookupSymbol(n) != nullptr; }, k);
+  {
+    OpBuilder::InsertionGuard g(rw);
+    rw.setInsertionPointToStart(module.getBody());
+    memref::GlobalOp::create(rw, module.getLoc(), name, rw.getStringAttr("private"), type, data, /*constant=*/true, IntegerAttr());
+  }
+  Value whole = memref::GetGlobalOp::create(rw, op->getLoc(), type, name);
+  return memref::CastOp::create(rw, op->getLoc(), composite::seriesBuffer(data.getElementType()), whole);
+}
+
 /// confix_index(text, syntax): the rows' three columns, the kid series, the fault and where it was.
 struct IndexLowering : OpConversionPattern<IndexOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -121,65 +137,30 @@ struct IndexLowering : OpConversionPattern<IndexOp> {
   }
 };
 
-/// The Columns facet: for each object, each member's key against each name (its length, then its bytes, unrolled from
-/// the name), the value's row stored where they match; -1 elsewhere.
+/// The Columns facet: confix_columns makes the table, the names its data (one text, and each name's (start, length) in
+/// it); confix_column gives each column of it cells of its own, as a cursor's column has.
 struct ColumnsLowering : OpConversionPattern<ColumnsOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(ColumnsOp op, OneToNOpAdaptor a, ConversionPatternRewriter &rw) const override {
     Location loc = op.getLoc();
-    if (a.getRows().size() != 3) return rw.notifyMatchFailure(op, "the rows are not three buffers");
-    Value spanCol = a.getRows()[0], tagCol = a.getRows()[1], kidsCol = a.getRows()[2];
-    Value kids = a.getKids().front(), text = a.getText().front(), objects = a.getObjects().front();
-    Type i8 = rw.getI8Type(), i32 = rw.getI32Type(), i64 = rw.getI64Type();
-    Value zero = cIndex(rw, loc, 0), one = cIndex(rw, loc, 1), two = cIndex(rw, loc, 2);
-    Value m = memref::DimOp::create(rw, loc, objects, 0);
-    SmallVector<StringRef> names;
-    for (Attribute n : op.getNames()) names.push_back(cast<StringAttr>(n).getValue());
-    SmallVector<Value> columns;
-    for (size_t c = 0; c < names.size(); c++) columns.push_back(composite::newSeriesBuffer(rw, loc, i32, m));
-    Value none = cInt(rw, loc, i32, -1), mask = cInt(rw, loc, i64, 0xffffffff), c32 = cInt(rw, loc, i64, 32);
-    auto rowsLoop = scf::ForOp::create(rw, loc, zero, m, one);
-    rw.setInsertionPoint(rowsLoop.getBody()->getTerminator());
-    Value r = rowsLoop.getInductionVar();
-    for (Value column : columns) store(rw, loc, none, column, r);
-    Value obj = load(rw, loc, objects, r);
-    Value isObject = arith::CmpIOp::create(rw, loc, arith::CmpIPredicate::eq, load(rw, loc, tagCol, obj),
-                                           cInt(rw, loc, i8, int64_t(TagKind::Object)));
-    auto inObject = scf::IfOp::create(rw, loc, isObject, /*withElseRegion=*/false);
-    rw.setInsertionPoint(inObject.thenBlock()->getTerminator());
-    Value fc = load(rw, loc, kidsCol, obj);
-    Value first = arith::IndexCastUIOp::create(rw, loc, rw.getIndexType(), arith::ShRUIOp::create(rw, loc, fc, c32));
-    Value count = arith::IndexCastUIOp::create(rw, loc, rw.getIndexType(), arith::AndIOp::create(rw, loc, fc, mask));
-    auto members = scf::ForOp::create(rw, loc, zero, arith::DivUIOp::create(rw, loc, count, two), one);
-    rw.setInsertionPoint(members.getBody()->getTerminator());
-    Value at = arith::AddIOp::create(rw, loc, first, arith::MulIOp::create(rw, loc, members.getInductionVar(), two));
-    Value key = load(rw, loc, kids, at), value = load(rw, loc, kids, arith::AddIOp::create(rw, loc, at, one));
-    Value isString = arith::CmpIOp::create(rw, loc, arith::CmpIPredicate::eq, load(rw, loc, tagCol, key),
-                                           cInt(rw, loc, i8, int64_t(TagKind::String)));
-    Value keySpan = load(rw, loc, spanCol, key);
-    Value open = arith::ShRUIOp::create(rw, loc, keySpan, c32), close = arith::AndIOp::create(rw, loc, keySpan, mask);
-    // between the quotes: [open + 1, close)
-    Value inner = arith::AddIOp::create(rw, loc, open, cInt(rw, loc, i64, 1));
-    Value len = arith::SubIOp::create(rw, loc, close, inner);
-    for (size_t c = 0; c < names.size(); c++) {
-      StringRef name = names[c];
-      Value sized = arith::AndIOp::create(rw, loc, isString,
-          arith::CmpIOp::create(rw, loc, arith::CmpIPredicate::eq, len, cInt(rw, loc, i64, int64_t(name.size()))));
-      auto ifSized = scf::IfOp::create(rw, loc, sized, /*withElseRegion=*/false);
-      rw.setInsertionPoint(ifSized.thenBlock()->getTerminator());
-      Value same = cInt(rw, loc, rw.getI1Type(), 1);
-      for (size_t j = 0; j < name.size(); j++) {
-        Value byte = load(rw, loc, text, arith::AddIOp::create(rw, loc, inner, cInt(rw, loc, i64, int64_t(j))));
-        same = arith::AndIOp::create(rw, loc, same,
-            arith::CmpIOp::create(rw, loc, arith::CmpIPredicate::eq, byte, cInt(rw, loc, i8, int64_t(int8_t(name[j])))));
-      }
-      auto ifSame = scf::IfOp::create(rw, loc, same, /*withElseRegion=*/false);
-      rw.setInsertionPoint(ifSame.thenBlock()->getTerminator());
-      store(rw, loc, value, columns[c], r);
-      rw.setInsertionPointAfter(ifSized);
+    SmallString<64> text;
+    SmallVector<int64_t> at;
+    for (Attribute n : op.getNames()) {
+      StringRef name = cast<StringAttr>(n).getValue();
+      at.push_back(int64_t(text.size()) << 32 | int64_t(name.size()));
+      text += name;
     }
-    rw.setInsertionPointAfter(rowsLoop);
-    SmallVector<SmallVector<Value>> results{SmallVector<Value>(columns.begin(), columns.end())};
+    Type column = composite::seriesBuffer(rw.getI32Type());
+    auto shaped = [&](size_t n, Type element) { return RankedTensorType::get({int64_t(n)}, element); };
+    SmallVector<Value> args(a.getRows());
+    args.append({a.getKids().front(), a.getText().front(), a.getObjects().front(),
+                 constant(rw, op, DenseElementsAttr::getFromRawBuffer(shaped(text.size(), rw.getI8Type()), ArrayRef<char>(text.data(), text.size()))),
+                 constant(rw, op, DenseElementsAttr::get(shaped(at.size(), rw.getI64Type()), ArrayRef<int64_t>(at)))});
+    Value table = body(rw, op, "confix_columns", {column}, args)[0];
+    Value width = arith::ConstantIndexOp::create(rw, loc, at.size());
+    SmallVector<SmallVector<Value>> results(1);
+    for (size_t c = 0; c < at.size(); c++)
+      results[0].push_back(body(rw, op, "confix_column", {column}, {table, width, arith::ConstantIndexOp::create(rw, loc, c)})[0]);
     rw.replaceOpWithMultiple(op, std::move(results));
     return success();
   }
