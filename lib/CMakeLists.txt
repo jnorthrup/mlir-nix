@@ -193,6 +193,7 @@ endforeach()
 # the rounds as scf loops, the padding one combine drained into the context's buffer.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/Md5.mlir Md5)
 mlnix_lower_trikeshed(NixStore lowered/nixstore/Sha1.mlir Sha1)
+# Additional lowered interfaces from digest-sha256-mlir branch
 mlnix_lower_trikeshed(NixStore lowered/nixstore/Ed25519.mlir Ed25519)
 # The byte encoders appendBase16, appendNix32, base64Encode (lib/Store/Hash.cpp's bodies are gone; the bridges size the
 # Text and call these entries).  The encoding algebra is trikeshed.series / at / alpha / drain over the byte series.
