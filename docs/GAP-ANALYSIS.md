@@ -55,25 +55,6 @@ functions with returned views).  Compare a census only with itself.
 The writers are where fill-drain lives (nixeval 30%, nixfe 33%, tools 44%).  The readers (nixfrontend's scanners), the
 store's kernels and the Composite ports are not: lowered/composite has no drain at all and 6% dialect ops.
 
-The same C++ by role (scratch gap/cxx-roles.py; 0d02917, 22,817 code lines), which says what the recipe can still move:
-
-| role | code lines | share | what moves it |
-|---|---:|---:|---|
-| the evaluator (Eval.cpp 2,459, Builtins.cpp 965, StoreBuiltins.cpp 816, Eval.h 703, Formats.cpp 413) | 5,460 | 23.9% | G8: the dispatch, forcing and calls; most of the rest is primop registration and forcing glue around algorithms already in MLIR |
-| MLIR dialects, passes, lowering (CursorLowering.cpp 1,172, NixDialect, SonDialect, ConfixDialect, KursiveDialect) | 3,893 | 17.1% | nothing: MLIR's C++ API; a new lowering adds to it |
-| KIF / SUMO (KifTptp 998, KifLean 723, KifChase 409, KifTrikeShed 222, SumoDialect 193) | 2,959 | 13.0% | the user's scope decision |
-| the store (LocalStore 751, StorePaths 699, Store.h 352, Hash 227, Prefetch 217) | 2,713 | 11.9% | I/O and process glue around MLIR algorithms; G3b may move the index |
-| differential checks and benches (confix-check 624, vocab-check 261, cluster-scales 203) | 2,303 | 10.1% | they retire with their subjects |
-| the parser (Parser.cpp 1,960) | 2,102 | 9.2% | it builds nix ops through MLIR's builder API; only a grammar in kursive combinators would move it (the user's word, as G6) |
-| the Composite vocabulary and bridges (Mutable.h 334, Text.h 273, Table.h 205, CharSeries.h 160) | 1,956 | 8.6% | shrinks as its C++ users go |
-| the command-line tools (mlnix.cpp 821, mlnix-parse.cpp 231) | 1,122 | 4.9% | tools2 tried, held back (+20) |
-
-The bridge surface, the extern "C" callbacks the MLIR calls (scratch gap/callbacks.py), is 57 functions and 388 code
-lines: 8 do file I/O (the NAR walker's), 20 force or throw, 19 allocate.  So the sweeps of scale 3 raise the MLIR's
-quality (its dialect share, the bypass) and leave the C++ count where it is: wave 1 moved ten modules into dialect
-forms for a net C++ change of -5.  The C++ falls further by G8, and by decisions that are the user's: the KIF scope
-(13%), the scanners and the parser as combinators, kursive2's lexer (-152 C++ at +5-9% time), the boundary primops.
-
 ## Scale 2: the store shapes
 
 Every keyed or ordered store of the C++, the shape the yardstick gives it, and where its algorithm lives.
@@ -95,13 +76,12 @@ The C++ left, by span (code lines): `registerBuiltins` 636 and `registerStoreBui
 `printValueAsJSON` 64.  Most are glue the recipe keeps (registration, process, I/O, MLIR's API); the composition in
 `derivationStrict`, `printStats`, `cmdStore` and `printValueAsJSON` already went to MLIR, leaving forcing and throws.
 
-The bypass, by the census's rule (a product function of 30 ops or more that loops and has under 10% dialect ops, and is
-not a scalar core: 60% or more arith ops, a digest's rounds or a hash's mixing): 60 functions, 6,204 ops; the scalar
-cores apart, 24 functions, 1,742 ops.  The largest bypass rows: the scanners (`confix_scan_nix` 944, `lx_default` 482,
-`lx_ind` 184, `lx_string` 136, `nixev_ts_toml_scan` 204, `tm_basic` 115, `confix_scan_checked` 125), mini-luci's
-pre-dialect server (`query_run` 246, http `main` 171, `evaluate_with` 143, `serve` 108), `xw_value` 172,
-`nixfe_ts_strip` 160, `mlnix_rows_sort_u32` 115 and `mlnix_rows_sort` 109, `nixstore_ts_drvparse` 112, `ceq_attrs_eq`
-103, `nixev_ts_replace` 97, `narr_node` 94.
+The bypass, by the census's rule (a product function of 30 ops or more that loops and has under 10% dialect ops): 84
+functions, 7,946 ops.  The largest: the scanners (`confix_scan_nix` 944, `lx_default` 482, `lx_ind` 184, `lx_string`
+136, `nixev_ts_toml_scan` 204, `tm_number` 153, `tm_basic` 115, `confix_scan_checked` 125, `js_string` 104, `nx_word`
+104), mini-luci's pre-dialect server (`query_run` 246, http `main` 171, `evaluate_with` 143, `serve` 108), `xw_value`
+172, `nixfe_ts_strip` 160, `sg_xxh3` 157 and `sha512_compress` 154 (scalar cores), `mlnix_rows_sort_u32` 115 and
+`mlnix_rows_sort` 109, `nixstore_ts_drvparse` 112, `ceq_attrs_eq` 103, `nixev_ts_replace` 97, `narr_node` 94.
 
 ## Scale 4: the roots
 
@@ -127,25 +107,10 @@ Each gap names what it blocks and what closes it.  A child gap closes only after
   `at`, `compare unsigned`) and by lowering `rows`; the line-ports are the oracle.
 - **G3, the trie CAS.**  (a) Patricia.mlir in dialect forms (after G2).  (b) The store's index as a HashTrie keyed by
   the path's hash part, with the referrers as sorted rows: today one text file per path, and the referrers of one path
-  cost a read of every file (after G1).  Measured on synthetic stores (scratch gap/gen-store.py, store-times.sh; a
-  reference DAG of up to 4 references a path, `mlnix store` of 0db2780): `--query --referrers` 0.07 / 0.23 / 0.97 s at
-  1,000 / 5,000 / 20,000 paths (0.4 / 1.5 / 6.7 G instructions: linear in the store), `--gc --print-dead` 0.14 / 0.95 /
-  10.0 s (0.7 / 4.7 / 55 G instructions), while `--references` and `--requisites` stay at start-up cost (0.03-0.04 s).
-  The GC's cost is its algorithm, not the files: StoreGraph.mlir's nixstore_ts_gc reads each dead path's references
-  once, but each sweep asks, for every dead path still there, whether any other one still there refers to it, by
-  scanning them all (n^2 a sweep, a sweep per layer of the dead graph).  `trikeshed.adjacency` (lowered, no product
-  user) gives each path's referrer count in one counting sort; a sweep then deletes the paths whose count is 0 and
-  lowers their references' counts: the same order, linear a sweep.  The referrers query needs the index itself.
-  A NixOS store of 50,000-100,000 paths puts a dry GC in minutes.  (c) The address-keyed tables as
-  dense rows (after G1).  The name tables (symbols, baseEnv) stay open addressing until a funnel measures faster: they
-  are the evaluator's hottest lookups.
+  cost a read of every file (after G1).  (c) The address-keyed tables as dense rows (after G1).  The name tables
+  (symbols, baseEnv) stay open addressing until a funnel measures faster: they are the evaluator's hottest lookups.
 - **G4, the heap store.**  (a) ClusterOps.mlir in dialect forms (after G2).  (b) SortedSet and SortedMap built out of
-  order fill and drain once (`sortRows` + `uniqueFirst`, both lowered) instead of rotating per insert.  Measured at
-  eae7ad5 and closed as not worth a change (scratch gap/rowstats-instrument.patch counts every insert by kind and site):
-  SortedSet never rotates on the bench workloads (51,935 and 95,918 inserts, all appends); SortedMap rotates 22,406 of
-  199,212 inserts on nixos-toplevel and 42,694 of 375,168 on nixpkgs-73, moving 5.4 MB and 12.4 MB a run, maxima of 109
-  and 339 rows: derivationStrict's inputDrvs (keyed by .drv path, filled from the context, which sorts by its encoded
-  elements) and env["out"] after the attributes.  That is about 0.1% of a run's 16-20 G instructions.  (c) The sealed,
+  order fill and drain once (`sortRows` + `uniqueFirst`, both lowered) instead of rotating per insert.  (c) The sealed,
   delta-compressed page: not built in mlir-nix or in TrikeShed's CursorTrie (its pages are sorted, not compressed); the
   store index (G3b) is its first client.
 - **G5, the CAS digests.**  SHA-512 is MLIR (Sha512.mlir); SHA-256 goes to CommonCrypto, OpenSSL or llvm::SHA256, SHA-1
@@ -169,206 +134,3 @@ Wave 1b (same day, files no wave-1 lane touches): printValueAsJSON's composition
 structured attrs: the writer gap of lib/Eval/Formats.cpp), and G7's query path (utils/mlnixci/src/api.mlir: query_run's
 hand-spelled fills, folds and offsets, then facet, page and report).
 Wave 2, after G1: G3b with G4c (the store index as a HashTrie with sealed pages), G3c, G4b.  On the user's word: G6.
-G3b and G4c started early (2026-11-27, lane `sidx` from b77b980): a HashTrie's leaves are fixed 16 KiB pages and its log
-is a file, so the store index needs no growable series and does not wait on G1.  Lane `gc` (from 0db2780) takes the
-quadratic referrer scan out of nixstore_ts_gc meanwhile, with trikeshed.adjacency's counts.
-sidx's first pass (12:18, wip 9e3619b, C++ -1): `<stateDir>/info.trie`, an append-only mapped file derived from the info
-files (still the truth), paths and references keyed by the hash part's first 64 bits, 256-way nodes over leaves sealed
-as pages of sorted deltas with restarts every 16 rows and a RAW fallback (pages about 44% of their rows), records
-holding the info text; staleness by the info directory's token and its entries' count and sum (old binaries take no
-lock), flock between processes, another boot's index rebuilt.  Referrers at 20,000 paths 7.3 G -> 187 M instructions
-(size-independent on an unchanged directory); 100 deletes at 5,000 paths 192.8 G -> 23.9 G (each still reads the
-directory once).  594 + 1,742 store commands old/new identical.  Finishing: rebase onto eae7ad5, the GC interplay,
-the gates on both platforms, the 5,000/20,000-path differential.
-G2's lowering started too (lane `drain` from eae7ad5): a drain of plain elements as one llvm.intr.memmove (the value
-semantics; the old element loop smears only under an overlap no product drain may have), constant counts kept constant,
-then Rows' row moves as drains and ClusterOps without its loop-idiom flag, each within 2% by instructions retired.
-G5's remainder runs as lane `sha256hw` (SHA-256 with the CPU's SHA-2 instructions; a platform switches within 5%).
-Its first pass (13:25, wip ebc0236, C++ -25): Sha256.mlir (buffering, the portable rounds), Sha256Arm64.mlir and
-Sha256X86.mlir (one block a call, the state as two vectors), the form chosen once per process (getauxval on Linux, always
-on Apple, cpuid on x86).  The Mac's CommonCrypto (cycles a message 0.91-1.03x) and mlnix-os's OpenSSL (1.000-1.013x) give
-way to it; Kali's x86 without SHA-NI keeps OpenSSL (the portable rounds run at half its AVX2 code's rate).  CommonCrypto
-and llvm::SHA256 are deleted.  The SHA-NI form is verified under qemu-x86_64 -cpu max only.  Finishing: one commit, the
-bench by instructions, the 1M-case harness on the Mac.
-
-## Ledger
-
-Each merge, `gap-census.py --seal` on the new master and `--diff` against the previous seal.
-
-- `0db2780` (2026-11-27, wave 1 part 1: trie, digest, ciq; C++ 22,822 -> 22,815).  Patricia.mlir 0.5% -> 17.2% dialect
-  ops, no llvm load, store or GEP left (318M sets old/new in lockstep).  MD5 and SHA-1 lowered (Md5.mlir, Sha1.mlir:
-  1.07M inputs each against CommonCrypto and llvm::); SHA-256 stays on the platform code, the MLIR form measured 10x
-  slower than CommonCrypto's SHA instructions (parked: branch digest-sha256-mlir).  query_run's counts, selections and
-  offsets in trikeshed forms (mlnixci fill-drain lines 0.3% -> 4.3%; 2,173 replies identical).  Repository: fill-drain
-  functions 64 -> 71 (15.6% -> 16.9% of the lines); bypass 60 -> 61 functions at 6,204 ops (Patricia's set left it;
-  MD5's and SHA-1's update loops came in: they could buffer as Sha512.mlir does, with slices drained).
-  Linux (mlnix-os, LLVM 22): mlir 52/0, lang 488/488 exact 231 on both schedules, prims 121, mlnixci 51 PASS, son wrong 0,
-  the Composite checks plain and sanitized.  Held: the heap lane (inode-bench +6.2%: a row swap left out of line), the
-  json lane (C++ +13, toJSON 1.18-1.43x on the microbenchmark).
-- json, parked on branch gap/json-comp (f7c4ec1 + dda82d8; 24,472 runs identical, C++ -8 for the two).  Moving the
-  JSON printer's stitching into one combineAll per set or list costs toJSON 1.2-1.9x, and moving the per-value dispatch
-  in too costs 1.25-2.5x: a combineAll runs its region twice (size, then drain), and a recursive writer of many tiny
-  pieces pays both passes at every level.  The sub-gap is G1's: a writer of that shape wants a single-pass fill (appends
-  into a lane) and one drain, not a two-pass composition.  Re-measure it on the lanes lowering.
-- wave 1 part 2 (2026-11-27, heap: 35e480c + 75a7fcb; C++ 22,815 -> 22,817, two static_asserts the trikeshed forms
-  need: the index table bounds N <= 255 and N + P <= 256; wave 1 since a8d3ae3: 22,822 -> 22,817).  ClusterOps.mlir
-  0.0% -> 6.5% dialect ops (row moves as drains, argMin and the drain's emits as folds over one index table, the
-  funnel's levels as a slice of it); lowered/composite 6.0% -> 8.8% dialect, 13.9% -> 11.2% llvm; bypass 61 -> 60
-  functions, 6,204 -> 6,173 ops.  Proof: 1.5M random sequences (1.43G comparator calls) against the a8d3ae3 object in
-  lockstep, then 500k more (477M comparator calls) on the inlined form, 0 mismatches; minmax-check and funnel-check
-  plain and sanitized on both platforms.  Time: the first form was 6.2% slower on inode-bench's cluster phase (an
-  out-of-line row swap); with `--inline --symbol-dce` in ClusterOps' mlir-opt stage and the loop-idiom memcpy pass off
-  for its clang steps, the 16-byte swap is register moves and the phase is 4.7% faster than the llvm port (min of 15
-  interleaved runs; 12.7% fewer instructions retired).  Linux (LLVM 22, 5df9b19): mlir 52/0, lang 488/488 exact 231 on
-  both schedules, prims 121, mlnixci 51 PASS, son wrong 0, the Composite checks plain and sanitized.
-- wave 1 part 3 (2026-11-27, sweval 4677d80 + swstore 4964860; C++ +0).  The nixeval bypass walks (xw_value,
-  ceq_attrs_eq, nixev_ts_replace, nixev_ts_concat_parts, nixev_ts_flake_unparse) read their records with trikeshed.at
-  over word views made once per record (xw_value 33 -> 9 llvm ops, ceq_attrs_eq 29 -> 8, concat_parts 25 -> 1); MD5's
-  and SHA-1's update read the context through one view and buffer as head / whole blocks / tail, as Sha512.mlir does;
-  nixfe_ts_strip's measuring pass is one fold a literal part (it now counts as a scalar core; its second pass is still
-  llvm).  Repository dialect ops 12.9% -> 13.2%, llvm 12.5% -> 12.0%; bypass 60 -> 54 functions, 6,173 -> 5,696 ops.
-  Proof: object harnesses with recording stubs, each catching a seeded mutant (ceq 400k, XmlWalk 502k, replace 120k,
-  concat 320k with 73k throws, flake 320k; MD5/SHA-1 2.2M with guard pages; strip 2.0M), 7,566 old/new mlnix probes,
-  mlnix-parse over 39,646 nixpkgs files identical.  Time: instructions retired on the bench workloads -0.17%
-  (nixos-toplevel) and -0.20% (nixpkgs-73), outputs identical (scripts/instr-ab.sh).  Left: narw_node and narr_node
-  (they need a callback-order harness first) and nixstore_ts_samecontent (a walk that stops at its first mismatch).
-- wave 1 part 4 (2026-11-27, swnar 54f4e5b + swci 3aa1447; C++ +0).  The NAR writer's 14 tokens are one constant blob
-  of framed tokens (a token is a constant slice) and each node header ONE combine drained once (narw_node: 92 non-dialect
-  ops -> 174 ops with 50 dialect, out of the bypass; four helpers deleted); Rows' sort reads its keys through a one-word
-  view.  Dropped by measurement: the sorts' row moves as drains (2.9-3x the instructions of the llvm word moves, and
-  --inline plus the loop-idiom flag did not recover it: G2's row form needs constant-count drains lowered to
-  straight-line moves before row-moving kernels can use it).  Left: the NAR reader (already compare/fold/bounds; a framed
-  compare would change which padding it accepts).  mini-luci's series.mlir and confix.mlir call reads.mlir/index.mlir/
-  text.mlir's trikeshed readers by name (0% -> 7% dialect each).  Repository dialect ops 13.2% -> 13.4%, fill-drain
-  lines 16.8% -> 17.2%; bypass 54 -> 53 functions, 5,696 -> 5,600 ops.  Proof: a NAR callback-order harness (2.76M
-  runs, every callback with its arguments, and the writer against an independent serializer on 1,973 trees), a sort
-  comparison-order harness (17,979 runs, 2,960 throwing), 834 old/new mlnix probes and restores, 5,861 mini-luci
-  replies against the 0d02917 server, each with seeded mutants caught.  Time: instructions retired nixos-toplevel
-  20.07 -> 19.72 G, nixpkgs-73 16.484 -> 16.484 G, `mlnix hash path` over .cache/nixpkgs level (26.98 / 27.00 G; a
-  cold-cache first run read 32.9 G and is not counted).  Census rows of functions are keyed by name since this part, so
-  an edit above a function no longer shows as a removal and an addition.
-- wave 1 part 5 (2026-11-27, gc e8f2453 + 622b023; C++ 22,817 -> 22,821: a no-throw read of a path's info, which the
-  fast pass needs to fall back to the old scan exactly; wave 1 since a8d3ae3: 22,822 -> 22,821).  nixstore_ts_gc reads
-  each dead path's references once, counts referrers among the dead with trikeshed.adjacency (its first product use),
-  and sweeps by the counts in the old visiting order; the old scan stays as the fallback for a malformed info file,
-  where the order of reads decides what is deleted.  Proof: 44,000 random dead graphs (self references, cycles, failing
-  reads, partial deletions before a throw) against the old module and a C++ model of it, four mutants caught; the
-  lane's 27 synthetic stores and the lead's 3 (1,000-20,000 paths, a root every 7th path), dry and real --gc, stdout,
-  stderr and the store's tree afterwards identical.  Time: a dry GC of 20,000 paths 7.1 s -> 0.6 s (53.8 -> 6.4 G
-  instructions, no roots; 19.8 -> 8.0 G with roots); what is left is the read of every info file, G3b's.
-- x86_64 (2026-11-27, Kali: clang-22, LLVM 22, OpenSSL; the skill's scripts/bless-kali.sh on 07bc10b, eae7ad5's code):
-  wave 1's first gate off arm64.  mlir 52/0, lang 488/488 exact 231 on both schedules, prims 121, mlnixci 51 PASS with
-  no C++ library linked, the seven Composite checks plain and sanitized with the same funnel statistics as on arm64.
-  (The first run read PASS 0, FAIL 0 for mlnixci: build-test.sh named mlnix-os's nixpkgs lib, which Kali does not have,
-  so the server exited at start; NIXPKGS_LIB is a setting now.)
-- wave 1 part 6 (2026-11-27, gap/wave1 28b4a17: sha256 d51ee6d, the residue sweep 44cbcd8 + 3fdadec + 96320aa, drain
-  debd0ef; C++ 22,821 -> 22,660, -161; wave 1 since a8d3ae3: 22,822 -> 22,660).  SHA-256 in MLIR with the CPU's SHA-2
-  instructions (Sha256.mlir's buffering and portable rounds, Sha256Arm64.mlir / Sha256X86.mlir one block a call, the form
-  chosen once per process); CommonCrypto and llvm::SHA256 deleted (C++ -25); the Mac and mlnix-os at their libraries'
-  rate, Kali's x86 without SHA-NI on OpenSSL (the portable rounds at half its AVX2 rate); the SHA-NI form verified under
-  qemu -cpu max only.  The census's llvm share rises with it: the hardware rounds are llvm-dialect intrinsics, by design.
-  The residue a conversion leaves, swept for the first time (the skill's vocab-dead.py, cxx-dead.py, bridge-dead.py,
-  mlir-stale-decls.py): header vocabulary no live code named (the Spill body, six CharSeries verbs, Text::putHex,
-  Maybe::or_, iotaN; C++ -127, and -33 of the checks that tested only them), nixstore::jsonEscape and its lowered escape
-  (C++ -9, MLIR -36), eleven mini-luci readers and helpers with ConfixScan's nx_a32 and their stale declarations (MLIR
-  -118); the tools report nothing left at 28b4a17, and a clang -Wunused-* pass over all 37 product sources found nothing
-  in the repository's own files (it cannot see headers or external linkage: hence the tools).  G2's root: a drain of
-  plain elements is one llvm.intr.memmove (moveBlock, C++ +33, paid inside the part), so Rows' sort row moves are drains
-  at parity (5.368 -> 5.369 G and 7.092 -> 7.087 G; as element loops they had measured 15.98 G and 20.47 G) and
-  ClusterOps needs no clang flag (cluster phase -3.1%); an instrumented old lowering showed no product drain overlapping
-  ahead of its cells (636 of 640 sites ran, 0 hits).  Gates at 28b4a17: mac-gates (lang 488/488 exact 231 on both
-  schedules, mlir 55/0, prims 121, native-check 125/16/0), the seven Composite checks plain and sanitized on the Mac
-  and on mlnix-os (its first run died with the VM, restarted by OrbStack at load ~200; the rerun passed), mlnix-os
-  build-test (LLVM 22), mlnixci 51 PASS, son wrong 0, numbers-check 31,010,205 comparisons 0 mismatches.
-- queued on top, gated next (2026-11-27): the store index, sidx 8fd7eef cherry-picked as 1b96b68 on branch
-  gap/wave1-sidx (C++ 22,660 -> 22,659).  <stateDir>/info.trie: an append-only mapped file derived from the info files (still the truth, written as
-  before, so older binaries share the store), paths and references keyed by the hash part's first 64 bits, 256-way
-  nodes over leaves sealed as pages of sorted deltas (restarts every 16 rows, a RAW fallback), records holding the info
-  text; staleness by the directory's token and its entries' count and sum, flock between processes, another boot's
-  index rebuilt, untrusted file systems given a per-process index.  Its proofs found and fixed a stale name after a
-  writer killed between a row and its count, and a GC that read every live info file before the index.  Instructions
-  retired, eae7ad5 -> 1b96b68's tree: referrers at 20,000 paths 8.0-10.9 G -> 0.19 G once the index is built; 20
-  deletes at 5,000 paths 38.4 G -> 4.4 G (a process each), 35.5 G -> 0.90 G (one process); a dry GC at 20,000 paths
-  2.2 G after the first; the index is about twice the info files' bytes.  On the combined tree (drains as block moves:
-  StoreIndex.mlir's 22 drains screened statically first, the skill's drain-chains.py, none can overlap): the
-  store-index check (system words, 40,000 page row sets, index seeds with damage and killed writers, no-stamp,
-  no-lock, orphan, uncounted: 0 failures), 594 + 1,244 store commands old/new identical (the --big stores to 20,000
-  paths and a 12,000-referrer hub).  The census pays for it: dialect ops 13.5% -> 12.7% of the product MLIR, bypass
-  53 -> 62 functions (nine StoreIndex functions loop outside the dialect: a sweep after the merge).
-
-## Where the C++ left is, and who holds it (1b96b68: 22,659 code lines)
-
-Wave 1 has cut 0.7% of the C++.  Of an earlier wave that cut 0.6%, the user said "that's adversarial sandbagging", and
-their standing word is to hollow the C++ out to interfaces and constants, pushing it into the trikeshed dialect, new
-dialects and the existing ones not yet used.  By role (scripts/gap-census.py scale 1), with what holds each:
-
-| role | lines | held by |
-|---|---|---|
-| evaluator | 5,460 | another session, now (branch gaps/loop, worktree wt-gaps: Nix 2.35.4's forcing and error wording in lib/Eval/*, include/Nix/Eval.h, tools/mlnix.cpp); its biggest bodies: registerBuiltins 636, registerStoreBuiltins 203, derivationStrict 202, printStats 163, registerBoundary 103 (decision 4), Indexer::index 96, callFunction 86 |
-| MLIR's API | 3,926 | free, with a design first: the dialects' hand-written C++ (NixDialect 580, SonDialect 490, ConfixDialect 483, KursiveDialect 448) and the lowering (CursorLowering about 1,200).  The repository already defines its 105 primops' 11 dialects in IRDL (include/NixDialect/NixPrims.irdl.mlir); IRDL for the rest and PDL for the rewrite patterns are the unused dialects the user means; the lowering itself would lower into calls of a runtime written in MLIR (cluster_order's pattern) |
-| KIF/SUMO | 2,959 | decision 3 |
-| store | 2,682 | free: lanes `stb` (the build and add path) and `stf` (files, paths, hashes, prefetch), hollowing lib/Store to interfaces; the growth callbacks are lane g1land's |
-| checks | 2,270 | shrink with their subjects (the residue tools after each merge) |
-| parser | 2,102 | decision 5 |
-| vocabulary | 1,829 | shrinks with its users |
-| tools | 1,122 | mlnix.cpp (821) with the evaluator's session; mlnix-parse.cpp's main 209, mlnix-kif.cpp's 118 (KIF) |
-
-The old recipe kept "process and file I/O" in C++; the store index (libc from MLIR, with per-system words) and
-mini-luci (liburing from MLIR) retired it.
-
-## Divergences found on the way (reported, not fixed)
-
-- `mlnix store --gc --print-live` prints the dead paths: tools/mlnix.cpp (cmdStore's flag scan, 0d02917 L581) reads
-  `--print-live` as `--print-dead`.  Nix's `nix-store --gc --print-live` prints the live paths, the roots' closure.
-  Found by the gc lane's store proof (2026-11-27).
-- llvm::SHA256, master's SHA-256 on a non-Apple build without OpenSSL, gives a wrong digest for an input of 4 GiB or
-  more (a 32-bit byte count); CommonCrypto, OpenSSL and the MLIR form agree.  Found by the sha256hw lane (2026-11-27),
-  whose branch deletes the variant.
-
-## Decisions that are the user's (with the numbers they turn on)
-
-The gap analysis can measure these and a lane can carry them out, but each changes a standing rule or the project's
-scope, so none is taken without the user's word.  Asked on 2026-11-27 at 10:57 (one form, all five); no answer before
-the form timed out, so all five stand open.
-
-1. **G1, MutableSeries in the dialect (lane `lanes`).**  `!trikeshed.lane` with append/anchor/size/at/take/drain lowered
-   in LaneTrie's shape, and fromJSON's index on a lane (nixev_json_grow and JsonRec deleted), proven (3.6M old/new
-   cases, the gates on both platforms at 2ed7fa0, deep recursion to 20,000 identical).  Cost: C++ +224 at 2ed7fa0, +174
-   at 803609f after the lane removed duplication with the series patterns (the lowering is C++ on MLIR's API), against
-   a wave that has cut 1.  It is the root of G3c and the single-pass writers (the parked
-   JSON printer).  The lane is assessing a runtime written in MLIR with thin C++ rewrites (cluster_order's pattern).
-   Its C++ payoff, measured (scratch gap/g1-payoff.py): the growth protocols the lowered MLIR calls back to make room in
-   a C++ buffer are 6 callbacks of 15 code lines in all at eae7ad5 (nixstore_walk_room, nixev_str_room, nixbo_room,
-   nixev_json_grow, nixsa_room, nixstore_nar_room; 11 call sites), so even retiring every one, with its bridge's sizing,
-   pays back some 25-40 lines of the lowering's 174.  G1's value is the MLIR's (the audit's 57 hand-spelled appends and 16
-   anchors, single-pass writers, dense rows for G3c), not a C++ cut.
-   Finished (13:00): branch gap/lanes (05e5fb8 the lowering +205, 88a07e0 fromJSON on a lane -31; pushed, merges onto
-   master cleanly).  The lowering by piece: maker 35, anchor 26, append 22, page open and directory doubling 19, type
-   conversion 14, take 12, row placement 11, fill 11, constants 9, page runs 8, directory release 7, row copy 7, drain 7,
-   the series patterns' growth 11, size/at's memory effect 6.  The runtime alternative (cluster_order's pattern),
-   assessed, not built: cold paths as calls into an MLIR kernel save about 37 lines with no slowdown (+168), every lane
-   op a call saves about 100 (+105) but costs a JSON read 11-33% without a splice-and-inline step.  Neither reaches
-   zero; so G1 merges only on the user's word, or with cuts in its wave that pay for it.  Proof on the final tree:
-   mac-gates, confix-check's 17,021,769 cases plain and sanitized, 3 x 300,000 + 3 x 400,000 old/new cases, every
-   block freed once, LLVM 22's lane tests and 210,000 old/new cases, 3,657 fromJSON probes, 73 other modules lowered to
-   the same bytes; 697 mutants, 667 killed, 11 not built, 19 survivors (18 equivalent and tabled, one an out-of-bounds
-   write no answer showed, now killed by fencing each allocation); timing 0.94-0.98x of a8d3ae3 on five JSON workloads.
-   Asked again with these numbers at 13:05 (one question); unanswered within the form's minute, so G1 stays parked on
-   gap/lanes, the rule's default, until the user's word or cuts in its wave.
-   The wave's cuts came (part 6: -161): with them, G1 on top would leave the wave at +11 since a8d3ae3.  Lane g1land
-   (16:00, from 1b96b68; brief scratch gap/g1land-brief.md) rebases G1, moves the parked JSON printer onto lanes as a
-   single-pass writer and retires the growth callbacks, so that the wave's net stays at or below zero; it stops and
-   reports the numbers if that cannot be done honestly.
-2. **The scanners (G6).**  ConfixScan, LexScan, TomlScan and the readers are the largest bypass rows (confix_scan_nix
-   944 non-dialect ops, lx_default 482, the TOML scan 204 + 115 + 74).  The standing rule: a scanner already merged is
-   redone only on the user's word; regex goes only to combinators.  kursive2's lexer as a kursive grammar is proven
-   (152M text positions) and deletes 152 C++ lines, but costs 5-9% on both bench workloads (held back as 2fffc12).
-3. **KIF/SUMO's C++ (2,959 code lines, 13.0%).**  KifTptp, KifLean, KifChase, KifTrikeShed and SumoDialect: whether
-   they stay in mlir-nix as C++, move to MLIR, or move out (sumo-nix) is a scope decision.
-4. **The boundary primops.**  fsMkdir, fsSymlink, fsRename, fsWrite, fsUnlink, fsReadLink, procSelf, procRun, procExec
-   (StoreBuiltins.cpp registerBoundary, 103 code lines, for lib/Corepkgs/cli.nix) are global names in every
-   evaluation, --pure-eval and --restrict-eval included; in Nix they are undefined variables.  Any expression mlnix
-   evaluates can run programs and write files.  Gating them (to cli.nix's own evaluation) or removing them is the
-   user's call; it was raised on 2026-11-25.
-5. **The parser (2,102 code lines, 9.2%).**  It builds nix ops through MLIR's builder API; only a grammar in kursive
-   combinators would move it, which is G6's question at the scale of the whole language.
