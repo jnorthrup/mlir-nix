@@ -24,9 +24,8 @@
 //   sums            a record, a leaf, a page, a node and the first words each carry the sum of what they hold and are
 //                   summed before they are believed
 // The system's words (where a directory entry's name is, how a file is opened, which file systems are trusted, this
-// boot's name) are StoreIndexDarwin.mlir.in and StoreIndexLinux.mlir.  The proofs (the pages against a reference, the
-// index against its directory under damage and killed writers, the system's words against the system's headers, every
-// store command against an older mlnix) are harnesses kept outside this repository.
+// boot's name) are StoreIndexDarwin.mlir.in and StoreIndexLinux.mlir.  scripts/store-index-check.sh proves the pages,
+// the index against the directory under damage and killed writers, and the system's words.
 //
 // The pages' algebra (this part of the file):
 //
@@ -760,9 +759,8 @@ func.func @nixsi_page_find(%page: !llvm.ptr, %avail: i64, %key: i64, %out: !llvm
 // 32 words, then a heap that only grows.  The words: 0 the magic, 1 the heap's end, 2 the token (the info directory's
 // state the index holds, 0 when no pass has read the directory since it changed), 3 and 4 the roots (the paths, the
 // references), 5 the paths in the directory, 6 and 7 the rows put (paths, references), 8 the rows struck out, 9 this
-// boot's name, 10 the sum of the paths in the directory (each its name and identity as one word, nxsi_eh), 11 a change
-// of the paths is under way (found set, its writer died: the count and the sum are not believed), 15 the sum of words
-// 0 to 14.
+// boot's name, 10 the sum of the paths in the directory (each its name and identity as one word, nxsi_eh), 15 the sum
+// of words 0 to 14.
 // A blob of the heap begins with a word whose low byte is its kind:
 //   1 a record   1 | flags << 8 | name bytes << 16 | text bytes << 32; the entry's identity; the sum; the name, the
 //                text (an info file as it is), zeros to a word.  flags: 1 listed (a valid path's: 34 bytes of name at
@@ -785,11 +783,7 @@ func.func @nixsi_page_find(%page: !llvm.ptr, %avail: i64, %key: i64, %out: !llvm
 // What the index is trusted with, and why:
 //   a writer that dies    what is written is linked last and the token after everything, so the index it leaves either
 //                         reads back whole or fails a sum; a blob is checked (its place, its lengths, its sum) before
-//                         it is believed, and an index that is not sound is begun again from the files.  The paths'
-//                         count and sum follow their rows one write later: word 11 is set across the two, and a list
-//                         that finds it set does not compare the count and the sum with the directory's but passes
-//                         over the directory, strikes out every row of an entry it did not meet, and takes the count
-//                         and the sum from what it read
+//                         it is believed, and an index that is not sound is begun again from the files
 //   the system stopping   the file is written through the mapping and never forced to the disk, so what was written
 //                         before the system last started may be there in part: word 9 is the boot's name, and an index
 //                         of another boot is begun again (one reading of the info files a boot)
@@ -1344,33 +1338,9 @@ func.func private @nxsi_key(%p: !llvm.ptr, %n: i64) -> i64 {
   return %key : i64
 }
 
-// A change of the paths' rows begun: word 11 of the image says so until their count and sum are in step with the rows
-// again (nxsi_changed).  A writer that dies in between leaves the word set, and the list that comes next does not
-// believe the count and the sum (nxsi_sync).  What the word was: a change made while it is set already leaves it set.
-func.func private @nxsi_changing() -> i64 {
-  %c0 = arith.constant 0 : i64
-  %c1 = arith.constant 1 : i64
-  %c88 = arith.constant 88 : i64
-  %was = func.call @nxsi_w(%c88) : (i64) -> i64
-  %clear = arith.cmpi eq, %was, %c0 : i64
-  scf.if %clear {
-    func.call @nxsi_hw(%c88, %c1) : (i64, i64) -> ()
-  }
-  return %was : i64
-}
-func.func private @nxsi_changed(%was: i64) {
-  %c0 = arith.constant 0 : i64
-  %c88 = arith.constant 88 : i64
-  %clear = arith.cmpi eq, %was, %c0 : i64
-  scf.if %clear {
-    func.call @nxsi_hw(%c88, %c0) : (i64, i64) -> ()
-  }
-  return
-}
-
 // An entry as one word, its name and its identity mixed (a fold of the name's bytes, FNV's step).  The sum of the
 // entries the paths hold is the image's word 10: a directory whose entries sum to it, and are as many, is the one the
-// index holds, and is known to be without one lookup (nxsi_pass without `look`).
+// index holds, and is known to be without one lookup (nxsi_glance).
 func.func private @nxsi_eh(%np: !llvm.ptr, %nn: i64, %ident: i64) -> i64 {
   %basis = arith.constant -3750763034362895579 : i64
   %prime = arith.constant 1099511628211 : i64
@@ -2482,7 +2452,6 @@ func.func private @nxsi_strike(%x: i64) -> i64 {
     %np = func.call @nxsi_p(%x24) : (i64) -> !llvm.ptr
     %key = func.call @nxsi_key(%np, %nl) : (!llvm.ptr, i64) -> i64
     %strike = arith.ori %x, %c1 : i64
-    %was = func.call @nxsi_changing() : () -> i64
     %st = func.call @nxsi_put(%c0, %key, %strike) : (i64, i64, i64) -> i64
     %done = arith.cmpi eq, %st, %c1 : i64
     scf.if %done {
@@ -2496,7 +2465,6 @@ func.func private @nxsi_strike(%x: i64) -> i64 {
       func.call @nxsi_inc(%c64, %c1) : (i64, i64) -> ()
       func.call @nxsi_inc(%c80, %ne) : (i64, i64) -> ()
     }
-    func.call @nxsi_changed(%was) : (i64) -> ()
     scf.yield %st : i64
   } else {
     scf.yield %m1 : i64
@@ -3317,7 +3285,6 @@ func.func private @nxsi_index(%np: !llvm.ptr, %nn: i64, %ident: i64, %tp: !llvm.
       scf.yield %all : i64
     }
     %ok1 = arith.cmpi eq, %st1, %c1 : i64
-    %was = func.call @nxsi_changing() : () -> i64
     %st2 = scf.if %ok1 -> (i64) {
       %key = func.call @nxsi_key(%np, %nn) : (!llvm.ptr, i64) -> i64
       %own = func.call @nxsi_put(%c0, %key, %x) : (i64, i64, i64) -> i64
@@ -3332,7 +3299,6 @@ func.func private @nxsi_index(%np: !llvm.ptr, %nn: i64, %ident: i64, %tp: !llvm.
       func.call @nxsi_inc(%c40, %c1) : (i64, i64) -> ()
       func.call @nxsi_inc(%c80, %eh) : (i64, i64) -> ()
     }
-    func.call @nxsi_changed(%was) : (i64) -> ()
     %rr = arith.select %ok2, %x, %st2 : i64
     scf.yield %rr : i64
   } else {
@@ -3514,10 +3480,9 @@ func.func private @nxsi_sweep() -> i64 {
 // One reading of the directory.  Every entry but `.` and `..` is counted and summed (nxsi_eh: its name and identity).
 // Without `look` that is all: 1 when the count and the sum are the ones the index keeps of the paths it holds (the
 // directory is the one it holds, and no row was looked up to know it), 2 when they are not.  With `look` each entry is
-// matched with its row or indexed anew (nxsi_entry), then every live row of an entry the reading did not meet is struck
-// out (nxsi_sweep): the rows are the reading's, and the count and the sum, which follow the rows, with them (they are
-// taken from the reading where a writer died in the middle of a change: word 11).  1, 0 (no room) or -1 (not sound).
-// A directory that is not there has no entry.
+// matched with its row or indexed anew (nxsi_entry), then, when the entries seen are not as many as the paths the index
+// holds, the rows of those gone are struck out (nxsi_sweep), and the count and the sum the index keeps are made the
+// directory's: 1, 0 (no room) or -1 (not sound).  A directory that is not there has no entry.
 func.func private @nxsi_pass(%look: i64) -> i64 {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
@@ -3616,18 +3581,18 @@ func.func private @nxsi_pass(%look: i64) -> i64 {
   %res = scf.if %looks -> (i64) {
     %ok = arith.cmpi eq, %st, %c1 : i64
     %r2 = scf.if %ok -> (i64) {
-      // every live row of an entry this reading did not meet is struck out, whatever the count says: when the pass is
-      // done the rows are the reading's
-      %sw = func.call @nxsi_sweep() : () -> i64
-      // The count and the sum followed the rows as the rows changed (nxsi_index, nxsi_strike).  Where a writer died
-      // in the middle of a change they did not, and are taken from this reading; nxsi_sync believes them again once
-      // the directory did not change under the pass.
-      %c88 = arith.constant 88 : i64
-      %flag = func.call @nxsi_w(%c88) : (i64) -> i64
-      %doubt = arith.cmpi ne, %flag, %c0 : i64
+      %seen = func.call @nxsi_hg(%c8) : (i64) -> i64
+      %lives = func.call @nxsi_w(%c40) : (i64) -> i64
+      %differ = arith.cmpi ne, %seen, %lives : i64
+      %sw = scf.if %differ -> (i64) {
+        %w = func.call @nxsi_sweep() : () -> i64
+        scf.yield %w : i64
+      } else {
+        scf.yield %c1 : i64
+      }
+      // what the index keeps of the paths it holds is now the directory's: their count and their sum
       %swept = arith.cmpi eq, %sw, %c1 : i64
-      %mend = arith.andi %swept, %doubt : i1
-      scf.if %mend {
+      scf.if %swept {
         %l2 = func.call @nxsi_w(%c40) : (i64) -> i64
         %h2 = func.call @nxsi_w(%c80) : (i64) -> i64
         %ld = arith.cmpi ne, %l2, %cnt : i64
@@ -3716,15 +3681,11 @@ func.func private @nxsi_sync(%force: i64) -> i64 {
         }
         scf.yield %ts : i64
       }
-      // a glance first, when the index holds a path and no writer died in the middle of a change (word 11): the
-      // directory's entries counted and summed; a pass only when they are not the index's, and the token cleared
-      // before the pass changes anything (a pass that dies leaves an index that knows it has not read the directory)
-      %c88 = arith.constant 88 : i64
+      // a glance first, when the index holds a path: the directory's entries counted and summed; a pass only when
+      // they are not the index's, and the token cleared before the pass changes anything (a pass that dies leaves an
+      // index that knows it has not read the directory)
       %held = func.call @nxsi_w(%c40) : (i64) -> i64
-      %flag = func.call @nxsi_w(%c88) : (i64) -> i64
-      %some0 = arith.cmpi ne, %held, %c0 : i64
-      %sure = arith.cmpi eq, %flag, %c0 : i64
-      %some = arith.andi %some0, %sure : i1
+      %some = arith.cmpi ne, %held, %c0 : i64
       %g = scf.if %some -> (i64) {
         %gl = func.call @nxsi_pass(%c0) : (i64) -> i64
         scf.yield %gl : i64
@@ -3749,14 +3710,6 @@ func.func private @nxsi_sync(%force: i64) -> i64 {
       %stable = arith.cmpi eq, %t2, %t : i64
       %last = arith.cmpi sge, %pa, %c2 : i64
       %okp = arith.cmpi eq, %p, %c1 : i64
-      // a pass the directory did not change under: the count and the sum it left are the rows', and are believed again
-      %flag2 = func.call @nxsi_w(%c88) : (i64) -> i64
-      %doubt2 = arith.cmpi ne, %flag2, %c0 : i64
-      %whole = arith.andi %okp, %stable : i1
-      %mended = arith.andi %whole, %doubt2 : i1
-      scf.if %mended {
-        func.call @nxsi_hw(%c88, %c0) : (i64, i64) -> ()
-      }
       %s0 = arith.select %last, %c3, %c2 : i64
       %s1 = arith.select %stable, %c1, %s0 : i64
       %s2 = arith.select %okp, %s1, %p : i64
@@ -4359,7 +4312,7 @@ func.func @nixsi_names(%f: !llvm.ptr, %referring: i64, %ctx: !llvm.ptr, %ctx2: !
   return
 }
 
-// What the index has done in this process, for the harness that checks it: the times an index was begun
+// What the index has done in this process, for its checks (scripts/store-index-check.sh): the times an index was begun
 // again (i 14), the info files read (i 15), and the kind of the index in hand (i 1: 0 none, 1 the file, 2 the file
 // read-only, 3 this process's own).
 func.func @nixsi_count(%i: i64) -> i64 {
