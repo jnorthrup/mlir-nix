@@ -1,6 +1,6 @@
 // The system's words for lowered/nixstore/StoreIndex.mlir, on Linux (the 64-bit layouts the kernel gives x86_64, aarch64
 // and the other asm-generic machines; glibc and musl alike): what the C library does not give under one name and one
-// layout everywhere.  scripts/store-index-check.sh holds each word against the system's headers.
+// layout everywhere.  Each word is held against the system's headers by the index's harness (StoreIndex.mlir).
 //   nixsi_os_name      where a directory entry's name begins (struct dirent's d_name; its type is the byte before)
 //   nixsi_os_atime     where a file's times begin in what stat fills (st_atim; the modification time is 16 bytes on,
 //                      the change time 32); the file's number is the second word on every system
