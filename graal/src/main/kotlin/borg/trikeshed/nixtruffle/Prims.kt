@@ -399,6 +399,8 @@ object Prims {
             Rows().apply { Files.list(d).use { s -> s.forEach { p -> put(p.fileName.toString(), str(readDirType(p))) } } }.set(last = true)
         }
         def("__getEnv", 1) { str(System.getenv(forceStr(it[0])) ?: "") }
+        // A pointcut into the parent instance (Serve.kt): the name the parent answers, and the argument it is given.
+        def("__hostCall", 2) { nixOf(Pointcut.call(forceStr(it[0]), Teleports(Serve.BOUND_CALL).out(it[1]))) }
         def("import", 1) { loader.import(pathOf(it[0])) }
     }
 }
