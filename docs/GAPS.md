@@ -80,6 +80,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B51 | probe references survive the scratch directory | Nix 2.35.4's outputs for the 145 probes, probes-p7, probes-p15 and probes-p16 (saved by OrbStack sessions, compared on the Mac since pass 15) live in scratch, which prunes after 24 h idle | the files' home | **closed** (pass 17): one archive in the workspace skill's assets (probe-refs-nix-2.35.4.tgz, 1,255 files: the lists, the p16 fixture and every saved ref/) |
 | B52 | an error thrown through selects costs what Nix's frames cost, not a rethrow per select | B26's frame is Nix's catch-and-rethrow per ExprSelect; on macOS each rethrow is a fresh two-phase raise: about 19,500 instructions a select (scratch gaps/select-ab.sh THROW: 2,000 tryEval failures through 20 selects, 4.06 -> 4.85 G, +19%; building the frames themselves ~25 M of that, measured by switching them off).  The plain path: +1.2% on a million nested selects (select-ab.sh HOT), the bench workloads unchanged | select-ab.sh, instr-ab.sh | open: B18b's design question (frames recorded by cleanups during one unwind instead of a catch per level) |
 | B53 | kif-chase and its Lean certificates intern terms once | KifChase.cpp and KifLean.cpp each carried a copy of the same term table (~90 lines each: atoms, lists, values, ground, show) | C++ lines; mlnix-kif's outputs old vs new | **closed** (pass 19): lib/Dialect/KifTerms.h, shared; byte-identical outputs of 11 runs (scratch gaps/kif-ab.sh: the repo's chase, dump, Lean (1 and 5 per piece), NAF refusal, scenario, TPTP and taxonomy cases, and SUMO's Merge.kif as the ontology of the chase and the Lean run and as TPTP: 2,585,800 bytes) |
+| B54 | the lambdas of `<nix/fetchurl.nix>` and the other corepkgs are shown as Nix shows them (`«lambda @ <nix/fetchurl.nix>:2:1»`) | mlnix names the embedded file `/__corepkgs__/fetchurl.nix` in positions and printed values | probe 15 of scratch gaps/probes-p19b.txt | open |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -684,3 +685,26 @@ only eval-fail-assert confirms it so far.
 Analysis of the analysis: B26 waited five passes for its C++ to be paid for while the payment sat in lib/Dialect: the
 duplicate finders (dup2.sh, dup-windows.sh) were run on lib/Eval and lib/Store, where the work was, not on the whole
 tree.  Run them on every C++ directory when a pass needs lines.
+
+### Pass 20 (2026-12-01, from `fbb9f23`): what the OrbStack session of pass 19 found
+
+One session (scratch gaps/orb-linux-gate.sh, 23:0x, stopped after): probes-p19b (pass 19's 15 select cases and
+probes-p16's 19 path cases, the fixture made on both sides) against Nix 2.35.4: 27 of 34 identical; difftest 74/74; the
+Linux gate of `fbb9f23` (B29): built in 181 s, lang 488/488, exact 461/488 on both schedules, the Mac's numbers.  12 of
+the 15 select cases matched Nix as read off eval.cc; the 7 differences:
+
+- a select frame names an attribute as Nix's SymbolStr prints it, quoted when it is not an identifier
+  (`'"a.b"'`): selectFrame prints through nixfe::printIdentifier;
+- a path with a trailing slash at the end of the input is refused at the last token's start, as Nix's lexer's location
+  there (`<INPATH_SLASH><<EOF>>` keeps the PATH token's); with a character after the slash it stays that character's,
+  as eval-fail-path-slash already had it (3 probes); the lexer remembers the last token's offset;
+- readFile and hashFile of a link to a directory say "file '<target>' is not a regular file" (Nix's source accessor
+  after realisePath's full resolution): a `regularFile` step (links followed, the type checked) for both;
+- left open: "Did you mean b?" (B46), and `<nix/fetchurl.nix>`'s lambdas shown as `/__corepkgs__/fetchurl.nix` where Nix
+  shows `<nix/fetchurl.nix>` (B54).
+
+Paid for by one `nixfe::newOrigin(path, baseDir)` for the three places that made a file's origin field by field.
+
+Result (Mac): exact 461 on both schedules, none lost; mlir 55/0, prims 121/121, fixbugs 27/27, native-check 125/16/0,
+confix AGREE; the 145 probes 135, probes-p7 21, probes-p15 43, probes-p16 19, none lost; probes-p19b 27 -> 32 of 34.
+C++ 22,396 -> 22,395.

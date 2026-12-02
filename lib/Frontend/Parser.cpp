@@ -158,7 +158,7 @@ struct Lexer : public lex::Rules {
       t.t = Tok(rec.tok);
       t.ch = char(rec.ch);
       t.hasIndent = rec.hasIndent != 0;
-      t.offset = uint32_t(rec.offset);
+      t.offset = uint32_t(lastOffset = rec.offset);
       t.pos = Pos{uint32_t(rec.posLine), uint32_t(rec.posCol)};
       if (t.t == T_FLOAT) __builtin_memcpy(&t.f, &rec.value, 8);
       else if (t.t == T_INT) t.i = int64_t(rec.value);
@@ -211,7 +211,7 @@ struct Lexer : public lex::Rules {
   }
   /// The state stack (S_INITIAL..S_INPATH_SLASH), grown by the bridge when the lowered machine reports room (status 3).
   composite::MutableSeries<uint8_t> stack;
-  size_t p = 0;
+  size_t p = 0, lastOffset = 0; // lastOffset: the last token's start (Nix's location at the end of the input)
   uint32_t line = 1;
   size_t lineStart = 0;          // the offset where `line` starts
   size_t nextNl = newlineFrom(0); // the first newline at or after lineStart
@@ -231,7 +231,7 @@ struct Lexer : public lex::Rules {
   [[noreturn]] void lexError(uint64_t code, size_t off, Tok tok, uint64_t span) {
     composite::Text s, m("input string '");
     switch (code) {
-    case 1: error("path has a trailing slash", off);
+    case 1: error("path has a trailing slash", off < src.size() ? off : lastOffset);
     case 2: error("lexer error in indented string", off);
     case 3:
       s = tok == T_STR ? unescapeInto(span >> 32, uint32_t(span)) : composite::Text(src.substr(span >> 32, uint32_t(span) - (span >> 32)));

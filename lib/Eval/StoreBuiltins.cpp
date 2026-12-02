@@ -498,6 +498,13 @@ static nixstore::HashAlgo hashAlgo(llvm::StringRef s) {
   throw EvalError(composite::cat("unknown hash algorithm '", s, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"));
 }
 
+/// A file as Nix's source accessor reads one for a builtin: its links followed, refused when it is not a regular file.
+static composite::Text regularFile(composite::Text real) {
+  real = followLinks(composite::mv(real), false);
+  if (char t = nixstore::typeOf(real); t && t != 'r') throw EvalError(composite::cat("file '", real, "' is not a regular file"));
+  return real;
+}
+
 void registerStoreBuiltins(EvalState &state) {
   auto &S = state;
   S.addPrimOp("derivationStrict", derivationStrict);
@@ -552,7 +559,7 @@ void registerStoreBuiltins(EvalState &state) {
   });
   S.addPrimOp("__readFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text p = st.realisedPath(*args[0], pos);
-    composite::Text real = st.realisePath(p, pos);
+    composite::Text real = regularFile(st.realisePath(p, pos));
     composite::Text s = nixstore::readFile(real);
     if (s.find('\0') != composite::npos)
       throw EvalError(composite::cat("the contents of the file '", p, "' cannot be represented as a Nix string"), pos);
@@ -590,7 +597,7 @@ void registerStoreBuiltins(EvalState &state) {
   });
   S.addPrimOp("__hashFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto algo = hashAlgo(st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashFile"));
-    st.mkString(v, nixstore::hashFile(algo, st.realisePath(st.realisedPath(*args[1], pos), pos)).to_string(nixstore::HashFormat::Base16, false));
+    st.mkString(v, nixstore::hashFile(algo, regularFile(st.realisePath(st.realisedPath(*args[1], pos), pos))).to_string(nixstore::HashFormat::Base16, false));
   });
   S.addPrimOp("__hashString", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto algo = hashAlgo(st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashString"));

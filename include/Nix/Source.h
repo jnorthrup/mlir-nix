@@ -56,6 +56,8 @@ struct Origin {
 };
 /// A new origin, kept for the run (under the lock the sources are kept under: a prelowering helper makes them too).
 Origin *newOrigin();
+/// A new origin for the file `path` (its name and path), relative paths in it read against `baseDir`.
+Origin *newOrigin(composite::Chars path, composite::Chars baseDir);
 
 struct ParseError : std::runtime_error {
   Pos pos;

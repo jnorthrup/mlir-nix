@@ -1754,13 +1754,14 @@ void evalApply(EvalState &st, Node *n, Frame *env, Value &out) {
 // Nix's ExprSelect frame on any error after an attribute was found (its pos2): "while evaluating the attribute 'a.b'", the
 // whole path (a computed name by its value), at the last attribute found; none in derivation-internal.nix
 [[gnu::cold, gnu::noinline]] static void selectFrame(EvalState &st, EvalError &e, nd::SelectOp sel, Node *const *dyn, Frame *env, PosPtr at) {
-  auto f = nd::decodePos(at);
-  if (!f || f->file == "«nix-internal»/derivation-internal.nix") return;
+  if (auto f = nd::decodePos(at); !f || f->file == "«nix-internal»/derivation-internal.nix") return;
   cp::Text path;
   unsigned k = 0, i = 0;
   for (const nixfe::Name &comp : sel.getPath()) {
     Value *v = comp.isNull() ? st.lookup(env, dyn[k++]) : nullptr;
-    path.put(i++ ? "." : "").put(!v ? comp.str() : v->type == VType::String ? llvm::StringRef(v->sv()) : llvm::StringRef("\"${...}\""));
+    if (i++) path.put('.');
+    if (v && v->type != VType::String) path.put("\"${...}\""); // Nix shows the expression, which the IR does not keep
+    else nixfe::printIdentifier(path, v ? llvm::StringRef(v->sv()) : comp.str()); // a name as Nix's SymbolStr prints it
   }
   e.addTrace(at, cp::cat("while evaluating the attribute '", path, "'"));
 }
@@ -2485,10 +2486,7 @@ void EvalState::prelowerLoop() {
       pl = newPrelowered(path);
     }
     try {
-      nixfe::Origin *origin = nixfe::newOrigin();
-      origin->name = path.clone();
-      origin->path = path.clone();
-      origin->baseDir = nixstore::dirOf(path);
+      nixfe::Origin *origin = nixfe::newOrigin(path, nixstore::dirOf(path));
       origin->text = nixfe::Source::mapFile(path);
       if (origin->text) {
         nixfe::GenOptions go;
@@ -2647,10 +2645,7 @@ Value *EvalState::evalFile(std::string_view pathIn) {
   if (resolved.size() > 5 && resolved.ends_with(".mlir")) {
     result = evalMLIRFile(resolved, "");
   } else {
-    nixfe::Origin *origin = nixfe::newOrigin();
-    origin->name = logical.clone();
-    origin->path = logical.clone();
-    origin->baseDir = nixstore::dirOf(logical);
+    nixfe::Origin *origin = nixfe::newOrigin(logical, nixstore::dirOf(logical));
     nixprefetch::note('F', resolved.c_str());
     origin->text = nixfe::Source::mapFile(resolved); // mapped read-only (77de09c:docs/IO.md); read and copied when it cannot be
     if (!origin->text) origin->text = nixfe::Source::fromString(readSource(resolved));

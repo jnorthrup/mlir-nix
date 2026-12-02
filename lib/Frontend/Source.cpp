@@ -22,6 +22,7 @@ template <class T> static T *retain(T *s) {
 }
 
 Origin *newOrigin() { return retain(new Origin()); }
+Origin *newOrigin(composite::Chars path, composite::Chars baseDir) { Origin *o = newOrigin(); o->name.assign(path), o->path.assign(path), o->baseDir.assign(baseDir); return o; }
 
 const Source *Source::fromString(composite::Text text) {
   Source *s = new Source();

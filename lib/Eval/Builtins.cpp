@@ -1047,10 +1047,7 @@ void registerBuiltins(EvalState &state) {
     if (Value **hit = st.scopedImportCache.find(key.data(), uint32_t(key.size()))) fn = *hit;
     else {
       composite::Text text = nixstore::readFile(real);
-      nixfe::Origin *origin = nixfe::newOrigin();
-      origin->name = real.clone();
-      origin->path = real.clone();
-      origin->baseDir = nixstore::dirOf(real);
+      nixfe::Origin *origin = nixfe::newOrigin(real, nixstore::dirOf(real));
       origin->text = nixfe::Source::fromString(composite::mv(text));
       st.origins.append(origin);
       fn = st.evalExprOp(st.lowerToMLIR(origin, &names));
