@@ -417,9 +417,7 @@ static void parseFlakeRef(EvalState &st, std::string_view ref, Value &v, PosPtr 
   EvalState::BindingsBuilder bb(st);
   for (const int64_t *x = recs.data(), *end = x + 6 * r; x != end; x += 6) {
     Value &a = bb.alloc(std::string_view(out.begin() + x[0], size_t(x[1])));
-    if (x[4] == 1) st.mkInt(a, x[5]);
-    else if (x[4] == 2) st.mkBool(a, x[5] != 0);
-    else st.mkString(a, std::string_view(out.begin() + x[2], size_t(x[3])));
+    x[4] == 1 ? st.mkInt(a, x[5]) : x[4] == 2 ? st.mkBool(a, x[5] != 0) : st.mkString(a, std::string_view(out.begin() + x[2], size_t(x[3])));
   }
   st.mkAttrs(v, bb.finish());
 }
