@@ -1342,3 +1342,6 @@ Result (Mac): print xml 11 -> 1, lazy 5 (B63: an unforced lambda literal is <COD
 xml 1 (the working directory and `/`'s first unreadable file): none left that is mlnix's; probes-p42ops 31,
 p40prim 21, p40flake 25, the 145 probes 144/145, p7 25/25, p15 50/52, p19b 34/34, parse 30/30 (unchanged); exact
 488/488 on both schedules; mlir 55/0; prims 121/121; fixbugs 27/27; native-check 125/16/0.
+OrbStack session (gaps/orb-p43g, started and stopped for it): the Linux gate of `2d987ac` built in 73 s, exact 488/488
+on both schedules; probes-p43print (--strict) 104/105 against Nix 2.35.4 itself (`./a`: nixref's /work); difftest
+74/74.  Refs archived: p43print (four flag sets).
