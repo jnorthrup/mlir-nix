@@ -1401,3 +1401,5 @@ C++ 22,098 -> 22,096.
 
 Result (Mac): probes-p40flake 138/138 (137); p46query 23/30; p40prim 11,936/11,942 (6, B55's); exact 488/488 on both
 schedules; mlir 55/0; prims 121/121; fixbugs 27/27; the nix command's `.#x` still resolves.
+OrbStack session (gaps/orb-p46g, started and stopped for it): the Linux gate of `70da566` built in 220 s, exact 488/488
+on both schedules; probes-p40flake 138/138 against Nix 2.35.4 itself; difftest 74/74.
