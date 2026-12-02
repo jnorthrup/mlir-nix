@@ -1364,3 +1364,5 @@ Result (Mac): probes-p40flake 113 -> 137/138 (the one left: `?b=%zz`, a malforme
 parser refuses in a query: "invalid URI query 'b=%zz': leftover"); p40prim 21, p42ops 31, p43print (strict) 104/105,
 the 145 probes 144/145 (unchanged); exact 488/488 on both schedules; mlir 55/0; prims 121/121; fixbugs 27/27;
 native-check 125/16/0; the nix command's `.#x` still resolves.
+OrbStack session (gaps/orb-p44, started and stopped for it): the Linux gate of `2591608` built in 80 s, exact 488/488
+on both schedules; probes-p40flake 137/138 against Nix 2.35.4 itself (the Mac's one); difftest 74/74.
