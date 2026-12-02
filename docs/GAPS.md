@@ -86,7 +86,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B54 | the lambdas of `<nix/fetchurl.nix>` and the other corepkgs are shown as Nix shows them (`«lambda @ <nix/fetchurl.nix>:2:1»`) | mlnix names the embedded file `/__corepkgs__/fetchurl.nix` in positions and printed values | probe 15 of scratch gaps/probes-p19b.txt | **closed** (pass 32): a corepkg's origin is named `<nix/X>` (its path stays /__corepkgs__/X for imports); probes-p19b 34/34 |
 | B57 | fromJSON's error costs about what reading the text costs | the words are nlohmann's state, which the reader keeps nowhere, so JsonError.mlir reads the whole text again, twice (once for the words' size, once to write them; the words can hold most of the text): a 43 MB text with an error at its end, 3.17 G instructions and 0.33 s before pass 35 (with the wrong words), 8.82 G and 0.59 s after | scratch gaps/p35/bench-bad.json: instructions and RSS against the reader alone | open: one read with a first room and a second only for long words (C++ in the bridge), or the model resumed at the fault's token from the reader's own state (lines counted in bulk, its stack of open containers) |
 | B58 | every *-check.cc program's oracle is the reference, not the implementation it replaced | confix-check.cc's was the reader before JsonRead.mlir, copied: its 17 million cases certified that reader's leniency (B50) | each check's oracle named at its top | **closed** (pass 35): confix-check's oracle is nlohmann's sax_parse with Nix's JSONSax rules; the others are the C/C++ library for data structures and numbers (bodies, funnel, minmax, numbers, patricia, rows, vocab), TrikeShed's Kotlin specification (charseries) or std::regex (kursive: libc++'s on the Mac, where Nix on Linux links libstdc++'s) |
-| B60 | builtins.toJSON (and `--json`, a structured-attrs derivation's __json) writes a float as Nix 2.35.4 does: nlohmann's dump, whose digits are grisu2's (not always the shortest: 5e22 is `4.9999999999999996e+22`, 1e23 `9.999999999999999e+22`) | lowered/nixstore/JsonFloat.mlir writes the shortest digits that read back (an snprintf "%.*e" and strtod per precision until one does): 540 of 80,919 short decimals m.0eK (m 1..999, K -40..40) and 459 of 99,999 random normal doubles differ from nlohmann 3.12's dump (scratch b60/short-dump.cpp, float-dump.cpp) | those lists' text against nlohmann's dump (compared as strings: awk compares number-looking fields as numbers and called every pair equal) | open: nlohmann's grisu2 (to_chars.hpp: boundaries, cached powers, digit generation and rounding) into JsonFloat.mlir, its format_buffer kept |
+| B60 | builtins.toJSON (and `--json`, a structured-attrs derivation's __json) writes a float as Nix 2.35.4 does: nlohmann's dump, whose digits are grisu2's (not always the shortest: 5e22 is `4.9999999999999996e+22`, 1e23 `9.999999999999999e+22`) | lowered/nixstore/JsonFloat.mlir writes the shortest digits that read back (an snprintf "%.*e" and strtod per precision until one does): 540 of 80,919 short decimals m.0eK (m 1..999, K -40..40) and 459 of 99,999 random normal doubles differ from nlohmann 3.12's dump (scratch b60/short-dump.cpp, float-dump.cpp) | those lists' text against nlohmann's dump (compared as strings: awk compares number-looking fields as numbers and called every pair equal) | **closed** (pass 37): JsonFloat.mlir is grisu2 itself (compute_boundaries, the 79 cached powers, the rounded 64x64 product, digit generation, grisu2_round) before format_buffer's layout; the lists byte-identical to nlohmann's dump (80,919 decimals, 400,000 random doubles, 50,000 subnormal products), and confix-check holds it to nlohmann on 10 million random doubles and 639,639 decimals m e k; toJSON of 300,000 floats 15.1 -> 5.2 G instructions |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1119,3 +1119,31 @@ caution than nlohmann's: toml11 reads floats and integers through C++ streams, s
 differ from Nix on Linux (libstdc++) in the last bit; a value difference is checked on Linux before it becomes a row.
 (It was: on Linux the difference stayed, and its cause was the printing, B60.  Lesson: a difference in a value printed
 through a second component is bisected (the value compared as a value, `==`, before its text) before a cause is named.)
+
+### Pass 37 (2026-12-02, from `bbbe524`): toJSON's floats as nlohmann writes them (B60)
+
+- Nix 2.35.4 writes every JSON float (builtins.toJSON, `--json`, a structured-attrs derivation's `__json`, so a .drv's
+  bytes and its store path) with nlohmann's dump: grisu2's digits, then format_buffer.  mlnix's JsonFloat.mlir wrote the
+  shortest digits that read back, by an snprintf "%.*e" and a strtod per precision (up to 17 of each).  grisu2 is not
+  always the shortest: of the 80,919 short decimals m.0eK (m 1..999, K -40..40) 540 differed (5e22: Nix
+  `4.9999999999999996e+22`, mlnix `5e+22`), and 459 of 99,999 random doubles.
+- JsonFloat.mlir is now grisu2 itself (to_chars.hpp): compute_boundaries (m- and m+, the closer lower boundary at a
+  power of two, normalized by llvm.intr.ctlz), the cached power for m+'s exponent (79 entries; k from 78913 / 2^18),
+  diyfp::mul as the upper half of `arith.mului_extended` rounded half up (the low half's top bit), grisu2_digit_gen (the
+  integral part's digits by powers of ten, then the fraction's, each stopping at the first remainder within delta) and
+  grisu2_round; format_buffer's layout as before.  The digits are written at `into` + 40, so the bridge's snprintf
+  callback and its scratch buffer are gone (jsonFloat is one line).
+- scripts/confix-check.cc gains toJSON's float against nlohmann's dump (random bits: subnormals, extremes, NaN and the
+  infinities; m e k for m to 999 and k from -330 to 310); numbers-check.cc's check of the old "%.*e" exponent parse
+  goes with the code it checked.
+
+Result (Mac): byte-identical to nlohmann 3.12's dump on 80,919 short decimals, 400,000 random doubles and 50,000
+subnormal products (scratch b60); confix-check 14,445,507 cases (10,640,359 of them floats), 0 mismatches, and
+2,098,055 under AddressSanitizer and UBSan, 0; numbers-check 30,617,661, 0; exact 481/488 on both schedules, none lost;
+mlir 55/0; prims 121/121; fixbugs 27/27; native-check 125/16/0; confix AGREE.  toJSON of 300,000 floats (f2.nix):
+15.11 -> 5.16 G instructions, 1.40 -> 0.54 s (the parse alone is 4.6 G).  C++ 22,128 -> 22,124.
+
+What the gap list missed: the one value pass 36 left was blamed on the oracle's libc++ (a Mac artifact) without a
+test; the session showed Nix printing the same digits as the oracle.  The lesson is in pass 36's note; and one more:
+when a format is a library's (nlohmann's dump, toml11's words), the reference is that library's algorithm, read in its
+source, not a property it seems to have ("the shortest round trip").

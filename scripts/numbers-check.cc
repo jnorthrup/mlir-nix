@@ -1,7 +1,7 @@
 // Nix/Numbers.h against the C and C++ library functions it stands in for, case by case: the value, the exception type and its what().
 // readUnsigned and readSigned (the Integer facets of CharSeries) against strtoul, strtoull, strtoll, atoll and atoi; stoValue against
 // stoul, stoull and stoll; and the logic of each place that used them (the lexer's integer, the JIT threshold, the list index of a
-// selection path, the components of compareVersions, the exponent of jsonFloat, the minted-body count of a prefetch list) against what
+// selection path, the components of compareVersions, the minted-body count of a prefetch list) against what
 // that place did with the library.  The library is the oracle, so std::string and <charconv> are used on purpose here.
 // Build like scripts/minmax-check.cc, e.g. g++-16 -std=c++20 -O2 -g -fsanitize=address,undefined -I include scripts/numbers-check.cc -o build/numbers-check
 // and run it with an optional count of random inputs (2,000,000 by default, 31 million comparisons).  libc++ and libstdc++ word the
@@ -13,7 +13,6 @@
 #include <climits>
 #include <cstdio>
 #include <algorithm>
-#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <random>
@@ -189,21 +188,6 @@ static void versionComponent(const std::vector<string> &in) {
   }
 }
 
-// ---- StorePaths.cpp, jsonFloat: the exponent of "%.*e" ----------------------------------------------------------------------------------------
-static void jsonExponent() {
-  std::uniform_real_distribution<double> mant(0.5, 10.0);
-  for (int i = 0; i < 400000; i++) {
-    double d = mant(rng) * std::pow(10.0, int(rng() % 640) - 320) * (rng() % 2 ? 1 : -1);
-    if (!std::isfinite(d) || d == 0) continue;
-    char buf[64];
-    snprintf(buf, sizeof buf, "%.*e", int(rng() % 17), d);
-    string_view s = buf;
-    if (s[0] == '-') s = s.substr(1);
-    auto epos = s.find('e');
-    CHECK(atoi(s.data() + epos + 1) == int(nixsys::readSigned(s.substr(epos + 1)).value), "exponent of %s", buf);
-  }
-}
-
 // ---- Prefetch.cpp: the count after the last space of an "M path count" line -------------------------------------------------------------------
 static void prefetchCount(const std::vector<string> &in) {
   for (const string &tail : in) {
@@ -225,7 +209,6 @@ int main(int argc, char **argv) {
   threshold(in);
   selectionIndex(in);
   versionComponent(in);
-  jsonExponent();
   prefetchCount(in);
   std::printf("%lld comparisons, %lld mismatches\n", cases, failures);
   return failures != 0;

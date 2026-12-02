@@ -223,10 +223,10 @@ mlnix_lower_trikeshed(NixStore lowered/nixstore/NarFraming.mlir NarFraming)
 # The hash-name parser (parseHash with parseRest's prefixes, type checks, length dispatch and digests) and compressHash
 # (the XOR fold): lowered/nixstore/HashParse.mlir.  Its nix32 and base64 digests call Decoders.mlir's entries by symbol.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/HashParse.mlir HashParse)
-# nixstore::jsonFloat (StorePaths.cpp's body is gone; the bridge keeps the snprintf callback and sizes the Text): the
-# shortest round-tripping "%.*e" digits (strtod called here) cut by where/alpha/fold, nlohmann's format_buffer cases as
-# the extents of one combine of slices (sign, literals, zeros, digits, the exponent's digits) drained once.
-mlnix_lower_trikeshed(NixStore lowered/nixstore/JsonFloat.mlir JsonFloat)
+# nixstore::jsonFloat (StorePaths.cpp's body is gone; the bridge sizes the Text): nlohmann's dump of a double, grisu2's
+# digits (its boundaries, cached powers, the rounded diyfp product, digit generation and rounding) and format_buffer's
+# cases as the extents of one combine of slices (sign, literals, zeros, digits, the exponent's digits) drained once.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/JsonFloat.mlir JsonFloat --lift-cf-to-scf --convert-ub-to-llvm)
 # The store-path name algebra of StorePaths.cpp (makeStorePath's fingerprint `type:algo:hex:storeDir:name` and path
 # `storeDir/nix32-name`, makeType's `type[:ref]*[:self]`, runProgram's argv pointer fill are gone; the bridges keep
 # checkName/compressHash/hashString and the Text sizing).  Each is ONE lazy combine of the pieces drained once into a

@@ -8,16 +8,17 @@
 //     numbers of one to 25 digits at several offsets, the number that ends the text,
 //   - random documents (nesting, whitespace, escapes, surrogate pairs, integers at every boundary of 64 bits, floats, duplicate keys) and
 //     random mutations of them (a byte deleted, inserted, replaced, a cut),
-//   - the .json files under the directories given on the command line.
+//   - the .json files under the directories given on the command line,
+//   - and builtins.toJSON's float (JsonFloat.mlir) against nlohmann's dump (floats(), below).
 // The index the scan leaves in the record is also held to its own laws (rows in the order they open, every row but the first the child of
 // one row after which it comes, a child inside its parent, an object's children in pairs whose first is a string, each row's span holding
 // what its tag says).  The values are made by the lowered entry itself (nixev_json_read) through the callbacks below, which stand in for the
 // evaluator's arena: a Value here has the evaluator's layout (type u8 @0, payload @8), and EvalState::mkList is defined here under the
 // evaluator's mangled name.  The text is read from a buffer whose end is the end of a page followed by an unmapped one, so that a read past
 // its end is a fault (the lowered objects are not instrumented by AddressSanitizer).  A document nested a million deep must not need the stack.
-// Build after `ninja -C build` (which lowers JsonRead.mlir and JsonError.mlir), with undefined behaviour fatal, e.g.
+// Build after `ninja -C build` (which lowers JsonRead.mlir, JsonError.mlir and JsonFloat.mlir), with undefined behaviour fatal, e.g.
 //   c++ -std=c++20 -O2 -g -I/opt/homebrew/include -fsanitize=address,undefined -fno-sanitize-recover=undefined scripts/confix-check.cc \
-//     build/lib/lowered/JsonRead.o build/lib/lowered/JsonError.o -o build/confix-check
+//     build/lib/lowered/JsonRead.o build/lib/lowered/JsonError.o build/lib/lowered/JsonFloat.o -o build/confix-check
 // and run it with optional counts: confix-check [random documents (200000)] [max length of a string (6)] [max tokens (5)] [dir...]
 // or with --emit DIR N to write N random documents and mutations of them to DIR, for a run of two evaluators over the same texts.
 
@@ -175,6 +176,7 @@ extern "C" {
 int32_t nixev_json_read(Rec *r, EvalState *st, Value *root);
 uint64_t nixev_json_decode(const char *s, uint64_t from, uint64_t to, char *into, int64_t shown);
 uint64_t nixev_json_error(const char *src, uint64_t n, char *into, uint64_t cap);
+int64_t nixstore_ts_jsonfloat(double d, char *into); // JsonFloat.mlir: toJSON's float
 void nixev_json_grow(Rec *r, int64_t stack) {
   r->grows++;
   stack ? r->size(r->w[3], 2 * r->w[11]) : r->size(2 * r->w[3], r->w[11]);
@@ -517,6 +519,20 @@ static int emit(const char *dir, int count) {
   return 0;
 }
 
+// toJSON's float (lowered/nixstore/JsonFloat.mlir) against nlohmann's dump, which Nix's printValueAsJSON writes: doubles of every
+// kind (random bits: subnormals, the largest, both signs, NaN and the infinities) and the short decimals m e k people write.
+static void floats(long count) {
+  auto one = [&](double d) {
+    char into[64];
+    string got(into, size_t(nixstore_ts_jsonfloat(d, into))), want = nlohmann::json(d).dump();
+    if (++cases, got != want) report(number(d), want, got, "toJSON's float");
+  };
+  for (long i = 0; i < count; i++) { uint64_t b = rng(); double d; std::memcpy(&d, &b, 8); one(d); }
+  char t[32];
+  for (int m = 1; m <= 999; m++)
+    for (int k = -330; k <= 310; k++) one((std::snprintf(t, sizeof t, "%de%d", m, k), std::strtod(t, nullptr)));
+}
+
 int main(int argc, char **argv) {
   if (argc == 4 && !std::strcmp(argv[1], "--emit")) return emit(argv[2], std::atoi(argv[3]));
   int randoms = argc > 1 ? std::atoi(argv[1]) : 200000, maxChars = argc > 2 ? std::atoi(argv[2]) : 6, maxTokens = argc > 3 ? std::atoi(argv[3]) : 5;
@@ -548,6 +564,9 @@ int main(int argc, char **argv) {
   int nfiles = 0;
   for (int i = 4; i < argc; i++) files(argv[i], nfiles);
   if (nfiles) std::printf("%d files\n", nfiles);
+  before = cases;
+  floats(10L * randoms);
+  std::printf("%lld cases of toJSON's float (random doubles, and m e k for m to 999, k from -330 to 310)\n", cases - before);
   // A document nested a million deep: the scan keeps its own stack and the values are made in one walk, not on the machine's stack.
   {
     string deep = string(1000000, '[') + "1" + string(1000000, ']');
