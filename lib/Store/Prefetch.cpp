@@ -88,10 +88,7 @@ composite::Text line(char kind, const char *path, int64_t row) {
   char cwd[PATH_MAX];
   bool rel = path[0] != '/' && getcwd(cwd, sizeof cwd);
   int64_t pn = rel ? int64_t(strlen(cwd)) : 0, pl = int64_t(strlen(path));
-  composite::Text t;
-  t.resize(size_t(nixstore_pf_line(uint8_t(kind), cwd, pn, rel, path, pl, row, nullptr, 0))); // the size; nothing is written
-  nixstore_pf_line(uint8_t(kind), cwd, pn, rel, path, pl, row, &t[0], int64_t(t.size()));
-  return t;
+  return composite::drainText([&](char *p, int64_t n) { return nixstore_pf_line(uint8_t(kind), cwd, pn, rel, path, pl, row, p, n); });
 }
 
 extern "C" int64_t nixstore_pf_join(const composite::Text *cells, int64_t n, char *into, int64_t room);
@@ -99,11 +96,8 @@ void save() {
   if (!trace) return;
   if (FILE *f = fopen(trace->file.c_str(), "w")) {
     static_assert(sizeof(composite::Text) == 16, "a line crosses as its bytes' pointer and count");
-    int64_t n = nixstore_pf_join(trace->order.p, trace->order.size(), nullptr, 0);
-    char *all = static_cast<char *>(::operator new(size_t(n) + 1));
-    nixstore_pf_join(trace->order.p, trace->order.size(), all, n);
-    fwrite(all, 1, size_t(n), f);
-    ::operator delete(all);
+    composite::Text all = composite::drainText([&](char *p, int64_t n) { return nixstore_pf_join(trace->order.p, trace->order.size(), p, n); });
+    fwrite(all.data(), 1, all.size(), f);
     fclose(f);
   }
 }

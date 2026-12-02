@@ -85,6 +85,37 @@ func.func private @ceq_is_left(%e: !ev) -> i1 {
   return %r : i1
 }
 
+// e one list level up: a Left's code counts the levels it came up through in its bits from 8 (Nix's CompareValues adds
+// "while comparing two list elements" at each), a Right as it is.  The Left's payload leaves the fold through a slot, as
+// the C entries' does (a fold yields no Either).
+func.func private @ceq_deeper(%e: !ev) -> !ev {
+  %c1 = arith.constant 1 : i64
+  %slot = llvm.alloca %c1 x !err : (i64) -> !llvm.ptr
+  %isl = trikeshed.eitherFold %e : !ev -> i1 {
+  ^bb0(%lerr: !err):
+    llvm.store %lerr, %slot : !err, !llvm.ptr
+    %yes = arith.constant true
+    trikeshed.yield %yes : i1
+  }, {
+  ^bb0(%rval: i64):
+    %no = arith.constant false
+    trikeshed.yield %no : i1
+  }
+  %r = scf.if %isl -> (!ev) {
+    %lerr = llvm.load %slot : !llvm.ptr -> !err
+    %code = llvm.extractvalue %lerr[0] : !err
+    %a = llvm.extractvalue %lerr[1] : !err
+    %b = llvm.extractvalue %lerr[2] : !err
+    %level = arith.constant 256 : i64
+    %up = arith.addi %code, %level : i64
+    %l = func.call @ceq_left(%up, %a, %b) : (i64, !llvm.ptr, !llvm.ptr) -> !ev
+    scf.yield %l : !ev
+  } else {
+    scf.yield %e : !ev
+  }
+  return %r : !ev
+}
+
 // the descriptor of n i64 cells at p (module-unique: ListOps.mlir has its own @desc)
 func.func private @ceq_desc(%p: !llvm.ptr, %n: i64) -> !d {
   %c0 = arith.constant 0 : i64
@@ -595,7 +626,8 @@ func.func private @ceq_list_lt(%st: !llvm.ptr, %v1: !llvm.ptr, %v2: !llvm.ptr, %
       %s = scf.if %isl -> (!ev) {
         scf.yield %e : !ev
       } else {
-        %l = func.call @ceq_lt(%st, %ap, %bp, %pos) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> !ev
+        %l0 = func.call @ceq_lt(%st, %ap, %bp, %pos) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> !ev
+        %l = func.call @ceq_deeper(%l0) : (!ev) -> !ev
         scf.yield %l : !ev
       }
       scf.yield %s : !ev

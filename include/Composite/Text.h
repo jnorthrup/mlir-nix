@@ -327,6 +327,16 @@ template <class Emit> void eachLine(const char *s, uint32_t n, Emit &&emit) {
   }
 }
 
+/// Appended to t, the text an MLIR fill-drain entry composes (lowered/*.mlir): entry(into, room) answers its size and writes
+/// only into room that holds it, so it is asked once for the size and once to write.  drainText(entry) is a new Text of it.
+template <class F> Text &drainInto(Text &t, F &&entry) {
+  size_t at = t.size(), n = size_t(entry(nullptr, int64_t(0)));
+  t.resize(at + n);
+  entry(t.begin() + at, int64_t(n));
+  return t;
+}
+template <class F> Text drainText(F &&entry) { Text t; return mv(drainInto(t, entry)); }
+
 } // namespace composite
 
 #endif // COMPOSITE_TEXT_H

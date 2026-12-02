@@ -590,7 +590,7 @@ static void describe(Node *n, Operation *op, const nd::NixDialect *core) {
       .Case<nd::StringOp>([](auto) { return NodeKind::String; })
       .Case<nd::AndOp>([](auto) { return NodeKind::And; })
       .Case<nd::OrOp>([](auto) { return NodeKind::Or; })
-      .Case<nd::UpdateOp>([](auto) { return NodeKind::Update; })
+      .Case<nd::UpdateOp>([&](auto u) { n->flags = u->hasAttr("nix.overrides"); return NodeKind::Update; })
       .Case<nd::NotOp>([](auto) { return NodeKind::Not; })
       .Case<nd::FormalOp>([](auto) { return NodeKind::Formal; })
       .Case<nd::NeqOp>([](auto) { return NodeKind::Neq; })
@@ -1719,10 +1719,8 @@ const Attr *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t
 }
 
 extern "C" int64_t nixev_ts_suggest(const char *q, int64_t qn, const void *syms, int64_t stride, int64_t n, const llvm::StringRef *names, char *into, int64_t cap);
-cp::Text EvalState::didYouMean(llvm::StringRef q, const void *syms, size_t stride, size_t n) {
-  cp::Text s; // measured, then written (lowered/nixeval/Suggest.mlir writes only into room that holds it)
-  for (int k = 0; k < 2; k++) s.resize(size_t(nixev_ts_suggest(q.data(), int64_t(q.size()), syms, int64_t(stride), int64_t(n), symbols.names.data(), s.begin(), int64_t(s.size()))));
-  return s;
+cp::Text EvalState::didYouMean(llvm::StringRef q, const void *syms, size_t stride, size_t n) { // lowered/nixeval/Suggest.mlir
+  return cp::drainText([&](char *p, int64_t c) { return nixev_ts_suggest(q.data(), int64_t(q.size()), syms, int64_t(stride), int64_t(n), symbols.names.data(), p, c); });
 }
 
 const Attr *EvalState::getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx) {
@@ -1869,6 +1867,11 @@ void evalUpdate(EvalState &st, Node *n, Frame *env, Value &out) {
   Value tl, tr;
   PosPtr pos = n->pos();
   auto side = [&](unsigned k, Value &t, const char *ctx) -> Value * {
+    if (k && n->flags & Node::kOverrides) { // a rec set's `__overrides`: forced as the set's own attribute (Nix's ExprAttrs::eval)
+      Value *x = &st.operand(env, n->operands[1], t);
+      st.forceAttrs(*x, st.determinePos(*x, nullptr), "while evaluating the `__overrides` attribute");
+      return x;
+    }
     try {
       Value *x = &st.operand(env, n->operands[k], t);
       st.forceAttrs(*x, nullptr, "");
@@ -2118,10 +2121,14 @@ extern "C" {
 int64_t nixev_ts_eq(EvalState *st, Value *v1, Value *v2, PosPtr pos, CmpError *err);
 int64_t nixev_ts_lt(EvalState *st, Value *v1, Value *v2, PosPtr pos, CmpError *err);
 }
-// the one throw of a comparison's Left: Nix's wording (CompareValues in primops.cc), with the two values' types and values
+// the one throw of a comparison's Left: Nix's wording (CompareValues in primops.cc), with the two values' types and values,
+// and its "while comparing two list elements" once a list level the Left came up through (the code's bits from 8)
 [[noreturn]] void throwCmpError(EvalState &st, const CmpError &e, PosPtr pos) {
-  throw EvalError(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b), e.code ? "; values of that type are incomparable (values are " : "; values are ",
-                          st.printValueForTrace(*e.a), " and ", st.printValueForTrace(*e.b), e.code ? ")" : ""), pos);
+  bool incomparable = e.code & 0xff;
+  EvalError x(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b), incomparable ? "; values of that type are incomparable (values are " : "; values are ",
+                      st.printValueForTrace(*e.a), " and ", st.printValueForTrace(*e.b), incomparable ? ")" : ""), pos);
+  for (int64_t k = e.code >> 8; k > 0; k--) x.addTrace(nullptr, "while comparing two list elements");
+  throw cp::mv(x);
 }
 
 bool EvalState::eqValues(Value &v1, Value &v2, PosPtr pos) {
@@ -2201,8 +2208,7 @@ extern "C" void nixev_pv_piece(void *p, int64_t j, void **pp, int64_t *nn) {
     else if (j & 1) c.st->printValue(t, *(*c.rows)[uint32_t(j / 2)]->value, c.seen, c.depth + 1);
     else nixfe::printIdentifier(t, c.st->symbols[(*c.rows)[uint32_t(j / 2)]->name]); }
   *pp = (void *)t.data(); *nn = int64_t(t.size()); }
-static void tsComp(cp::Text &o, PvComp &c, int32_t k, int64_t n) { size_t at = o.size(), need = nixev_ts_pv_comp(&c, k, n, nullptr, 0);
-  o.resize(at + need); nixev_ts_pv_comp(&c, k, n, o.begin() + at, need); o.truncate(at + need); } // size pass renders, drain writes
+static void tsComp(cp::Text &o, PvComp &c, int32_t k, int64_t n) { cp::drainInto(o, [&](char *p, int64_t m) { return nixev_ts_pv_comp(&c, k, n, p, m); }); } // size pass renders, drain writes
 
 void EvalState::printValue(cp::Text &out, Value &v, cp::WordTable<char> *seen, size_t depth) {
   if (depth > settings.maxCallDepth) throw StackOverflowError("stack overflow");
@@ -2408,6 +2414,8 @@ static cp::Own<mlir::PassManager> makeOptimizer(mlir::MLIRContext &ctx, const Ev
     throw EvalError(cp::cat("invalid pass pipeline '", text, "': ", err));
   return pm;
 }
+// the optimization pipeline over an expression, made once an evaluator
+static void optimize(EvalState &st, nd::ExprOp op) { if (!st.optimizer) st.optimizer = makeOptimizer(st.ctx, st.settings); if (mlir::failed(st.optimizer->run(op))) throw EvalError("the optimization pipeline failed"); }
 
 nd::ExprOp EvalState::lowerToMLIR(nixfe::Origin *origin, const composite::MutableSeries<composite::Text> *scopeNames) {
   nixfe::ParseOptions po = parseOptions();
@@ -2434,10 +2442,7 @@ nd::ExprOp EvalState::lowerToMLIR(nixfe::Origin *origin, const composite::Mutabl
   nd::ExprOp op = nixfe::genExpr(*module, origin, po, sym, go);
   // The expression is IsolatedFromAbove and not yet referenced by any frame,
   // so it can be rewritten freely before evaluation starts.
-  if (settings.optimize) {
-    if (!optimizer) optimizer = makeOptimizer(ctx, settings);
-    if (mlir::failed(optimizer->run(op))) throw EvalError("the optimization pipeline failed");
-  }
+  if (settings.optimize) optimize(*this, op);
   if (statsEnabled) {
     op->walk([&](mlir::Operation *o) { ++countOf(opStats, o->getName()).n[0]; });
     nsLower += nixsys::monotonicNs() - t0;
@@ -2569,10 +2574,7 @@ nd::ExprOp EvalState::takePrelowered(std::string_view resolved) {
   op.setSymName(cp::cat("expr", exprCounter++));
   module->push_back(op);
   pl->mod = nullptr;
-  if (settings.optimize && !pl->optimized) {
-    if (!optimizer) optimizer = makeOptimizer(ctx, settings);
-    if (mlir::failed(optimizer->run(op))) throw EvalError("the optimization pipeline failed");
-  }
+  if (settings.optimize && !pl->optimized) optimize(*this, op);
   if (pl->index) { // indexed by the helper: its regions and the captures of the bodies minted later become the evaluator's
     for (auto &[r, ri] : pl->index->regions) regionInfos.at(uint64_t(uintptr_t(r))) = ri;
     for (auto &[key, n] : pl->index->captures) setNode(key, n);
@@ -2798,10 +2800,7 @@ struct ErrRec {
 extern "C" int64_t nixev_et_error(const ErrRec *recs, uint64_t n, char *into, uint64_t cap);
 
 static cp::Text errorText(const cp::MutableSeries<ErrRec> &rs) {
-  cp::Text out; // the composition's size first (into no room nothing is drained), then its bytes
-  out.resize(size_t(nixev_et_error(rs.data(), rs.size(), nullptr, 0)));
-  nixev_et_error(rs.data(), rs.size(), out.begin(), out.size());
-  return out;
+  return cp::drainText([&](char *p, int64_t n) { return nixev_et_error(rs.data(), rs.size(), p, uint64_t(n)); });
 }
 
 cp::Text formatError(EvalState *state, const EvalError &e) {

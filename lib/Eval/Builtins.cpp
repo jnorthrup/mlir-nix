@@ -102,7 +102,7 @@ void nixev_replace_to(TsReplace *r, int64_t j, composite::Chars *out) {
 Value *nixev_name_cell(EvalState *st, const char *p, size_t n) { return st->newStringWindow(llvm::StringRef(p, n)); }
 // one sort comparison: a < b by the Nix function (or the lessThan fast path), the return value forced
 int64_t nixev_sort_lt(EvalState *st, Value *f, int64_t isLessThan, Value *a, Value *b, PosPtr pos) {
-  if (isLessThan) return st->lessThan(*a, *b, pos) ? 1 : 0;
+  if (isLessThan) try { return st->lessThan(*a, *b, pos) ? 1 : 0; } catch (EvalError &e) { e.addTrace(nullptr, "while evaluating the ordering function passed to builtins.sort"); throw; } // Nix's CompareValues' context there
   Value *fargs[2] = {a, b};
   Value r;
   st->callFunction(*f, 2, fargs, r, pos);
@@ -895,7 +895,7 @@ void registerBuiltins(EvalState &state) {
     int64_t n = st.forceInt(*args[1], pos, "while evaluating the second argument passed to 'builtins.elemAt'"); // Nix's order
     st.forceList(*args[0], pos, "while evaluating the first argument passed to 'builtins.elemAt'");
     if (n < 0 || (uint64_t)n >= args[0]->listSize())
-      throw EvalError(composite::cat("list index ", n, " is out of bounds"), pos);
+      throw EvalError(composite::cat("'builtins.elemAt' called with index ", n, " on a list of size ", args[0]->listSize()), pos);
     nixev_ts_elemAt(&st, args[0], n, &v, pos);
   });
   S.addPrimOp("__elem", [](EvalState &st, A args, Value &v, PosPtr pos) {

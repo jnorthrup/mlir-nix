@@ -741,3 +741,35 @@ first in both binaries, 240 M instructions each); the bench workloads (instr-ab.
 Analysis of the analysis: the cost measurement planned for this pass assumed a missing attribute could be caught, which
 Nix's tryEval does not do; the measurement that settled the cost was reading what tryEval catches.  A benchmark is
 designed from the semantics it measures, not from the code that changed.
+
+### Pass 22 (2026-12-01, from `498999d`): four of Nix's own frames and words; one fill-drain helper
+
+Re-analysis: of the 24 misses, four were one Nix detail each, read off primops.cc and eval.cc: elemAt's wording (2
+tests and probe 15 of the 145), CompareValues' frame per list level (lessThan-3), and `__overrides` forced as the rec
+set's own attribute (set-override).
+
+- elemAt says Nix's "'builtins.elemAt' called with index N on a list of size M" (B1i's part), in the evaluator and in the
+  native arm (graal/.../Native.kt writes mlnix's messages into native programs; native-check caught the copy).
+- A comparison that fails inside lists carries "while comparing two list elements" once per list level it came up
+  through, as Nix's recursive CompareValues adds it in each catch: CmpOps.mlir counts the levels in the Left's code
+  (ceq_deeper: +256 a level; the payload leaves eitherFold through a slot, as a fold yields no Either) and the one throw
+  adds the frames.  sort with lessThan as its comparator adds Nix's "while evaluating the ordering function passed to
+  builtins.sort" around it.
+- `rec { __overrides = e; }` forces e as Nix's ExprAttrs::eval does: "while evaluating the `__overrides` attribute" on its
+  type error alone, at the value's own position, no frame of `//` (the parser marks the update nix.overrides, the
+  evaluator's node keeps it as a flag, read only when the right side is forced).
+- Paid for by composite::drainInto / drainText (Composite/Text.h): the "measure, then write" call of an MLIR fill-drain
+  entry, written out by hand six times (errorText, didYouMean, printValue's tsComp, toXML's drain, the prefetch trace's
+  line and its save, which also loses an operator new/delete pair); and one optimize() for the two "build the pipeline
+  once, run it" copies.
+
+Result (Mac): exact 464 -> 468 on both schedules (elemAt-2, elemAt-3, lessThan-3, set-override), none lost, semantic
+488/488; mlir 55/0, prims 121/121, fixbugs 27/27, native-check 125/16/0 with this worktree's own nix-truffle (built
+from its graal/; with the main checkout's older one 3 elemAt cases read as wrong: the gate now prefers the worktree's),
+confix AGREE.  The 145 probes 137 -> 138, probes-p7 21 -> 22, probes-p15 43 -> 45, others unchanged, none lost.  C++
+22,389 -> 22,384.
+
+Analysis of the analysis: the native arm keeps its own copy of the evaluator's messages, which no gap list named:
+the lists were drawn from the evaluator's outputs.  A wording change is a change to two programs, and only the
+native-check gate sees the second; it also showed the gate had been testing the main checkout's nix-truffle, not the
+worktree's.

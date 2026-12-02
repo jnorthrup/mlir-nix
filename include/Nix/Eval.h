@@ -323,7 +323,7 @@ struct Node {
   NodeKind kind;
   How how;
   Promotion promo;
-  uint8_t flags = 0;        // Select: kDefault; Attrs: kDynamic; ConcatStrings: kForceString (made by nix.interpolate)
+  uint8_t flags = 0;        // Select: kDefault; Attrs: kDynamic; ConcatStrings: kForceString (made by nix.interpolate); Update: kOverrides
   unsigned idx;             // kNoSlot: the value has no frame cell (it is evaluated in place, made by its one use, or fixed)
   uint32_t nOperands = 0;
   uint32_t nDyn = 0;        // Select and HasAttr: the dynamic keys after the base; Attrs: the static values, first
@@ -338,7 +338,7 @@ struct Node {
     RegionInfo *body;              // Lambda: its body's region, once called (EvalState::bodyOfNode)
   };
   EvalFn eval = nullptr;    // what evaluating the op is
-  static constexpr uint8_t kDefault = 1, kDynamic = 1, kForceString = 1;
+  static constexpr uint8_t kDefault = 1, kDynamic = 1, kForceString = 1, kOverrides = 1; // kOverrides: a rec set's `__overrides` (nix.overrides)
   bool inPlace() const { return promo == Promotion::InPlace; }
   auto args() const { return cp::series(operands, nOperands); }
   /// The op's position; a block argument's is its lambda's (where it was made).

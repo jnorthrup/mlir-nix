@@ -1277,7 +1277,8 @@ struct Parser {
           if (int(i) != ov) values[i] = selectLiteral(s.defs[i].pos, values[ov], names[i], values[i]);
       auto finals = finalizeGroup(phv, values, poses, {&dynNames, &dynValues});
       r = nd::AttrsOp::create(b, noLoc(), attrsTy(), names, finals, dynNames, dynValues, positions, at(s.pos));
-      if (ov >= 0) r = nd::UpdateOp::create(b, noLoc(), attrsTy(), r, finals[ov], at(s.pos));
+      if (ov >= 0) // its frame is the attribute's, not `//`'s (nix.overrides: the evaluator's Node::kOverrides)
+        (r = nd::UpdateOp::create(b, noLoc(), attrsTy(), r, finals[ov], at(s.pos))).getDefiningOp()->setAttr("nix.overrides", b.getUnitAttr());
     }
     release(si);
     return r;

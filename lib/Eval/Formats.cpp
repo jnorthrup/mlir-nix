@@ -246,11 +246,7 @@ static_assert(sizeof(llvm::StringRef) == 16 && sizeof(Attr) == 16 && offsetof(Bi
 void EvalState::printValueAsXML(composite::Text &out, Value &v, bool strict, bool location, NixStringContext &ctx) {
   out.put("<?xml version='1.0' encoding='utf-8'?>\n");
   XmlWalk x{*this, ctx, {}, {}, {}, {}, {}};
-  auto drain = [&] {
-    size_t at = out.size(), total = size_t(nixev_ts_xml_text(x.rows.data(), x.rows.size() / 20, nullptr, 0));
-    out.resize(at + total);
-    nixev_ts_xml_text(x.rows.data(), x.rows.size() / 20, out.begin() + at, int64_t(total));
-  };
+  auto drain = [&] { composite::drainInto(out, [&](char *p, int64_t n) { return nixev_ts_xml_text(x.rows.data(), x.rows.size() / 20, p, n); }); };
   try {
     nixev_ts_xml_walk(&x, &v, strict, location);
   } catch (...) {
