@@ -1317,3 +1317,6 @@ native-check 125/16/0; the parse corpus IDENTICAL.
 
 B63 (an unforced lambda literal prints «thunk») is left for a run with a quiet machine: it defers a lambda cell on the
 evaluator's hot path and is measured on the bench workloads first (load ~8-40 all day).
+OrbStack session (gaps/orb-p42g, started and stopped for it): the Linux gate of `8712e7d` built in 85 s, exact 488/488
+on both schedules; probes-parse 30/30 against Nix 2.35.4 itself; difftest 74/74.  Refs archived: p40prim, p40flake,
+p42ops (the skill's probe-refs-nix-2.35.4.tgz, 57,467 entries).
