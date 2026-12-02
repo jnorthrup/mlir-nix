@@ -41,15 +41,6 @@
 namespace mlir::kif {
 namespace {
 
-
-struct Bind {
-  SmallVector<join::TwInt, 8> v; // variable |j| term
-  uint32_t get(uint32_t var) const {
-    for (join::TwInt kx : v)
-      if (kx.first() == var) return kx.second();
-    return kNone;
-  }
-};
 struct State {
   Bind b;
   SmallVector<uint32_t, 4> used; // the facts the premises matched, in order
@@ -115,33 +106,8 @@ struct Chase {
     }
   }
 
-  uint32_t subst(const Bind &b, uint32_t s) {
-    if (!T.isList(s)) {
-      if (!T.isVar(s)) return s;
-      uint32_t x = b.get(s);
-      return x == kNone ? s : x;
-    }
-    if (T.ground(s)) return s;
-    SmallVector<uint32_t, 8> es;
-    for (uint32_t e : T.elems(s)) es.push_back(subst(b, e));
-    return T.list(es);
-  }
-
-  bool unify(Bind &b, uint32_t p, uint32_t f) {
-    if (T.isString(p)) {
-      if (T.isVar(p)) {
-        uint32_t x = b.get(p);
-        if (x != kNone) return x == f;
-        b.v.push_back(p |composite::j| f);
-        return true;
-      }
-      return p == f;
-    }
-    if (!T.isList(f) || T.size(p) != T.size(f)) return false;
-    for (unsigned i = 0; i < T.size(p); i++)
-      if (!unify(b, T.at(p, i), T.at(f, i))) return false;
-    return true;
-  }
+  uint32_t subst(const Bind &b, uint32_t s) { return kif::subst(T, b, s); }
+  bool unify(Bind &b, uint32_t p, uint32_t f) { return kif::unify(T, b, p, f); }
 
   ArrayRef<uint32_t> candidates(const Bind &b, uint32_t p, SmallVectorImpl<uint32_t> &one) {
     uint32_t q = subst(b, p);
@@ -239,26 +205,7 @@ struct Chase {
 /// The ontology a theory names: its `(subclass Child Parent)` facts of two atoms, and its sumo.subclass ops.
 void readOntology(Chase &c, TheoryOp onto) {
   c.hasOntology = true;
-  for (Operation &op : onto.getBody().front()) {
-    if (auto s = dyn_cast<sumo::SubclassOp>(op)) {
-      c.parents[s.getChild()].push_back(s.getParent());
-      continue;
-    }
-    auto f = dyn_cast<FactOp>(op);
-    if (!f) continue;
-    auto l = f.getTerm().getDefiningOp<ListOp>();
-    if (!l || l.getElements().size() != 3) continue;
-    auto h = l.getElements()[0].getDefiningOp<AtomOp>();
-    if (!h || h.getName() != "subclass") continue;
-    // datalog.nix reads the ontology through sumo.nix: both sides are strings (a variable is a string too); a list is skipped
-    auto text = [](Value v) -> StringRef {
-      if (auto x = v.getDefiningOp<AtomOp>()) return x.getName();
-      if (auto x = v.getDefiningOp<VarOp>()) return x.getName();
-      return StringRef();
-    };
-    StringRef child = text(l.getElements()[1]), parent = text(l.getElements()[2]);
-    if (!child.empty() && !parent.empty()) c.parents[child].push_back(parent);
-  }
+  eachSubclass(onto, [&](StringRef child, StringRef parent) { c.parents[child].push_back(parent); });
 }
 
 /// An op for term `id` in the theory: the theory's own, or one made at the end of its block.

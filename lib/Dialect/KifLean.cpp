@@ -68,43 +68,6 @@ using composite::Text;
 using join::TwInt;
 
 
-using Bind = SmallVector<TwInt, 8>; // variable |j| term
-
-uint32_t lookup(const Bind &b, uint32_t var) {
-  for (TwInt kx : b)
-    if (kx.first() == var) return kx.second();
-  return kNone;
-}
-
-/// The chase's matching (KifChase.cpp's unify and subst): a variable of the premise takes the fact's term, or must equal what
-/// it took; an atom must be the fact's; a list matches a list of its length element by element.
-bool unify(Terms &T, Bind &b, uint32_t p, uint32_t f) {
-  if (T.isString(p)) {
-    if (T.isVar(p)) {
-      uint32_t x = lookup(b, p);
-      if (x != kNone) return x == f;
-      b.push_back(p |j| f);
-      return true;
-    }
-    return p == f;
-  }
-  if (!T.isList(f) || T.size(p) != T.size(f)) return false;
-  for (unsigned i = 0; i < T.size(p); i++)
-    if (!unify(T, b, T.at(p, i), T.at(f, i))) return false;
-  return true;
-}
-uint32_t subst(Terms &T, const Bind &b, uint32_t s) {
-  if (!T.isList(s)) {
-    if (!T.isVar(s)) return s;
-    uint32_t x = lookup(b, s);
-    return x == kNone ? s : x;
-  }
-  if (T.ground(s)) return s;
-  SmallVector<uint32_t, 8> es;
-  for (uint32_t e : T.elems(s)) es.push_back(subst(T, b, e));
-  return T.list(es);
-}
-
 /// A premise of a rule, flattened out of (and ..) and (exists vars ..) in the chase's order.
 struct Form {
   enum Kind { Pattern, Equal, Instance } kind;
@@ -236,29 +199,10 @@ struct Certificate {
 
   void readOntology(TheoryOp onto) {
     hasOntology = true;
-    auto edge = [&](StringRef c, StringRef p) {
+    eachSubclass(onto, [&](StringRef c, StringRef p) {
       up[c].push_back(uint32_t(edges.size()));
       edges.push_back({c, p});
-    };
-    for (Operation &op : onto.getBody().front()) {
-      if (auto s = dyn_cast<sumo::SubclassOp>(op)) {
-        edge(s.getChild(), s.getParent());
-        continue;
-      }
-      auto f = dyn_cast<FactOp>(op);
-      if (!f) continue;
-      auto l = f.getTerm().getDefiningOp<ListOp>();
-      if (!l || l.getElements().size() != 3) continue;
-      auto h = l.getElements()[0].getDefiningOp<AtomOp>();
-      if (!h || h.getName() != "subclass") continue;
-      auto text = [](Value v) -> StringRef {
-        if (auto x = v.getDefiningOp<AtomOp>()) return x.getName();
-        if (auto x = v.getDefiningOp<VarOp>()) return x.getName();
-        return StringRef();
-      };
-      StringRef child = text(l.getElements()[1]), parent = text(l.getElements()[2]);
-      if (!child.empty() && !parent.empty()) edge(child, parent);
-    }
+    });
   }
 
   /// The edges from class `c` up to class `a` (a shortest path), or false when `a` is not among c's ancestors.

@@ -814,3 +814,23 @@ expression).
 Result (Mac): exact 470 -> 472 on both schedules (fromTOML-keyWithNullByte, -valueWithNullByte), none lost; the string-nul
 and fromJSON NUL tests still exact; mlir 55/0, prims 121/121, fixbugs 27/27, native-check 125/16/0, confix AGREE.
 Probes unchanged, none lost.  C++ 22,380 -> 22,366.
+
+### Pass 25 (2026-12-02, from `17163e7`): fetchTree's own argument checks; the KIF matching once
+
+Re-analysis: two misses are Nix's fetchTree checks, which run in primops/fetchTree.cc before anything is fetched; mlnix
+hands every argument to lib/Corepkgs/flake.nix, so its errors came from inside that file (frames of it, and for a
+relative `file:` tarball curl's own "URL rejected" line on stderr).  The 17th miss exact.sh counted
+(eval-fail-toJSON-non-utf-8) is not a gap: mlnix writes the raw 0xFF as Nix does, and the suite counts it exact; the
+saved output (decoded with replacement by run-lang-tests.py --save) is what differs.
+
+- fetchTreeArgs (StoreBuiltins.cpp), Nix's checks before the corepkg runs: a set's `type` (Nix 2.35.4's "argument
+  'type' is missing in call to 'fetchTree'"), each other attribute a string, path, Boolean or integer (Nix's TypeError
+  wording), no negative integer ("negative value given for 'fetchTree' argument 'owner': -1"); a string argument that is
+  a `file:` tarball (Nix's hasTarballExtension list) with a relative path fails as fetchers/tarball.cc does, under "while
+  fetching the input '...'".
+- Paid for by KifChase.cpp and KifLean.cpp's second shared part: the matching (Bind, lookup, unify, subst) and the
+  ontology's subclass edges (eachSubclass) now in KifTerms.h; mlnix-kif byte-identical on the 11 runs of kif-ab.sh (SUMO's
+  Merge.kif among them).
+
+Result (Mac): exact 472 -> 474 on both schedules (fetchTree-negative, fetchTree-relative-path), none lost; mlir 55/0,
+prims 121/121, fixbugs 27/27, native-check 125/16/0, confix AGREE; probes unchanged, none lost.  C++ 22,366 -> 22,333.

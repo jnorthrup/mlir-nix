@@ -9,6 +9,8 @@
 #define MLNIX_LIB_DIALECT_KIFTERMS_H
 
 #include "NixDialect/Kif.h"
+#include "NixDialect/Sumo.h"
+#include "Composite/Series.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -108,6 +110,59 @@ struct Terms {
     return groundMemo[id] = g;
   }
 };
+
+/// A substitution: variable |j| term, looked up by the variable.
+using Bind = SmallVector<join::TwInt, 8>;
+inline uint32_t lookup(const Bind &b, uint32_t var) {
+  for (join::TwInt kx : b)
+    if (kx.first() == var) return kx.second();
+  return kNone;
+}
+
+/// The chase's matching: a variable of the premise takes the fact's term, or must equal what it took; an atom must be the
+/// fact's; a list matches a list of its length element by element.
+inline bool unify(Terms &T, Bind &b, uint32_t p, uint32_t f) {
+  if (T.isString(p)) {
+    if (!T.isVar(p)) return p == f;
+    if (uint32_t x = lookup(b, p); x != kNone) return x == f;
+    b.push_back(p |composite::j| f);
+    return true;
+  }
+  if (!T.isList(f) || T.size(p) != T.size(f)) return false;
+  for (unsigned i = 0; i < T.size(p); i++)
+    if (!unify(T, b, T.at(p, i), T.at(f, i))) return false;
+  return true;
+}
+/// s with b's terms for its variables.
+inline uint32_t subst(Terms &T, const Bind &b, uint32_t s) {
+  if (!T.isList(s)) {
+    uint32_t x = T.isVar(s) ? lookup(b, s) : kNone;
+    return x == kNone ? s : x;
+  }
+  if (T.ground(s)) return s;
+  SmallVector<uint32_t, 8> es;
+  for (uint32_t e : T.elems(s)) es.push_back(subst(T, b, e));
+  return T.list(es);
+}
+
+/// Each (child, parent) of an ontology theory: its sumo.subclass ops and its (subclass X Y) facts, in order (as
+/// datalog.nix reads them through sumo.nix: both sides strings, a variable a string too; a list is skipped).
+template <class F> void eachSubclass(TheoryOp onto, F &&edge) {
+  auto text = [](Value v) -> StringRef {
+    if (auto x = v.getDefiningOp<AtomOp>()) return x.getName();
+    if (auto x = v.getDefiningOp<VarOp>()) return x.getName();
+    return StringRef();
+  };
+  for (Operation &op : onto.getBody().front()) {
+    if (auto s = dyn_cast<sumo::SubclassOp>(op)) { edge(s.getChild(), s.getParent()); continue; }
+    auto f = dyn_cast<FactOp>(op);
+    auto l = f ? f.getTerm().getDefiningOp<ListOp>() : ListOp();
+    if (!l || l.getElements().size() != 3) continue;
+    auto h = l.getElements()[0].getDefiningOp<AtomOp>();
+    StringRef child = text(l.getElements()[1]), parent = text(l.getElements()[2]);
+    if (h && h.getName() == "subclass" && !child.empty() && !parent.empty()) edge(child, parent);
+  }
+}
 
 } // namespace mlir::kif
 

@@ -394,6 +394,31 @@ static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, 
   st.mkStoreString(v, dst);
 }
 
+// Nix's fetchTree checks before it fetches (primops/fetchTree.cc, fetchers/tarball.cc), which lib/Corepkgs/flake.nix then
+// does: a set's `type`, each other attribute a string, path, Boolean or non-negative integer; a tarball's `file:` path absolute
+static void fetchTreeArgs(EvalState &st, Value &arg, PosPtr pos) {
+  st.forceValue(arg, pos);
+  if (arg.type == VType::String && arg.sv().starts_with("file:")) {
+    static const char *const archives[] = {".zip", ".tar", ".tgz", ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"}; // hasTarballExtension
+    std::string_view u = arg.sv(), p = u.substr(5), at = p.starts_with("//") ? p.substr(cp::min(p.size(), p.find('/', 2))) : p;
+    bool tarball = false;
+    for (const char *x : archives) tarball |= u.ends_with(x);
+    if (tarball && !at.starts_with('/'))
+      throw EvalError(cp::cat("tarball '", u, "' must use an absolute path. The 'file' scheme does not support relative paths.")).addTrace(nullptr, cp::cat("while fetching the input '", u, "'"));
+  }
+  if (arg.type != VType::Attrs) return;
+  const Attr *t = arg.attrs->get(st.s.type);
+  if (!t) throw EvalError("argument 'type' is missing in call to 'fetchTree'", pos);
+  st.forceStringNoCtx(*t->value, st.positionOf(*t), "while evaluating the `type` argument passed to 'fetchTree'");
+  for (const Attr &a : *arg.attrs) {
+    if (&a == t || (st.forceValue(*a.value, st.positionOf(a)), a.value->type == VType::String || a.value->type == VType::Path || a.value->type == VType::Bool)) continue;
+    if (a.value->type == VType::Int && a.value->integer < 0)
+      throw EvalError(cp::cat("negative value given for 'fetchTree' argument '", st.symbols[a.name], "': ", a.value->integer), pos);
+    if (a.value->type != VType::Int && st.symbols[a.name] != "publicKeys")
+      throw TypeError(cp::cat("argument '", st.symbols[a.name], "' to 'fetchTree' is ", EvalState::showType(*a.value), " while a string, Boolean or integer is expected"));
+  }
+}
+
 /// Call attribute ATTR of the embedded <nix/flake.nix> on the primop's argument.
 static void corepkgCall(EvalState &st, const char *attr, A args, Value &v, PosPtr pos) {
   Value *lib = st.evalFile("/__corepkgs__/flake.nix");
@@ -651,7 +676,7 @@ void registerStoreBuiltins(EvalState &state) {
   S.addPrimOp("fetchTarball", [](EvalState &st, A args, Value &v, PosPtr pos) { fetchImpl(st, args, v, pos, true, "fetchTarball"); });
   S.addPrimOp("fetchGit", fetchGit);
   // Flakes are Nix (lib/Corepkgs/flake.nix); the host supplies the fetchers it calls.
-  S.addPrimOp("fetchTree", [](EvalState &st, A args, Value &v, PosPtr pos) { corepkgCall(st, "fetchTree", args, v, pos); });
+  S.addPrimOp("fetchTree", [](EvalState &st, A args, Value &v, PosPtr pos) { fetchTreeArgs(st, *args[0], pos); corepkgCall(st, "fetchTree", args, v, pos); });
   S.addPrimOp("getFlake", [](EvalState &st, A args, Value &v, PosPtr pos) { corepkgCall(st, "getFlake", args, v, pos); });
   S.addPrimOp("fetchMercurial", [](EvalState &st, A args, Value &v, PosPtr pos) {
     throw EvalError("fetchMercurial is not supported by mlnix", pos);
