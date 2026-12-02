@@ -93,6 +93,7 @@ inline composite::Text identifier(std::string_view s) { composite::Text t; print
 composite::Text nullByteMessage(std::string_view s);
 /// A float as a C++ stream writes one by default (%g: six significant digits), which is what Nix writes.
 void printFloat(composite::Text &out, double d);
+inline composite::Text floatText(double d) { composite::Text t; printFloat(t, d); return t; }
 /// A double as "%f" writes it, six decimals: what the standard library's to_string made of one.
 composite::Text fixedFloat(double d);
 bool isValidIdentifier(std::string_view s);

@@ -527,12 +527,18 @@ void registerBuiltins(EvalState &state) {
   auto rounding = [&]<bool up>(const char *name, K<up>) {
     S.addPrimOp(name, [](EvalState &st, A args, Value &v, PosPtr pos) {
       st.forceValue(*args[0], pos);
-      if (args[0]->type == VType::Int) { v = *args[0]; return; }
+      int64_t r;
+      if (args[0]->type == VType::Int) { // Nix 2.35.4 rounds an integer through a double and refuses one that does not survive it
+        int64_t a = args[0]->integer;
+        bool in = mlnix_round(up, double(a), &r);
+        if (in && r == a) return void(v = *args[0]);
+        throw EvalError(composite::cat("Due to a bug (see https://github.com/NixOS/nix/issues/12899) ", in ? composite::cat("a loss of precision occurred in previous Nix versions because the NixInt argument ", a, " was rounded to ", r)
+                                       : composite::cat("the NixInt argument ", a, " caused undefined behavior in previous Nix versions"), ".\n\tFuture Nix versions might implement the correct behavior."), pos);
+      }
       double d = st.forceFloat(*args[0], pos, up ? "while evaluating the first argument passed to builtins.ceil" : "while evaluating the first argument passed to builtins.floor");
       // The ceil/floor core, the range test and the cast are Rounding.mlir; the wording quotes the original float.
-      int64_t r;
       if (!mlnix_round(up, d, &r))
-        throw EvalError(composite::cat("NixFloat argument ", nixfe::fixedFloat(d), " is not in the range of NixInt"), pos);
+        throw EvalError(composite::cat("NixFloat argument ", nixfe::floatText(d), " is not in the range of NixInt"), pos);
       st.mkInt(v, r);
     });
   };

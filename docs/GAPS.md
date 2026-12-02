@@ -35,7 +35,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B7 | the main checkout's tree is committed work | `graal/` holds uncommitted changes since 2026-11-26 10:23 (Main.kt, Prims.kt; Serve.kt and Teleports.kt new) over TrikeShed's `borg.trikeshed.vm` (SubVmProtocol, Teleported) | `git status` of the main checkout | open: not this track's to commit; left untouched, owner unknown |
 | B8 | the Graal arm runs the language tests (`scripts/truffle-lang-tests.py`) | counted at `f2737bf` (the main checkout's nix-truffle install, read only): 123/147 eval-okay identical, 13 not run (flags or postprocessing), as at `3ab5025`; of the 24 left, 21 are refusals of what the arm does not do yet (the builtins `__parseFlakeRef`, `__path`, `__findFile`, a path interpolated into a string, ...) and 3 print something else | its count | open |
 | B9 | a nix-truffle install holds its own copy of TrikeShed-jvm (the skill: a link into `~/.m2` makes the next `installDist` truncate the `~/.m2` jar to 0 bytes, as on 2026-11-25) | the main checkout's `graal/build/install/nix-truffle/lib/TrikeShed-jvm-0.1.0-SNAPSHOT.jar` was such a link since 2026-11-26 09:06 | `ls -la` of the install's lib, `cmp` with `~/.m2`'s jar | **closed** (pass 2): the link renamed `...jar.link-20261127` (off the classpath) and the jar copied in, byte-identical (578,577,036 bytes) |
-| B10 | ceil and floor as Nix 2.35.4 has them | an integer a double cannot hold: Nix refuses it ("Due to a bug (see https://github.com/NixOS/nix/issues/12899) a loss of precision occurred ... 9007199254740993 was rounded to 9007199254740992"), mlnix returns it unchanged (`builtins.ceil 9007199254740993`) | the probes against nixref | open: more C++, for an edge |
+| B10 | ceil and floor as Nix 2.35.4 has them | an integer a double cannot hold: Nix refuses it ("Due to a bug (see https://github.com/NixOS/nix/issues/12899) a loss of precision occurred ... 9007199254740993 was rounded to 9007199254740992"), mlnix returns it unchanged (`builtins.ceil 9007199254740993`) | the probes against nixref | **closed** (pass 33): an integer goes through Rounding.mlir's double as Nix's does, refused with Nix's two messages; probes-p33 15/15 |
 | B11 | map, filter, all, any, concatMap, groupBy, partition and zipAttrsWith force their function as Nix does (primops.cc: first, or for map and filter once the list is not empty) | mlnix forced none: `builtins.length (map (throw "f") [1])` was 1 in mlnix and an error in Nix; 8 language tests | the tests, and such probes against nixref | **closed** (pass 7), paid for by the store-error ladders |
 | B12 | fetchurl and fetchTarball refuse a bad store path name before fetching, in Nix's words ("invalid store path name when fetching URL '...': name '...' contains illegal character '~'. Please ...") | mlnix fetched first: the three eval-fail-fetchurl-baseName tests reached curl, so every run of the language suite sent 6 HTTPS requests to example.com (TRACKS.md: nothing leaves the machine) and its result hung on the network (a 404, curl exit 56); mlnix also took a `hash` attribute Nix 2.35.4 refuses, cut a URL's query and fragment from the name where Nix does not, and forced the arguments with no context | those tests, offline; probes against Nix 2.35.4 | **closed** (pass 15): Nix's fetch() order (each attribute forced at its position with Nix's context, `hash` an unsupported argument, the base name with trailing slashes dropped, the name checked with the hint for how it was given, before the pure-mode check and any download); the three tests exact and no request leaves the machine; C++ -1 |
 | B13 | Nix's `--max-call-depth N` (a setting as a flag) | mlnix knew only `--option max-call-depth N`: "unrecognised flag" | eval-fail-infinite-recursion-lambda runs | **closed** (pass 5); the test needs B1g |
@@ -990,3 +990,20 @@ B25's two (blackhole, scope-5) and the parser decision's five (U5: B48, B49).
 
 Result (Mac): exact 481/488 on both schedules, none lost; mlir 55/0, prims 121/121, fixbugs 27/27, native-check
 125/16/0, confix AGREE; the 145 probes 141/145, p7 25/25, p15 50/52, p19b 34/34.  C++ 22,254 -> 22,253.
+
+### Pass 33 (2026-12-02, from `0158ea9`): ceil and floor of an integer (B10); Nix's stderr filter
+
+Probes against Nix 2.35.4 (one OrbStack session, started and stopped for it): gaps/probes-p33.txt, 15 ceil/floor cases.
+- B10: Nix 2.35.4 rounds an integer argument of ceil and floor through a double and refuses one that does not come back
+  the same ("Due to a bug (see https://github.com/NixOS/nix/issues/12899) a loss of precision occurred in previous Nix
+  versions because the NixInt argument 9007199254740993 was rounded to 9007199254740992.", and "... caused undefined
+  behavior ..." for one out of range); mlnix returned the integer.  A float out of range is named as Nix's boost::format
+  writes a double ("1e+30", not "1000000000000000019884624838656.000000").
+- Nix's logger writes an error through filterANSIEscapes when stderr is no terminal: '\r' and '\a' dropped, and a tab
+  out to the next multiple of 8 of the width written so far in the whole text (a newline counts 0: the two tabs of the
+  probes became 6 and 3 spaces).  mlnix's errorText now does the same after ErrorText.mlir composes.  (An escape
+  sequence a user's string carries is not filtered yet.)
+- Paid for by the file-type names (typeName, readDir's entry types) as one rule and Hash::to_string without its switch.
+
+Result (Mac): exact 481/488 on both schedules, none lost; mlir 55/0, prims 121/121, fixbugs 27/27, native-check
+125/16/0, confix AGREE; probes-p33 15/15 both ways (5/15 before), every other set unchanged.  C++ 22,253 -> 22,246.

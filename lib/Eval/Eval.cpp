@@ -2799,8 +2799,15 @@ struct ErrRec {
 };
 extern "C" int64_t nixev_et_error(const ErrRec *recs, uint64_t n, char *into, uint64_t cap);
 
+// The text as Nix's logger writes it where stderr is no terminal (filterANSIEscapes): '\r' and '\a' dropped, a tab out to
+// the next multiple of 8 columns of all written before it (a newline, a control byte and a UTF-8 continuation take none)
 static cp::Text errorText(const cp::MutableSeries<ErrRec> &rs) {
-  return cp::drainText([&](char *p, int64_t n) { return nixev_et_error(rs.data(), rs.size(), p, uint64_t(n)); });
+  cp::Text s = cp::drainText([&](char *p, int64_t n) { return nixev_et_error(rs.data(), rs.size(), p, uint64_t(n)); }), t;
+  size_t w = 0;
+  for (char c : s)
+    if (c == '\t') do t.put(' '); while (++w % 8);
+    else if (c != '\r' && c != '\a') t.put(c), w += uint8_t(c) >= 0x20 && (uint8_t(c) & 0xc0) != 0x80;
+  return t;
 }
 
 cp::Text formatError(EvalState *state, const EvalError &e) {

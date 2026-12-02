@@ -261,13 +261,8 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
 /// The type of a directory entry: the file system already told `readdir` (d_type), so no stat;
 /// DT_UNKNOWN (some file systems) falls back to lstat, as upstream does.
 static std::string_view dirEntryType(std::string_view dir, const dirent &e) {
-  switch (e.d_type) {
-  case DT_REG: return "regular";
-  case DT_DIR: return "directory";
-  case DT_LNK: return "symlink";
-  case DT_UNKNOWN: return nixstore::typeName(nixstore::typeOf(composite::cat(dir, '/', e.d_name)));
-  default: return "unknown";
-  }
+  return nixstore::typeName(e.d_type == DT_UNKNOWN ? nixstore::typeOf(composite::cat(dir, '/', e.d_name))
+                            : e.d_type == DT_REG ? 'r' : e.d_type == DT_DIR ? 'd' : e.d_type == DT_LNK ? 's' : 'u');
 }
 
 /// Shared implementation of builtins.path and builtins.filterSource: Nix's addPath, whose every error, a store's too, is

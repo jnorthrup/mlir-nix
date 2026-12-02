@@ -320,14 +320,8 @@ char typeOf(std::string_view path) {
   if (lstat(nixsys::CStr(path), &st) != 0) return 0;
   return S_ISREG(st.st_mode) ? 'r' : S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 's' : 'u';
 }
-std::string_view typeName(char t) {
-  switch (t) {
-  case 'r': return "regular";
-  case 'd': return "directory";
-  case 's': return "symlink";
-  case 'u': return "unknown";
-  default: return {}; // none: the caller finds it itself
-  }
+std::string_view typeName(char t) { // none for 0: the caller finds it itself
+  return t == 'r' ? "regular" : t == 'd' ? "directory" : t == 's' ? "symlink" : t == 'u' ? "unknown" : std::string_view();
 }
 
 void startPrehash() {

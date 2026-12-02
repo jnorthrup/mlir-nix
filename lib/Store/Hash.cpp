@@ -130,18 +130,10 @@ composite::Text base64Encode(std::string_view s) {
 
 composite::Text Hash::to_string(HashFormat f, bool includeAlgo) const {
   composite::Text s;
-  if (f == HashFormat::SRI || includeAlgo) {
-    s += algoName(algo);
-    s += f == HashFormat::SRI ? '-' : ':';
-  }
-  switch (f) {
-  case HashFormat::Base16: appendBase16(s, bytes, size()); break;
-  case HashFormat::Nix32: appendNix32(s, bytes, size()); break;
-  case HashFormat::Base64:
-  case HashFormat::SRI:
-    s += base64Encode(std::string_view((const char *)bytes, size()));
-    break;
-  }
+  if (f == HashFormat::SRI || includeAlgo) s.put(algoName(algo)).put(f == HashFormat::SRI ? '-' : ':');
+  if (f == HashFormat::Base16) appendBase16(s, bytes, size());
+  else if (f == HashFormat::Nix32) appendNix32(s, bytes, size());
+  else s += base64Encode(std::string_view((const char *)bytes, size())); // Base64, SRI
   return s;
 }
 
