@@ -2382,8 +2382,8 @@ nixfe::ParseOptions EvalState::parseOptions() {
   po.lintAbsolutePaths = settings.lintAbsolutePaths;
   po.lintShortPaths = settings.lintShortPaths;
   po.lintUrls = settings.lintUrls;
-  po.onWarning = [](const nixfe::ParseError &e) {
-    cp::Text line = formatParseError(e, "warning");
+  po.onWarning = [](const nixfe::ParseError &e) { // a lint's, or a plain warn() with no origin (the parser's cursed or)
+    cp::Text line = e.origin ? formatParseError(e, "warning") : cp::cat("warning: ", e.what());
     nixsys::lineToStderr(line.data(), line.size());
   };
   return po;

@@ -74,8 +74,8 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B45 | the rest of pass 16's probe differences that are one argument away from Nix | listToAttrs' name forced at the call (Nix: at the `name` attribute); toJSON of a function with no position (Nix: the function's, determinePos); scopedImport forced its scope before its path; unsafeDiscardStringContext and unsafeDiscardOutputDependency coerced with no context; addDrvOutputDependencies forced a string where Nix coerces; `!` of a literal at the literal's position (Nix's ExprInt has none) | eval-fail-listToAttrs-4; probes 55, 100, 114, 130, 140, 141 of the 145 | **closed** (pass 17) |
 | B46 | "Did you mean ...?" after an error, as Nix's Suggestions (Levenshtein distance at most 2, at most 5, by distance then name) for a missing attribute of a select and an unexpected argument | mlnix makes no suggestions | eval-fail-undeclared-arg, -undeclared-arg-import; probes 105, 106 | **closed** (pass 21): lowered/nixeval/Suggest.mlir (distances, order, the line), ErrorText.mlir's record kind 6; the two tests and eval-fail-remove exact, probes 105, 106 and p19b's 7 identical |
 | B47 | the deprecated hash format "base32" warns, as Nix's parseHashFormatOpt: `warning: "base32" is a deprecated alias for hash format "nix32".` | mlnix accepts it silently | eval-okay-convertHash (108 warnings) | **closed** (pass 23) |
-| B48 | `or` used as an identifier in an application warns, as Nix 2.35.4's parser (the expression shown parenthesized, a link to the pull request) | mlnix's parser accepts it silently | eval-okay-deprecate-cursed-or | open: the parser's decision (U5) |
-| B49 | a syntax error's expected tokens are bison's for that state | mlnix's hand-written parser lists other tokens in 4 cases | parse-fail-undef-var-2, -unexpected-ellipsis, -unexpected-float, -unexpected-int | open: the parser's decision (U5) |
+| B48 | `or` used as an identifier in an application warns, as Nix 2.35.4's parser (the expression shown parenthesized, a link to the pull request) | mlnix's parser accepts it silently | eval-okay-deprecate-cursed-or | **closed** (pass 38): a cursed `or` (`f or`) as an application's argument, a list's element or a select's default warns as Nix's warnIfCursedOr (an application's head does not: resetCursedOr), worded by TextParts.mlir's nixfe_ts_cursed (getSnippetUpTo's line joining); the `or` variable at its select's position, as Nix's.  Not U5's decision: the hand-written parser stays and is held to bison's behaviour |
+| B49 | a syntax error's expected tokens are bison's for that state | mlnix's hand-written parser lists other tokens in 4 cases | parse-fail-undef-var-2, -unexpected-ellipsis, -unexpected-float, -unexpected-int | **closed** (pass 38): bison's lists after a set's or a let's bindings (`'inherit'`, `'inherit' or '}'`, `'in' or 'inherit'`), an attrpath (`'.' or '='`), in formals (`'}' or ','`, `identifier or '...' or '}'`, `':' or '@'`), in an indented string's and a path's parts; `{ x }` is always formals; a byte the grammar does not use is `invalid token`; `./a//b` is a syntax error placed as Nix's lexer places its PATH_END.  The 4 tests exact, probes-parse 30/30 (10 before), probes-p38lex 216/219 |
 | B50 | fromJSON's syntax errors in nlohmann's words (the token last read, its column, "while parsing object key") | JsonRead.mlir's codes map to fewer messages | probes 57, 59 of the 145; probes-p28json.txt (28 of nlohmann's messages: the context — value, object key, object separator, array —, the token — "unexpected end of input", "unexpected number literal", "unexpected ']'", "invalid literal", "invalid string: ...", "invalid number: ..." —, the "expected ..." clause, "last read: '...'" with control bytes as <U+000A>, line and column, "column 0" after a newline) | **closed** (pass 35): the words are nlohmann's own lexer and parser re-reading the text on the error path (lowered/nixeval/JsonError.mlir), and the reader refuses what nlohmann refuses, which it had accepted (`1.`, `-`, `01`, `1e`, a surrogate half alone, an ill-formed UTF-8 byte), and takes what it takes, which it had refused (a UTF-8 BOM).  probes-p28json 30/30 against Nix 2.35.4 with and without `--show-trace` (4 before); the 145 probes 144/145 (142); 211 texts against nlohmann 3.12 211/211 (22), and against Nix 2.35.4 itself 211/211 |
 | B55 | fromTOML's syntax errors as toml11 4 words them (Nix 2.35.4): a title ("[error] toml::parse_key: ..."), the excerpt of one or more locations with carets ("^-- expected =", "^^^-- but value already exists"), hints ("Hint: invalid: _42, 1__000, 0123") | mlnix's TomlScan words are toml11 3's ("expected a value (line 1)") | probes-p28toml.txt: 25 expressions, none the same (pass 28) | open (the words; what is taken and refused is B59, closed at pass 36) |
 | B59 | fromTOML takes and refuses what Nix 2.35.4's toml11 4 (TOML 1.0.0) takes and refuses | toml-test 1.5.0's TOML 1.0.0 files against a toml11 4.4.0 oracle (scratch b55/toml-oracle.cpp: Nix's fromTOML.cc parse and visit): 56 of the 371 invalid files were values in mlnix (control characters, DEL and lone CRs in comments and strings; ill-formed UTF-8; escapes of surrogates or past U+10FFFF; `03.14`, `.5`, `1.`, `1.e2`, `1e_2`, `1_e2`; a multi-line string as a key; a [header] over a table dotted keys made, dotted keys into a table a header made or implied) | the classes (both values, both errors, mlnix takes, mlnix refuses) over the 553 files; the 160 values compared as builtins.toJSON writes them | **closed** (pass 36): 0 taken, 0 refused, on the Mac and against Nix 2.35.4 itself (544 files, gaps/orb-p36); values 159/160, the one left is toJSON's printing of 5e+22 (B60), not the parse |
@@ -1147,3 +1147,40 @@ What the gap list missed: the one value pass 36 left was blamed on the oracle's 
 test; the session showed Nix printing the same digits as the oracle.  The lesson is in pass 36's note; and one more:
 when a format is a library's (nlohmann's dump, toml11's words), the reference is that library's algorithm, read in its
 source, not a property it seems to have ("the shortest round trip").
+OrbStack session (gaps/orb-p37, started and stopped for it): probes-p37 7/7 the same as Nix 2.35.4 (the three lists of
+200,000 floats through toJSON, a structured-attrs derivation's drvPath with floats in it, nested sets and lists, signed
+zeros and subnormal products); difftest 74/74; the Linux gate of `75a87dc` built in 115 s, exact 481/488 both
+schedules.
+
+### Pass 38 (2026-12-02, from `75a87dc`): the parser's words as bison's (B49), the cursed `or` (B48)
+
+A probe set of the lexer's and parser's edges (scratch gaps/probes-p38lex.txt: 219 expressions of numbers, identifiers,
+paths, strings, comments, operators, bindings and formals) run through Nix 2.35.4 in one OrbStack session (gaps/orb-p38,
+refs archived), then on the Mac: 210 the same, 9 not.  With probes-parse (30, from pass 26's set; 10 the same) and the
+four parse-fail tests and eval-okay-deprecate-cursed-or (B48, B49), every difference was a rule of Nix's parser.y or
+lexer.l that the hand-written parser had not followed; none needed U5's decision (replacing the parser):
+- bison's expected lists: after a set's bindings `'inherit'` (`'inherit' or '}'` in a `rec` set; `'in' or 'inherit'`
+  after a let's), after an attrpath `'.' or '='`, in formals `'}' or ','` and `identifier or '...' or '}'`, after
+  formals `':' or '@'`, in an indented string `indented string or '${' or end of an indented string`.
+- `{ x }` is formals whatever follows (bison commits there), so `{ x }` alone wants `':' or '@'`.
+- a byte no rule of the grammar uses (`'a`, `~a`, `$`, `%`, ...) is `invalid token`, not the character.
+- `./a//b`: the lexer reads `./a/` and then `/b` as a string part, and the grammar wants `${` between two texts: the
+  error is placed where Nix's lexer stashed its PATH_END (at the path's start when it ends the input, else at its last
+  text); a third text (`./a//b//c`) is refused at the second.
+- the cursed `or` (B48): Nix's warnIfCursedOr for an argument, a list element or a select's default, worded in
+  TextParts.mlir (nixfe_ts_cursed: the snippet with getSnippetUpTo's line joining); the `or` variable is placed at its
+  select's start, as Nix's (`let a = 1; in a or`: 'or' undefined at 1:15).
+Paid by folding fmtPos (2 uses), expectChar's branches and looksLikeFormals (whose deepest look is now 2 tokens) (C++
+22,124 -> 22,120).
+
+Result (Mac): exact 481 -> 486/488 on both schedules (eval-okay-deprecate-cursed-or, parse-fail-undef-var-2,
+-unexpected-ellipsis, -unexpected-float, -unexpected-int; left: B25's blackhole and scope-5); probes-parse 10 -> 30/30;
+probes-p38lex 210 -> 217/219 (the two left are the session's environment, not mlnix: `<.>` finds nixref's channel in
+NIX_PATH, `1/2` is under /work there); the 145 probes 144/145; p7 25/25, p15 50/52, p19b 34/34; mlir 55/0; prims
+121/121; fixbugs 27/27; native-check 125/16/0; confix AGREE.  The parse corpus (scripts/parse-corpus.py, old
+mlnix-parse against new): nixpkgs' 39,646 files IDENTICAL, 1.83 -> 1.80 s; test/'s 720 files differ only in the
+12 error messages above.
+
+What the gap list missed: B48 and B49 were parked as "the parser's decision (U5)" since pass 18, as if matching bison's
+words needed bison.  Each was one rule read in parser.y or lexer.l.  Lesson: a row parked on a design decision is
+re-read against the reference's source before it stays parked; the decision is rarely what the difference needs.

@@ -55,7 +55,8 @@ struct Token {
 
 composite::Text tokName(const Token &t) {
   if (t.t != T_CHAR) return composite::Text(stringifyTok(t.t));
-  if ((unsigned char)t.ch >= 0x80) return composite::Text("invalid token");
+  // a character the grammar does not use (parser.y's '!' '"' ... '}') is bison's undefined token
+  if (std::string_view("!\"()*+,-./:;<=>?@[]{}").find(t.ch) == std::string_view::npos) return composite::Text("invalid token");
   return composite::cat("'", t.ch, "'");
 }
 
@@ -378,6 +379,7 @@ extern "C" int64_t nixfe_ts_strparts(void *ctx);
 extern "C" int64_t nixfe_ts_strip(const uint64_t *recs, uint64_t n, char *out, uint64_t cap, uint64_t *wins);
 extern "C" int64_t nixfe_ts_path_kind(uint64_t home, const char *lit, uint64_t n);
 extern "C" int64_t nixfe_ts_path_msg(int64_t kind, const char *lit, uint64_t n, char *into, uint64_t cap);
+extern "C" int64_t nixfe_ts_cursed(const char *src, uint64_t from, uint64_t to, const char *name, uint64_t nn, uint64_t line, uint64_t col, char *out, int64_t cap);
 extern "C" int64_t nixfe_ts_path_text(int64_t kind, const char *home, uint64_t hn, const char *base, uint64_t bn,
                                       const char *lit, uint64_t n, char *into, uint64_t cap);
 extern "C" int64_t nixfe_ts_partloop(void *ctx);
@@ -518,8 +520,8 @@ struct Parser {
   Set *mergeInto = nullptr;
   Ctx *valueCtx = nullptr;
 
-  /// The lookahead: the next `count` tokens, in a ring.  The deepest look is peek(3) (looksLikeFormals), so four slots hold
-  /// it; a slot is written only when it is filled, so a reference from cur() or peek() lives until four more tokens are taken.
+  /// The lookahead: the next `count` tokens, in a ring.  The deepest look is peek(2) (looksLikeFormals, `x @ {`), which four
+  /// slots hold; a slot is written only when it is filled, so a reference from cur() or peek() lives until four more tokens are taken.
   static constexpr size_t kLook = 4;
   Token ring[kLook];
   uint32_t head = 0, count = 0;
@@ -557,24 +559,20 @@ struct Parser {
     return t;
   }
 
-  [[noreturn]] void unexpected(std::string_view expecting = {}) {
+  [[noreturn]] void unexpected(std::string_view expecting = {}, Pos at = Pos{}) {
     composite::Text msg = composite::cat("syntax error, unexpected ", tokName(cur()));
     if (!expecting.empty()) msg.put(", expecting ").put(expecting);
-    throw ParseError(msg, cur().pos, origin);
+    throw ParseError(msg, at.valid() ? at : cur().pos, origin);
   }
   [[noreturn]] void error(std::string_view msg, Pos p) { throw ParseError(msg, p, origin); }
   void expectChar(char c, std::string_view expecting = {}) {
-    if (!atChar(c)) {
-      if (expecting.empty()) unexpected(composite::cat("'", c, "'"));
-      unexpected(expecting);
-    }
+    if (!atChar(c)) unexpected(expecting.empty() ? std::string_view(composite::cat("'", c, "'")) : expecting);
     take();
   }
   void expect(Tok t, std::string_view what) {
     if (cur().t != t) unexpected(what);
     take();
   }
-  composite::Text fmtPos(Pos p) { return composite::cat(origin->name, ':', p.line, ':', p.col); }
   void done() {
     if (orphans) error("internal error: a set was given names ahead that no binding gave it", Pos{});
     if (undefinedErr) throw *undefinedErr;
@@ -1165,7 +1163,7 @@ struct Parser {
     }
   }
   [[noreturn]] void dupAttr(llvm::ArrayRef<Comp> path, Pos pos, Pos prev) {
-    error(composite::cat("attribute '", showPath(path), "' already defined at ", fmtPos(prev)), pos);
+    error(composite::cat("attribute '", showPath(path), "' already defined at ", origin->name, ':', prev.line, ':', prev.col), pos);
   }
   /// Where the value of `path = ...;` in set si is parsed, and the set a literal there merges with (NixOS/nix#9020: a
   /// binding that lands in a `rec` set is parsed in its scope).  A path goes through the sets that will be one when
@@ -1344,7 +1342,7 @@ struct Parser {
             unexpected();
           }
           if (Def *prev = findDef(sets[si], name))
-            error(composite::cat("attribute '", ident(name), "' already defined at ", fmtPos(prev->pos)), apos);
+            error(composite::cat("attribute '", ident(name), "' already defined at ", origin->name, ':', prev->pos.line, ':', prev->pos.col), apos);
           Def d;
           d.name = name;
           d.pos = apos;
@@ -1368,7 +1366,7 @@ struct Parser {
       if (cur().t == T_ID || cur().t == T_OR_KW || atChar('"') || cur().t == T_DOLLAR_CURLY) {
         Pos apos = cur().pos;
         Path path = parseAttrPath(si);
-        expectChar('=');
+        expectChar('=', "'.' or '='"); // bison's list for the state after an attrpath (Nix 2.35.4's parser.y)
         c.path.clear();
         for (Comp &x : path) {
           if (x.computed()) break;
@@ -1424,7 +1422,7 @@ struct Parser {
       si = newSet(pos, sc, sc);
     }
     parseBinds(si, band, up, open);
-    expectChar('}');
+    expectChar('}', rec ? "'inherit' or '}'" : "'inherit'"); // bison's, after its default reduction to `binds`
     return setNode(si, pos);
   }
 
@@ -1435,19 +1433,10 @@ struct Parser {
   // expr: expr_function
   Node parseExpr() { return parseFunction(); }
 
-  bool looksLikeFormals() {
-    // Called with cur() == '{'.
-    const Token &a = peek(1);
-    if (a.t == T_ELLIPSIS) return true;
-    if (isChar(a, '}')) {
-      const Token &b2 = peek(2);
-      return isChar(b2, ':') || isChar(b2, '@');
-    }
-    if (a.t == T_ID) {
-      const Token &b2 = peek(2);
-      return isChar(b2, ',') || isChar(b2, '?') || (isChar(b2, '}') && (isChar(peek(3), ':') || isChar(peek(3), '@')));
-    }
-    return false;
+  bool looksLikeFormals() { // at '{': `{ ...`, `{ } :`, `{ } @`, `{ x ,`, `{ x ?`, `{ x }` (never a set: bison wants ':' or '@' next)
+    const Token &a = peek(1), &b2 = peek(2);
+    if (isChar(a, '}')) return isChar(b2, ':') || isChar(b2, '@');
+    return a.t == T_ELLIPSIS || (a.t == T_ID && (isChar(b2, ',') || isChar(b2, '?') || isChar(b2, '}')));
   }
 
   Node parseFunction() {
@@ -1492,7 +1481,7 @@ struct Parser {
       uint32_t si = newSet(pos, &ns, sc);
       sets[si].scope = &ns;
       parseBinds(si, band, nullptr, open);
-      if (cur().t != T_IN) unexpected("'in'");
+      if (cur().t != T_IN) unexpected("'in' or 'inherit'");
       take();
       if (!sets[si].dyns.empty()) error("dynamic attributes not allowed in let", pos);
       composite::Text head;
@@ -1695,7 +1684,7 @@ struct Parser {
         expectChar('}');
         break;
       }
-      if (cur().t != T_ID) unexpected();
+      if (cur().t != T_ID) unexpected("identifier or '...' or '}'");
       Formal f;
       f.pos = cur().pos;
       f.name = nameOf(take());
@@ -1707,7 +1696,7 @@ struct Parser {
       h.fs.push_back(std::move(f));
       if (atChar(',')) { take(); continue; }
       if (atChar('}')) { take(); break; }
-      unexpected();
+      unexpected("'}' or ','");
     }
     sc = s0;
     if (h.arg.isNull() && atChar('@')) {
@@ -1728,7 +1717,7 @@ struct Parser {
     }
     if (mode != Mode::Show && ns.rows.second() != h.fs.size() + !h.arg.isNull())
       error("internal error: the heads of a formals list are not its formals", pos);
-    expectChar(':');
+    expectChar(':', h.arg.isNull() ? "':' or '@'" : "':'");
   }
 
   void validate(Hdr &h, Pos pos) {
@@ -1887,28 +1876,34 @@ struct Parser {
     Node f = parseSelect();
     if (!startsSelect()) return f;
     llvm::SmallVector<Node, 4> args;
-    while (startsSelect()) args.push_back(parseSelect());
+    while (startsSelect()) args.push_back(parseSelect(true));
     // Upstream's makeCall: an argument after a call is another argument of that call, so `(f a) b` is `f a b`.
     if (f.k == K_CALL) return extend(std::move(f), args);
     return call(pos, f, args);
   }
 
-  Node parseSelect() {
+  // `arg`: an application's argument, a list's element or a select's default, where a cursed or warns as Nix's
+  // warnIfCursedOr does (an application's head is none: resetCursedOr), a plain warning (no origin) TextParts.mlir words
+  Node parseSelect(bool arg = false) {
     Pos pos = cur().pos;
+    uint32_t from = cur().offset;
     Node e = parseSimple();
     if (atChar('.')) {
       take();
       Path path = parseAttrPath();
       if (cur().t == T_OR_KW) {
         take();
-        Node def = parseSelect();
+        Node def = parseSelect(true);
         return select(pos, e, path, &def);
       }
       return select(pos, e, path, nullptr);
     }
-    if (cur().t == T_OR_KW) { // "cursed or": `f or` is `f` applied to the variable `or`
-      Pos op = take().pos;
-      Node orv = var(Name::of("or"), op);
+    if (cur().t == T_OR_KW) { // "cursed or": `f or` is `f` applied to the variable `or`, which Nix places where `f` begins
+      Token ot = take();
+      if (arg && opts.onWarning)
+        opts.onWarning(ParseError(composite::drainText([&](char *p, int64_t n) { return nixfe_ts_cursed(lx.src.data(), from, ot.offset + 2,
+                                    origin->name.data(), origin->name.size(), pos.line, pos.col, p, n); }), Pos{}, nullptr));
+      Node orv = var(Name::of("or"), pos);
       return call(pos, e, llvm::MutableArrayRef<Node>(orv));
     }
     return e;
@@ -1959,6 +1954,7 @@ struct Parser {
     llvm::SmallVector<Node, 4> parts;
     Name single;
     composite::MutableSeries<composite::Join<Token, Node>> ind; // an indented string's parts: its IND_STR token, or the '${' and the expression
+    Pos at[2];                                                  // a path's: its first token's position, its last text's
   };
   Node parseStringParts(Pos pos) {
     StrParts c{this, 0};
@@ -2005,6 +2001,7 @@ struct Parser {
       Node start = makePath(pt);
       if (cur().t == T_PATH_END) { take(); return start; }
       StrParts c{this, 2};
+      c.at[0] = c.at[1] = pt.pos;
       c.parts.push_back(std::move(start));
       nixfe_ts_partloop(&c);
       return concat(pos, false, c.parts);
@@ -2056,7 +2053,7 @@ struct Parser {
         llvm::SmallVector<Node, 8> elems;
         while (!atChar(']')) {
           if (!startsSelect()) unexpected();
-          elems.push_back(parseSelect());
+          elems.push_back(parseSelect(true));
         }
         take();
         if (mode == Mode::Show) {
@@ -2133,9 +2130,11 @@ extern "C" int64_t nixfe_sp_peek(void *c) { // 0 the text token (T_IND_STR in an
   return t.t == (sp(c).mode == 1 ? T_IND_STR : T_STR) ? 0 : t.t == T_DOLLAR_CURLY ? 1 : Parser::isChar(t, '"') ? 2 : 3;
 }
 extern "C" void nixfe_sp_str(void *c, int64_t push) {
+  // a path's second text with no '${' before it (`./a//b//c`): bison's string_parts_interpolated wants one there
+  if (sp(c).mode == 2 && sp(c).parts.size() == 2 && !sp(c).parts[1].pos.valid()) sp(c).p->unexpected("'${'");
   Token t = sp(c).p->take();
   if (sp(c).mode == 1) return void(sp(c).ind.append(composite::Join<Token, Node>{t, Node{}}));
-  sp(c).single = sp(c).p->nameOf(t);
+  sp(c).single = sp(c).p->nameOf(t), sp(c).at[1] = t.pos;
   if (push) sp(c).parts.push_back(sp(c).p->strLit(sp(c).single, Pos{}));
 }
 extern "C" void nixfe_sp_push(void *c) { sp(c).parts.push_back(sp(c).p->strLit(sp(c).single, Pos{})); }
@@ -2150,8 +2149,10 @@ extern "C" void nixfe_sp_expr(void *c) {
 extern "C" void nixfe_sp_close(void *c) {
   Parser &p = *sp(c).p;
   if (sp(c).mode == 0 && !p.atChar('"')) p.unexpected("'\"'");
-  if (sp(c).mode == 1 && p.cur().t != T_IND_STRING_CLOSE) p.unexpected("end of an indented string");
-  if (sp(c).mode == 2 && p.cur().t != T_PATH_END) p.unexpected();
+  // bison's lists for an indented string's parts, and for a path whose parts are one text and no '${' (`./a//b`), whose
+  // PATH_END Nix's lexer places where it stashed: at the text before a character, at the path at the end
+  if (sp(c).mode == 1 && p.cur().t != T_IND_STRING_CLOSE) p.unexpected("indented string or '${' or end of an indented string");
+  if (sp(c).mode == 2 && (p.cur().t != T_PATH_END || (sp(c).parts.size() == 2 && !sp(c).parts[1].pos.valid()))) p.unexpected("'${'", sp(c).at[p.cur().offset < p.lx.src.size()]);
   if (sp(c).mode) p.take();
 }
 
