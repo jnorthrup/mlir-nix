@@ -40,9 +40,11 @@ void lineToStdout(std::string_view line) { nixsys::lineToStdout(line.data(), lin
 /// What the standard library's stoul was: the facet's reading of the digits, and the two exceptions it threw (nothing read; out of range).
 unsigned long toUnsigned(std::string_view v) { return nixsys::stoValue("stoul", nixsys::readUnsigned(v)); }
 
+const char *usageOf = "mlnix"; // whose --help a usage error points to: the Nix command a subcommand stands for
+
 [[noreturn]] void usage(std::string_view msg) {
   composite::Text t;
-  t.put("error: ").put(msg).put("\nTry 'mlnix --help' for more information.\n");
+  t.put("error: ").put(msg).put("\nTry '").put(usageOf).put(" --help' for more information.\n");
   nixsys::toStderr(t.data(), t.size());
   exit(1);
 }
@@ -370,7 +372,7 @@ int reportError(EvalState *st) {
   } catch (nixfe::ParseError &e) {
     lineToStderr(formatParseError(e));
   } catch (UsageError &e) { // Nix's handleExceptions: the error, then where to read the usage
-    lineToStderr(composite::cat(formatError(st, e), "\nTry 'nix-instantiate --help' for more information."));
+    lineToStderr(composite::cat(formatError(st, e), "\nTry '", usageOf, " --help' for more information."));
   } catch (EvalError &e) {
     lineToStderr(formatError(st, e));
   } catch (nixstore::Error &e) {
@@ -451,10 +453,7 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
     std::string_view f = o.files[i];
     if (o.fromArgs) return handleParsed(composite::Text(f), cwdPath(), "«string»", "");
     composite::Text p = lookupFileArg(st, f);
-    if (o.findFile) {
-      lineToStdout(p);
-      return nullptr;
-    }
+    if (o.findFile) return lineToStdout(p), nullptr;
     if (p.starts_with("/__corepkgs__/")) return st.evalFile(p); // <nix/...>: an embedded corepkg, no file to read
     composite::Text resolved = st.resolveExprPath(st.realisePath(p, nullptr));
     if (resolved.size() > 5 && resolved.substr(resolved.size() - 5) == ".mlir") return st.evalMLIRFile(resolved, "");
@@ -545,6 +544,7 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
 
 int cmdInstantiate(int argc, char **argv, int start, bool build) {
   Options o;
+  usageOf = build ? "nix-build" : "nix-instantiate";
   eachArg(o, argc, argv, start, [&](auto a, int &i) {
     if (a == "--eval" || a == "--eval-only") o.evalOnly = true;
     else if (a == "--parse" || a == "--parse-only") { o.parseOnly = true; o.evalOnly = true; }
@@ -561,7 +561,7 @@ int cmdInstantiate(int argc, char **argv, int start, bool build) {
     else if (a == "-o" || a == "--out-link") { if (++i >= argc) usage("--out-link requires an argument"); o.outLink = argv[i]; }
     else if (a == "--no-out-link") o.noOutLink = true;
     else if (a == "-") o.readStdin = true;
-    else if (a.size() > 1 && a[0] == '-' && !o.fromArgs) usage(composite::cat("unrecognised flag '", a, "'"));
+    else if (a.size() > 1 && a[0] == '-') usage(composite::cat("unrecognised flag '", a, "'")); // an expression too (-E takes none)
     else o.files.append(composite::Text(a));
   });
   if (o.parseOnly && o.files.empty() && !o.fromArgs) o.readStdin = true;
