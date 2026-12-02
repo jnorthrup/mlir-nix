@@ -84,6 +84,8 @@ void skim(Origin *origin, const ParseOptions &opts);
 void printLiteralString(composite::Text &out, std::string_view s);
 /// An identifier, quoted if necessary.
 void printIdentifier(composite::Text &out, std::string_view s);
+/// Nix's forceNoNullByte message for a string that holds a NUL: the string shown with each NUL as U+2400.
+composite::Text nullByteMessage(std::string_view s);
 /// A float as a C++ stream writes one by default (%g: six significant digits), which is what Nix writes.
 void printFloat(composite::Text &out, double d);
 /// A double as "%f" writes it, six decimals: what the standard library's to_string made of one.

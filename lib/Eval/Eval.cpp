@@ -2189,8 +2189,7 @@ extern "C" size_t nixev_ts_pv(int32_t kind, int64_t a, int64_t b, char *into, si
 enum PvWord : int32_t { PV_true, PV_false, PV_null, PV_repeated, PV_setOpen, PV_eq, PV_semi, PV_setClose, PV_listOpen, PV_space, PV_listClose,
   PV_code, PV_infinite, PV_lambda, PV_primop, PV_primopApp, PV_error, PV_guilClose, PV_derivation, PV_setElide, PV_listElide, PV_lambdaTrace,
   PV_at, PV_primopTrace, PV_primopAppTrace, PV_thunk, PV_semiTrace, PV_guilOpen, PV_elidedTail, PV_question = 35, PV_setOpenTrace, PV_setCloseTrace, PV_listOpenTrace, PV_listCloseTrace };
-static void tsPv(cp::Text &o, int32_t kind, int64_t a, int64_t b, size_t cap) { size_t at = o.size();
-  o.resize(at + cap); o.truncate(at + nixev_ts_pv(kind, a, b, o.begin() + at, cap)); }
+static void tsPv(cp::Text &o, int32_t kind, int64_t a, int64_t b, size_t cap) { cp::writeAt(o, o.size(), cap, [&](char *p, size_t n) { return nixev_ts_pv(kind, a, b, p, n); }); }
 
 // The Attrs/List composition is hollowed into lowered/nixeval/PrintCompOps.mlir: a trikeshed.combineAll of the
 // per-attr/element pieces with the separators and brackets, drained once into the Text.  The recursion into child

@@ -819,7 +819,10 @@ func.func private @tm_key(%s: !llvm.ptr) -> i32 {
   %wp_n = func.call @tm_rp(%s, %k12) : (!llvm.ptr, i64) -> !llvm.ptr
   %wn_n = func.call @tm_rd(%s, %k13) : (!llvm.ptr, i64) -> i64
   %hn_n = func.call @tm_has(%wp_n, %wn_n, %nul) : (!llvm.ptr, i64, i8) -> i1
-  cf.cond_br %hn_n, ^fail(%e9 : i32), ^emit
+  cf.cond_br %hn_n, ^nulkey, ^emit
+^nulkey: // the key, NULs and all, for Nix's forceNoNullByte message
+  func.call @tm_setw(%s, %wp_n, %wn_n) : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  cf.br ^fail(%e9 : i32)
 ^emit:
   func.call @tm_ev(%s, %k0, %wp_n, %wn_n) : (!llvm.ptr, i64, !llvm.ptr, i64) -> ()
   func.call @tm_wsinline(%s) : (!llvm.ptr) -> ()
@@ -1462,7 +1465,10 @@ func.func @nixev_ts_toml_scan(%s: !llvm.ptr) -> i32 {
   %wp_b2 = func.call @tm_rp(%s, %k12) : (!llvm.ptr, i64) -> !llvm.ptr
   %wn_b2 = func.call @tm_rd(%s, %k13) : (!llvm.ptr, i64) -> i64
   %hn_b2 = func.call @tm_has(%wp_b2, %wn_b2, %nul) : (!llvm.ptr, i64, i8) -> i1
-  cf.cond_br %hn_b2, ^fail(%e20 : i32), ^vstr(%k1 : i64)
+  cf.cond_br %hn_b2, ^nulstr, ^vstr(%k1 : i64)
+^nulstr: // the string, NULs and all, for Nix's forceNoNullByte message
+  func.call @tm_setw(%s, %wp_b2, %wn_b2) : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  cf.br ^fail(%e20 : i32)
 ^vlit:
   %el_l = func.call @tm_literal(%s) : (!llvm.ptr) -> i32
   %bl_l = arith.cmpi ne, %el_l, %z : i32

@@ -56,9 +56,7 @@ const Source *Source::mapFile(std::string_view path) {
 // most two bytes a byte) and returns how many it wrote; the count is adopted (resize before, truncate after).
 extern "C" size_t nixfe_ts_litstr(const char *p, size_t n, char *into, size_t cap);
 void printLiteralString(composite::Text &out, std::string_view s) {
-  size_t at = out.size(), room = 2 + 2 * s.size();
-  out.resize(at + room);
-  out.truncate(at + nixfe_ts_litstr(s.data(), s.size(), out.begin() + at, room));
+  composite::writeAt(out, out.size(), 2 + 2 * s.size(), [&](char *p, size_t room) { return nixfe_ts_litstr(s.data(), s.size(), p, room); });
 }
 
 void printFloat(composite::Text &out, double d) {
@@ -91,6 +89,11 @@ bool isValidIdentifier(std::string_view s) {
   return true;
 }
 
+composite::Text nullByteMessage(std::string_view s) {
+  composite::Text m("input string '");
+  for (char c : s) c ? m.put(c) : m.put("\xE2\x90\x80");
+  return composite::mv(m.put("' cannot be represented as Nix string because it contains null bytes"));
+}
 void printIdentifier(composite::Text &out, std::string_view s) {
   if (s.empty()) { out.put("\"\""); return; }
   if (isReservedKeyword(s)) { out.put('"').put(s.data(), uint32_t(s.size())).put('"'); return; }

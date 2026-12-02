@@ -179,12 +179,9 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
         throw;
       }
     }
-    if (structured) {
-      composite::Text t;
-      t.resize(json.bytes.size() + jsonEnds.size() + 2);
-      t.truncate(size_t(nixev_ts_drv_jsonobj(json.bytes.data(), jsonEnds.data(), int64_t(jsonEnds.size()), t.begin(), int64_t(t.size()))));
-      drv.structuredAttrs = composite::mv(t);
-    }
+    if (structured)
+      drv.structuredAttrs = composite::written(json.bytes.size() + jsonEnds.size() + 2, [&](char *p, size_t n) {
+        return nixev_ts_drv_jsonobj(json.bytes.data(), jsonEnds.data(), int64_t(jsonEnds.size()), p, int64_t(n)); });
 
     // The derivation's context: the string attributes' own (arena C strings, read where they lie) and what coercions made, sorted and made
     // unique once (DrvStrictOps), in the order the set gave them; each record {row, kind, a, b} names its windows in the element.

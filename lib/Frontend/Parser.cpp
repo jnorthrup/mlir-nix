@@ -229,14 +229,13 @@ struct Lexer : public lex::Rules {
   /// The lex errors the lowered machine reports by code; the wording and the position stay here.  A NUL (3) is Nix's
   /// forceNoNullByte over the piece (`span`): a string's unescaped, an indented string's as written, each NUL as U+2400.
   [[noreturn]] void lexError(uint64_t code, size_t off, Tok tok, uint64_t span) {
-    composite::Text s, m("input string '");
+    composite::Text s;
     switch (code) {
     case 1: error("path has a trailing slash", off < src.size() ? off : lastOffset);
     case 2: error("lexer error in indented string", off);
     case 3:
       s = tok == T_STR ? unescapeInto(span >> 32, uint32_t(span)) : composite::Text(src.substr(span >> 32, uint32_t(span) - (span >> 32)));
-      for (char c : s) c ? m.put(c) : m.put("\xE2\x90\x80");
-      error(m.put("' cannot be represented as Nix string because it contains null bytes"), off);
+      error(nullByteMessage(s), off);
     case 4: error(composite::cat("invalid integer '", src.substr(off, p - off), "'"), off);
     case 5: error(composite::cat("invalid float '", src.substr(off, p - off), "'"), off);
     default:
@@ -2083,16 +2082,12 @@ struct Parser {
     std::string_view lit = lx.text(t); // a slice of the input; the messages below copy it, and are built only when linting
     int64_t kind = nixfe_ts_path_kind(t.t == T_HPATH, lit.data(), lit.size()); // 1 home, 2 absolute, 3 short, 0 none
     Lint lint = kind == 3 ? opts.lintShortPaths : opts.lintAbsolutePaths;
-    if (kind && lint != Lint::Ignore) {
-      composite::Text msg;
-      msg.resize(2 * lit.size() + 128);
-      msg.truncate(uint32_t(nixfe_ts_path_msg(kind, lit.data(), lit.size(), msg.begin(), msg.size())));
-      diagnose(lint, kind == 3 ? "lint-short-path-literals" : "lint-absolute-path-literals", composite::mv(msg), t.pos);
-    }
+    if (kind && lint != Lint::Ignore)
+      diagnose(lint, kind == 3 ? "lint-short-path-literals" : "lint-absolute-path-literals",
+               composite::written(2 * lit.size() + 128, [&](char *p, size_t n) { return nixfe_ts_path_msg(kind, lit.data(), lit.size(), p, n); }), t.pos);
     static thread_local composite::Text path; // the literal's canonical text, written here and copied once (into the arena, or a node)
-    path.resize(opts.home.size() + origin->baseDir.size() + lit.size() + 2);
-    path.truncate(uint32_t(nixfe_ts_path_text(kind, opts.home.data(), opts.home.size(), origin->baseDir.data(), origin->baseDir.size(),
-                                              lit.data(), lit.size(), path.begin(), path.size())));
+    composite::writeAt(path, 0, opts.home.size() + origin->baseDir.size() + lit.size() + 2, [&](char *p, size_t n) {
+      return nixfe_ts_path_text(kind, opts.home.data(), opts.home.size(), origin->baseDir.data(), origin->baseDir.size(), lit.data(), lit.size(), p, n); });
     Pos pos = kind == 1 ? Pos{} : t.pos;
     if (mode == Mode::Show) return text(path.clone(), K_EXPR, pos);
     return mk(K_EXPR, pos, mode == Mode::Gen ? Value(nd::PathOp::create(b, noLoc(), composite::SeriesType::get(b.getContext(), b.getIntegerType(8)), Name::persist(llvm::StringRef(path.data(), path.size())))) : Value());
@@ -2111,8 +2106,7 @@ struct Parser {
       total += s.size();
     }
     llvm::SmallVector<uint64_t, 16> wins(2 * es.size());
-    piece.resize(total);
-    piece.truncate(uint32_t(nixfe_ts_strip(recs.data(), es.size(), piece.begin(), total, wins.data())));
+    composite::writeAt(piece, 0, total, [&](char *p, size_t n) { return nixfe_ts_strip(recs.data(), es.size(), p, n, wins.data()); });
     llvm::SmallVector<Node, 4> es2;
     size_t k = 0;
     for (auto &[t, e] : es) {

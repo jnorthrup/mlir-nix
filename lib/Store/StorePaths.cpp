@@ -119,17 +119,11 @@ extern "C" size_t nixstore_ts_basename(const char *p, size_t n, char *out);
 extern "C" size_t nixstore_ts_dirname(const char *p, size_t n, char *out);
 
 composite::Text baseNameOf(std::string_view p) {
-  composite::Text t;
-  t.resize(p.size());
-  t.truncate(nixstore_ts_basename(p.data(), p.size(), t.begin()));
-  return t;
+  return composite::written(p.size(), [&](char *o, size_t) { return nixstore_ts_basename(p.data(), p.size(), o); });
 }
 
-composite::Text dirOf(std::string_view p) {
-  composite::Text t;
-  t.resize(p.size() + 1); // "." when there is no slash
-  t.truncate(nixstore_ts_dirname(p.data(), p.size(), t.begin()));
-  return t;
+composite::Text dirOf(std::string_view p) { // room for "." when there is no slash
+  return composite::written(p.size() + 1, [&](char *o, size_t) { return nixstore_ts_dirname(p.data(), p.size(), o); });
 }
 
 // jsonFloat is lowered/nixstore/JsonFloat.mlir (the shortest round-tripping digits, format_buffer's layout, one combine
@@ -139,10 +133,7 @@ extern "C" int64_t nixstore_ts_jsonfloat(double, char *, char *);
 
 composite::Text jsonFloat(double d) {
   char buf[64];
-  composite::Text out;
-  out.resize(32);
-  out.truncate(size_t(nixstore_ts_jsonfloat(d, out.begin(), buf)));
-  return out;
+  return composite::written(32, [&](char *o, size_t) { return nixstore_ts_jsonfloat(d, o, buf); });
 }
 
 // runProgram's argv pointer fill is lowered/nixstore/StorePathOps.mlir (allocation-free, it runs in the fork child):

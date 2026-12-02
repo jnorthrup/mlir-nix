@@ -336,6 +336,14 @@ template <class F> Text &drainInto(Text &t, F &&entry) {
   return t;
 }
 template <class F> Text drainText(F &&entry) { Text t; return mv(drainInto(t, entry)); }
+/// t from `at` as an entry writes it into `room` bytes there (the entry answers how many it wrote; t ends after them).
+/// written(room, entry) is a new Text of it.
+template <class F> Text &writeAt(Text &t, size_t at, size_t room, F &&entry) {
+  t.resize(at + room);
+  t.truncate(at + size_t(entry(t.begin() + at, room)));
+  return t;
+}
+template <class F> Text written(size_t room, F &&entry) { Text t; return mv(writeAt(t, 0, room, entry)); }
 
 } // namespace composite
 

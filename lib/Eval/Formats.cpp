@@ -164,12 +164,8 @@ static void parseJSON(EvalState &state, std::string_view json, Value &v) {
   // The words of the reader that took JSON before the index did; the column is where the reading had got to, plus one.
   uint32_t at = uint32_t(r.w[14]), end = uint32_t(r.w[15]);
   if (fault == 14) throw EvalError(composite::cat("unsigned json number ", json.substr(at, end - at), " outside of Nix integer range"));
-  if (fault == 15) {
-    composite::Text shown; // a NUL shown as U+2400 SYMBOL FOR NULL
-    shown.resize(end - at);
-    shown.truncate(uint32_t(nixev_json_decode(json.data(), at, end - 1, shown.begin(), 1)));
-    throw EvalError(composite::cat("input string '", shown, "' cannot be represented as Nix string because it contains null bytes"));
-  }
+  if (fault == 15) // the string's escapes read, NULs and all, for Nix's forceNoNullByte message
+    throw EvalError(nixfe::nullByteMessage(composite::written(end - at, [&](char *p, size_t) { return nixev_json_decode(json.data(), at, end - 1, p, 0); })));
   uint64_t len;
   const char *what = nixev_json_what(fault, &len);
   throw EvalError(composite::cat("[json.exception.parse_error.101] parse error at line 1, column ", size_t(at) + 1,
@@ -270,10 +266,9 @@ extern "C" int64_t nixev_ts_toml_msg(int64_t code, int64_t line, const char *w, 
 extern "C" Value *nixev_ts_toml_value(void *tt, void *node); // TomlTables.mlir: the set made from a node
 namespace {
 [[noreturn]] void tomlFail(int64_t code, int64_t line, std::string_view w) {
-  composite::Text m;
-  m.resize(200 + w.size());
-  m.truncate(size_t(nixev_ts_toml_msg(code, line, w.data(), int64_t(w.size()), m.begin(), int64_t(m.size()))));
-  throw EvalError(composite::mv(m));
+  if (code == 9 || code == 20) // a key or a string with a NUL: Nix's forceNoNullByte, under toml's error
+    throw EvalError(composite::cat("while parsing TOML: error: ", nixfe::nullByteMessage(w)));
+  throw EvalError(composite::written(200 + w.size(), [&](char *p, size_t n) { return nixev_ts_toml_msg(code, line, w.data(), int64_t(w.size()), p, int64_t(n)); }));
 }
 
 // A node of the document's tables: kind @0 (0 table, 1 array of tables, 2 leaf), defined @8, leaf @16 are read by
