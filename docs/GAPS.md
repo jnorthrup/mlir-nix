@@ -1425,3 +1425,6 @@ a fragment's malformed escapes).
 Result (Mac): probes-p46query 30/30 (23), p47enc 14/14, p47frag 17/17, p40flake 138/138; p40prim 6 (B55's), p42ops 26
 and p43print 1 (the environment's), the 145 probes 144/145, p7 25/25, p15 50/52, p19b 34/34, parse 30/30; exact
 488/488 on both schedules; mlir 55/0; prims 121/121; fixbugs 27/27; native-check 125/16/0; `nix eval .#x` resolves.
+OrbStack session (gaps/orb-p47g, started and stopped for it): the Linux gate of `5a227d5` built in 149 s, exact 488/488
+on both schedules; probes-p46query 30/30 against Nix 2.35.4 itself; difftest 74/74.  Refs archived: p46query, p47enc,
+p47frag.
