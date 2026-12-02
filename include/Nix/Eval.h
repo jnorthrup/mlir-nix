@@ -702,8 +702,6 @@ struct EvalState {
   void callPrimOp(const PrimOp &op, Value **args, Value &out, PosPtr pos);
   /// MLNIX_CHECK_KINDS=1: `out`, made by `op`, has the kind op's result type fixes (an internal error otherwise).
   void checkResultKind(mlir::Operation *op, const Value &out);
-  /// The frame a primop's error gets: "while calling the 'name' builtin" (not for throw, abort and addErrorContext).
-  void tracePrimOp(const PrimOp &op, EvalError &e, PosPtr pos);
   const PrimOp *primOpByKey(llvm::StringRef key);
   /// The primop an IRDL-defined continent op stands for (cached per op name).
   const PrimOp *primFor(mlir::Operation *op);

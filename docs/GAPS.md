@@ -44,7 +44,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B16 | a GC keeps what Nix's GC keeps on a store both use | mlnix reads its roots from `<stateDir>/gcroots` (`nix/var/mlnix/gcroots`), Nix from `nix/var/nix/gcroots`: on a throwaway store, a path rooted where Nix roots it was deleted by `mlnix store --gc` | gaps/gc-mlnix.sh | **blocked**: whether mlnix's store is to share Nix's roots is the maintainer's decision (U6) |
 | B17 | a sweep's last line as Nix's: "N store paths deleted, X KiB freed", with Nix's progress lines on stderr | mlnix counts no bytes and prints no progress lines | gaps/gc-nix.sh against gaps/gc-mlnix.sh | open |
 | B18 | mlnix is faster than Nix (README) on throw-heavy code too | first read as "not": 2,000 tryEval failures, each thrown 50 calls deep, took 3.2-3.8 s of CPU in mlnix on the Mac against 1.6-2.1 s in Nix 2.35.4 in nixref.  That compared macOS with Linux.  On Linux both (mlnix-os, the 2f027ac tree: 546-775 ms wall; nixref: 1,154-1,292 ms) mlnix is about twice as fast.  What is left is the platform's: on macOS a throw costs 1.5 M instructions plus 330 K a Nix call it unwinds (scratch gaps/throw-scale.sh: N=1000 at depth 0, 10, 50, 100), about 5x Linux's time | the expression on both platforms | **closed** (pass 6): not a gap against Nix.  B18b (a throw's cost on macOS: fewer C++ frames or landing pads a Nix call, or errors not as C++ exceptions) is open, a design question |
-| B19 | a strict primop's error while forcing an argument carries the argument's context, as Nix's does | the evaluator forces a strict primop's operands before it runs it (NixPrims' `nix.strict`), under the "while calling" frame but without the argument's context: `builtins.bitAnd (throw "x") 1` lacks "… while evaluating the first argument passed to builtins.bitAnd" | the probes | open: the context would have to be declared with the operand |
+| B19 | a strict primop's error while forcing an argument carries the argument's context, as Nix's does | the evaluator forces a strict primop's operands before it runs it (NixPrims' `nix.strict`), under the "while calling" frame but without the argument's context: `builtins.bitAnd (throw "x") 1` lacks "… while evaluating the first argument passed to builtins.bitAnd" | the probes | **closed** (pass 30): the primop is called on the failed cell, so its own context goes on (probe 17 of probes-p7) |
 | B20 | readFile and hashFile of a missing path say Nix's "path '...' does not exist" | mlnix said the OS's "opening file '...': No such file or directory" | scratch gaps/probes-p7.txt, nixref | **closed** (pass 12): the store's readFile and hashFile say Nix's source accessor's message on ENOENT |
 | B21 | convertHash's SRI error says Nix's "invalid SRI hash 'bad', length 2 != expected length 32" | mlnix says "invalid SRI hash 'sha256-bad'" | as B20 | **closed** (pass 28): every parseHash error as parseLowLevel words it (probes-p28 15/15) |
 | B22 | a stack overflow in forceValueDeep carries the position of the value being forced, as Nix's (addCallDepth(v.determinePos(noPos)): a set's own position, a lambda's) | mlnix's walk threw with no position: eval-fail-deepseq-stack-overflow lacked the "at ...:5:28:" block | that test | **closed** (pass 13): the walk forces at determinePos (the position there is an application's function's, which mlnix keeps) |
@@ -927,3 +927,16 @@ other sets unchanged, none lost.  C++ 22,272 -> 22,266 (TableGen +2).
   yet (forced there) or on the error path, so an evaluated operand costs what it cost before; `with s; a + b` and
   `({ y = 1; } // { x = i; }).x` folded 3,000,000 times: 0.26-0.30 s against 0.27 s for pass 28's binary.  Gates as
   pass 29 (exact 479/488, native-check 125/16/0, the 145 probes 141/145).  C++ 22,266 -> 22,265.
+
+### Pass 30 (2026-12-02, from `6e6a96c`): a strict primop's argument context (B19)
+
+- A primop whose first argument the evaluator forces before calling it (NixPrims' strict operand) lost the context the
+  primop's own force puts on an error there: `builtins.bitAnd (throw "x") 1` lacked "… while evaluating the first
+  argument passed to builtins.bitAnd".  Now, when that force fails, the evaluator calls the primop on the failed cell:
+  its own force rethrows the stored error under its own context, and callPrimOp adds the "while calling" frame, so every
+  strict primop says what Nix says without a table of contexts.  (Nix's forceList and forceAttrs put their context on
+  the type error alone, so `builtins.length (throw "x")` has none in either.)  probes-p7 25/25 (24 before).
+- callPrimOp makes a store error an evaluation error before the one frame is added (tracePrimOp folded in).
+
+Result (Mac): exact 479/488 on both schedules, none lost; native-check 125/16/0; the 145 probes 141/145, p7 25/25,
+p15 50/52, p28 15/15.  C++ 22,265 -> 22,258.

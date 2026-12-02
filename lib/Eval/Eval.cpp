@@ -1299,19 +1299,11 @@ void EvalState::callPrimOp(const PrimOp &op, Value **args, Value &out, PosPtr po
   if (callDepth > settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
   DepthGuard g(callDepth);
   try {
-    op.call(*this, args, out, nullptr);
+    try { op.call(*this, args, out, nullptr); } catch (nixstore::Error &e) { throw EvalError(e.what()); }
   } catch (EvalError &e) {
-    tracePrimOp(op, e, pos);
+    if (op.name != "addErrorContext") e.addTrace(pos, "while calling the '" + op.name + "' builtin");
     throw;
-  } catch (nixstore::Error &e) {
-    EvalError ee(e.what());
-    tracePrimOp(op, ee, pos);
-    throw ee;
   }
-}
-
-void EvalState::tracePrimOp(const PrimOp &op, EvalError &e, PosPtr pos) {
-  if (op.name != "addErrorContext") e.addTrace(pos, "while calling the '" + op.name + "' builtin");
 }
 
 const PrimOp *EvalState::primOpByKey(llvm::StringRef key) {
@@ -1947,8 +1939,9 @@ void evalPrim(EvalState &st, Node *n, Frame *env, Value &out) { // an op of a co
     }
     try {
       args[i] = st.lookupForced(env, n->operands[i]);
-    } catch (EvalError &e) { // where the primop would have forced it: under the frame callPrimOp gives the primop's own errors
-      st.tracePrimOp(*n->prim, e, n->pos());
+    } catch (EvalError &) { // the primop forces it first: run it on the failed cell, so its own context and frame go on
+      for (unsigned j = i; j < n->nOperands; j++) args[j] = st.lookup(env, n->operands[j]);
+      st.callPrimOp(*n->prim, args, out, n->pos());
       throw;
     }
   }
