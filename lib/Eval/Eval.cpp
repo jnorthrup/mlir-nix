@@ -1871,17 +1871,19 @@ void evalNot(EvalState &st, Node *n, Frame *env, Value &out) {
 }
 
 void evalUpdate(EvalState &st, Node *n, Frame *env, Value &out) {
-  // Nix's evalForUpdate: the right operand first, each forced as Nix's evalAttrs does (its context on any error)
+  // Nix's evalForUpdate: the right operand first, each forced as Nix's evalAttrs does (its context on any error, at the
+  // operand's own place: Expr::getPos, which is also where a variable is forced)
   Value tl, tr;
-  PosPtr pos = n->pos();
+  auto u = cast<nd::UpdateOp>(n->def);
   auto side = [&](unsigned k, Value &t, const char *ctx) -> Value * {
     if (Value *x = k && n->flags & Node::kOverrides ? &st.operand(env, n->operands[1], t) : nullptr) // a rec set's `__overrides`:
       return st.forceAttrs(*x, st.determinePos(*x, nullptr), "while evaluating the `__overrides` attribute"), x; // the set's own attribute, as Nix's ExprAttrs::eval
+    PosPtr at = nd::posOfWord(uint64_t(k ? u.getRhsPos() : u.getLhsPos()));
     try {
       Value *x = &st.operand(env, n->operands[k], t);
-      st.forceAttrs(*x, nullptr, "");
+      st.forceAttrs(*x, at, "");
       return x;
-    } catch (EvalError &e) { e.addTrace(pos, cp::Text(ctx)); throw; }
+    } catch (EvalError &e) { e.addTrace(at, cp::Text(ctx)); throw; }
   };
   Value *r = side(1, tr, "in the right operand of the update (//) operator");
   Value *l = side(0, tl, "in the left operand of the update (//) operator");
@@ -1919,9 +1921,10 @@ void evalWithVar(EvalState &st, Node *n, Frame *env, Value &out) {
   auto w = cast<nd::WithVarOp>(n->def);
   PosPtr pos = n->pos();
   Symbol sym = st.symbolOf(w.getName());
-  for (Node *sc : n->args()) {
+  unsigned k = 0;
+  for (Node *sc : n->args()) { // each scope framed at its `with` keyword (with_pos)
     Value *sv = st.lookup(env, sc);
-    st.forceAttrs(*sv, sc->pos(), "while evaluating the first subexpression of a with expression");
+    st.forceAttrs(*sv, nd::posOfWord(uint64_t(w.getWithPos()[k++])), "while evaluating the first subexpression of a with expression");
     if (const Attr *a = sv->attrs->get(sym)) return copyFrom(st, a->value, out, pos);
   }
   throwUndefinedVariable(w.getName(), pos);

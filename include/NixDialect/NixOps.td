@@ -166,9 +166,10 @@ def Nix_BuiltinOp : Nix_Op<"builtin", [NoMemoryEffect]> {
 def Nix_WithVarOp : Nix_Op<"with_var", [NoMemoryEffect]> {
   let summary = "dynamically scoped variable lookup through `with` scopes";
   let description = [{
-    Looks `name` up in each scope operand in order (innermost `with` first).
+    Looks `name` up in each scope operand in order (innermost `with` first).  `with_pos` is each scope's `with`
+    keyword (Nix's ExprWith::pos), where the scope's error is framed.
   }];
-  let arguments = !con((ins Nix_NameProp:$name, Variadic<NixAny>:$scopes), NixPos);
+  let arguments = !con((ins Nix_NameProp:$name, Variadic<NixAny>:$scopes, Nix_I64sProp:$with_pos), NixPos);
   let results = (outs NixVal:$result);
   let assemblyFormat = "$name (`in` custom<NixValues>($scopes, type($scopes))^)? attr-dict";
 }
@@ -271,6 +272,8 @@ class Nix_FreshBinOp<string mnemonic> : Nix_BinOp<mnemonic, [NixModes<[0, 1], []
   let results = (outs NixFreshVal:$result);
 }
 def Nix_UpdateOp  : Nix_FreshBinOp<"update"> {
+  // each operand's place for the frame Nix puts on its error (Expr::getPos: a variable's use, none for a literal)
+  let arguments = !con((ins NixAny:$lhs, NixAny:$rhs, Nix_PosProp:$lhs_pos, Nix_PosProp:$rhs_pos), NixPos);
   let results = (outs NixFreshAttrs:$result);
 }
 def Nix_ConcatListsOp : Nix_FreshBinOp<"concat_lists"> {

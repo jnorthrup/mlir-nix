@@ -117,26 +117,15 @@ size_t mlnix_base64_encode(const char *d, size_t n, char *out);
 }
 
 void appendBase16(composite::Text &out, const uint8_t *d, size_t n) {
-  if (!n) return;
-  size_t at = out.size();
-  out.resize(at + n * 2);
-  mlnix_base16_encode(d, n, out.begin() + at);
+  composite::writeAt(out, out.size(), 2 * n, [&](char *p, size_t) { return mlnix_base16_encode(d, n, p); });
 }
 
-void appendNix32(composite::Text &out, const uint8_t *d, size_t n) {
-  if (!n) return;
-  size_t at = out.size();
-  out.resize(at + (n * 8 + 4) / 5); // ceil(8n/5), the old (8n-1)/5+1 for n > 0
-  mlnix_nix32_encode(d, n, out.begin() + at);
+void appendNix32(composite::Text &out, const uint8_t *d, size_t n) { // ceil(8n/5) chars
+  composite::writeAt(out, out.size(), (n * 8 + 4) / 5, [&](char *p, size_t) { return mlnix_nix32_encode(d, n, p); });
 }
 
 composite::Text base64Encode(std::string_view s) {
-  composite::Text res;
-  size_t n = s.size();
-  if (!n) return res;
-  res.resize(((n + 2) / 3) * 4);
-  mlnix_base64_encode(s.data(), n, res.begin());
-  return res;
+  return composite::written((s.size() + 2) / 3 * 4, [&](char *p, size_t) { return mlnix_base64_encode(s.data(), s.size(), p); });
 }
 
 composite::Text Hash::to_string(HashFormat f, bool includeAlgo) const {

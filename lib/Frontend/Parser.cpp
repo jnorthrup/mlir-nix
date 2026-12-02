@@ -322,6 +322,7 @@ struct Scope {
   Scope *parent = nullptr;
   bool isWith = false;
   Value with;
+  int64_t withAt = 0;   // a with: its keyword's position word
   Free *free = nullptr; // Skip: the edge of a lambda: a name looked up through it is free in the lambda
   ::join::TwInt rows;   // its bindings
 };
@@ -738,10 +739,11 @@ struct Parser {
     llvm::StringRef name = n.str();
     uint32_t h = hashOf(n);
     llvm::SmallVector<Value, 2> withs;
+    llvm::SmallVector<int64_t, 2> withAt;
     unsigned nw = 0;
     for (Scope *c = sc; c; c = c->parent) {
       if (c->isWith) {
-        withs.push_back(c->with);
+        withs.push_back(c->with), withAt.push_back(c->withAt);
         nw++;
         continue;
       }
@@ -754,7 +756,7 @@ struct Parser {
       undefined(n, p);
       return mk(K_VAR, p, baseRef("null"));
     }
-    return mk(K_VAR, p, nd::WithVarOp::create(b, noLoc(), valTy(), n, withs, at(p)));
+    return mk(K_VAR, p, nd::WithVarOp::create(b, noLoc(), valTy(), n, withs, withAt, at(p)));
   }
   static void note(Free &f, const Name &n, uint32_t h, Pos p, bool strict) {
     uint32_t k = ~0u;
@@ -845,6 +847,8 @@ struct Parser {
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     return mk(K_EXPR, p, nd::NotOp::create(b, noLoc(), valTy(), val(e), at(p)));
   }
+  /// Nix's Expr::getPos() of an operand, as far as a node tells it: a literal has none.
+  static Pos nixPos(const Node &e) { return e.k == K_STR || (e.k == K_EXPR && e.v && isa<nd::IntOp, nd::FloatOp, nd::PathOp>(e.v.getDefiningOp())) ? Pos{} : e.pos; }
   enum Bin { B_EQ, B_NEQ, B_AND, B_OR, B_IMPL, B_UPDATE, B_CONCAT };
   Node bin(Bin k, Pos p, Node &l, Node &r) {
     static const char *const ops[] = {"==", "!=", "&&", "||", "->", "//", "++"};
@@ -859,7 +863,7 @@ struct Parser {
     case B_AND: v = nd::AndOp::create(b, noLoc(), valTy(), a, c, w); break;
     case B_OR: v = nd::OrOp::create(b, noLoc(), valTy(), a, c, w); break;
     case B_IMPL: v = nd::ImplOp::create(b, noLoc(), valTy(), a, c, w); break;
-    case B_UPDATE: v = nd::UpdateOp::create(b, noLoc(), attrsTy(), a, c, w); break;
+    case B_UPDATE: v = nd::UpdateOp::create(b, noLoc(), attrsTy(), a, c, at(nixPos(l)), at(nixPos(r)), w); break;
     case B_CONCAT: v = nd::ConcatListsOp::create(b, noLoc(), listTy(), a, c, w); break;
     }
     return mk(K_EXPR, p, v);
@@ -1281,7 +1285,7 @@ struct Parser {
       auto finals = finalizeGroup(phv, values, poses, {&dynNames, &dynValues});
       r = nd::AttrsOp::create(b, noLoc(), attrsTy(), names, finals, dynNames, dynValues, positions, at(s.pos));
       if (ov >= 0) // its frame is the attribute's, not `//`'s (nix.overrides: the evaluator's Node::kOverrides)
-        (r = nd::UpdateOp::create(b, noLoc(), attrsTy(), r, finals[ov], at(s.pos))).getDefiningOp()->setAttr("nix.overrides", b.getUnitAttr());
+        (r = nd::UpdateOp::create(b, noLoc(), attrsTy(), r, finals[ov], 0, 0, at(s.pos))).getDefiningOp()->setAttr("nix.overrides", b.getUnitAttr());
     }
     release(si);
     return r;
@@ -1471,7 +1475,7 @@ struct Parser {
       Scope ns;
       ns.parent = sc;
       ns.isWith = true;
-      if (mode == Mode::Gen) ns.with = positioned(val(a), a.pos);
+      if (mode == Mode::Gen) ns.with = val(a), ns.withAt = at(pos); // a scope's error is framed at the keyword
       Scope *s0 = sc;
       sc = &ns;
       Node body = parseFunction();
@@ -1839,7 +1843,7 @@ struct Parser {
     if (atChar('!')) {
       take();
       Node e = parseOp(P_NOT);
-      lhs = not_(e.k == K_STR || (e.k == K_EXPR && e.v && isa<nd::IntOp, nd::FloatOp, nd::PathOp>(e.v.getDefiningOp())) ? Pos{} : e.pos, std::move(e)); // Nix's ExprOpNot is at its operand's getPos(), and a literal has none (moving a Node leaves its trivial fields)
+      lhs = not_(nixPos(e), std::move(e)); // Nix's ExprOpNot is at its operand's getPos() (moving a Node leaves its trivial fields)
     } else if (atChar('-')) {
       take();
       Node zero = intLit(0, Pos{});
