@@ -143,7 +143,7 @@ using nixstore::JsonRec;
 extern "C" {
 int32_t nixev_json_read(JsonRec *r, EvalState *st, Value *root);
 uint64_t nixev_json_decode(const char *s, uint64_t from, uint64_t to, char *into, int64_t shown);
-const char *nixev_json_what(int64_t fault, uint64_t *len);
+uint64_t nixev_json_error(const char *src, uint64_t n, char *into, uint64_t cap); // JsonError.mlir: nlohmann's words
 Value *nixev_json_value(EvalState *st) { return st->allocValue(); }
 void nixev_json_string(EvalState *st, Value *v, const char *p, uint64_t n) { st->mkString(*v, std::string_view(p, n)); }
 void nixev_json_attrs(EvalState *st, Value *v, const composite::Chars *keys, Value **vals, uint64_t n) {
@@ -154,22 +154,22 @@ void nixev_json_attrs(EvalState *st, Value *v, const composite::Chars *keys, Val
 }
 
 // fromJSON's reader: its one caller is the builtin below.
-static void parseJSON(EvalState &state, std::string_view json, Value &v) {
-  if (json.size() >= 0xFFFFFFFFull) throw EvalError("a JSON text of 4 GiB or more is not supported");
+static void parseJSON(EvalState &state, std::string_view text, Value &v) {
+  if (text.size() >= 0xFFFFFFFFull) throw EvalError("a JSON text of 4 GiB or more is not supported");
+  std::string_view json = text.starts_with("\xEF\xBB\xBF") ? text.substr(3) : text; // nlohmann's lexer skips a UTF-8 BOM
   JsonRec r;
   r.w[0] = uint64_t(json.data()), r.w[1] = json.size();
   r.size(json.size() / 8 + 16, 16);
   int32_t fault = nixev_json_read(&r, &state, &v);
   if (!fault) return;
-  // The words of the reader that took JSON before the index did; the column is where the reading had got to, plus one.
   uint32_t at = uint32_t(r.w[14]), end = uint32_t(r.w[15]);
   if (fault == 14) throw EvalError(composite::cat("unsigned json number ", json.substr(at, end - at), " outside of Nix integer range"));
   if (fault == 15) // the string's escapes read, NULs and all, for Nix's forceNoNullByte message
     throw EvalError(nixfe::nullByteMessage(composite::written(end - at, [&](char *p, size_t) { return nixev_json_decode(json.data(), at, end - 1, p, 0); })));
-  uint64_t len;
-  const char *what = nixev_json_what(fault, &len);
-  throw EvalError(composite::cat("[json.exception.parse_error.101] parse error at line 1, column ", size_t(at) + 1,
-                                 ": syntax error while parsing value - ", std::string_view(what, len)))
+  // nlohmann's words, which its parse_error builds from state the reader does not keep: the text read again (JsonError.mlir),
+  // once for the words' size and once to write them (they hold the token read last, which can be most of the text)
+  throw EvalError(fault == 16 ? composite::cat("[json.exception.out_of_range.406] number overflow parsing '", json.substr(at, end - at), "'")
+                              : composite::drainText([&](char *p, int64_t n) { return nixev_json_error(text.data(), text.size(), p, uint64_t(n)); }))
       .addTrace(nullptr, "while decoding a JSON string"); // Nix's fromJSON traces its parser's errors alone (JSONParseError)
 }
 

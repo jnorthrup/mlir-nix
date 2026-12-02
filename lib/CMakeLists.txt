@@ -389,6 +389,8 @@ mlnix_lower_trikeshed(NixEval lowered/nixeval/PrintOps.mlir PrintOps)
 # decoding, the numbers' reading and the walk that makes the Values are here, an object's members put in key order by
 # trikeshed.sorted / slice / compare unsigned (stable: the last of equal keys kept).
 mlnix_lower_trikeshed(NixEval lowered/nixeval/JsonRead.mlir JsonRead --lift-cf-to-scf --convert-ub-to-llvm)
+# fromJSON's error words, nlohmann's: its lexer and parser read the faulted text again from its start (the error path).
+mlnix_lower_trikeshed(NixEval lowered/nixeval/JsonError.mlir JsonError --lift-cf-to-scf --convert-ub-to-llvm)
 # The value printer's fixed bytes: EvalState::printValue's literals/separators and the TracePrinter's words, the
 # integer digits and the elision counts (Eval.cpp's out.put/putInt/elided emission is gone; the bridges reserve room
 # and adopt the drained bytes).  The words are trikeshed.slice / text / at / drain over a constant table, the digits a

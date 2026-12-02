@@ -76,13 +76,15 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B47 | the deprecated hash format "base32" warns, as Nix's parseHashFormatOpt: `warning: "base32" is a deprecated alias for hash format "nix32".` | mlnix accepts it silently | eval-okay-convertHash (108 warnings) | **closed** (pass 23) |
 | B48 | `or` used as an identifier in an application warns, as Nix 2.35.4's parser (the expression shown parenthesized, a link to the pull request) | mlnix's parser accepts it silently | eval-okay-deprecate-cursed-or | open: the parser's decision (U5) |
 | B49 | a syntax error's expected tokens are bison's for that state | mlnix's hand-written parser lists other tokens in 4 cases | parse-fail-undef-var-2, -unexpected-ellipsis, -unexpected-float, -unexpected-int | open: the parser's decision (U5) |
-| B50 | fromJSON's syntax errors in nlohmann's words (the token last read, its column, "while parsing object key") | JsonRead.mlir's codes map to fewer messages | probes 57, 59 of the 145; probes-p28json.txt (28 of nlohmann's messages: the context — value, object key, object separator, array —, the token — "unexpected end of input", "unexpected number literal", "unexpected ']'", "invalid literal", "invalid string: ...", "invalid number: ..." —, the "expected ..." clause, "last read: '...'" with control bytes as <U+000A>, line and column, "column 0" after a newline) | open: 4 of 28 the same (pass 28) |
+| B50 | fromJSON's syntax errors in nlohmann's words (the token last read, its column, "while parsing object key") | JsonRead.mlir's codes map to fewer messages | probes 57, 59 of the 145; probes-p28json.txt (28 of nlohmann's messages: the context — value, object key, object separator, array —, the token — "unexpected end of input", "unexpected number literal", "unexpected ']'", "invalid literal", "invalid string: ...", "invalid number: ..." —, the "expected ..." clause, "last read: '...'" with control bytes as <U+000A>, line and column, "column 0" after a newline) | **closed** (pass 35): the words are nlohmann's own lexer and parser re-reading the text on the error path (lowered/nixeval/JsonError.mlir), and the reader refuses what nlohmann refuses, which it had accepted (`1.`, `-`, `01`, `1e`, a surrogate half alone, an ill-formed UTF-8 byte), and takes what it takes, which it had refused (a UTF-8 BOM).  probes-p28json 30/30 against Nix 2.35.4 with and without `--show-trace` (4 before); the 145 probes 144/145 (142); 211 texts against nlohmann 3.12 211/211 (22) |
 | B55 | fromTOML's syntax errors as toml11 4 words them (Nix 2.35.4): a title ("[error] toml::parse_key: ..."), the excerpt of one or more locations with carets ("^-- expected =", "^^^-- but value already exists"), hints ("Hint: invalid: _42, 1__000, 0123") | mlnix's TomlScan words are toml11 3's ("expected a value (line 1)") | probes-p28toml.txt: 25 expressions, none the same (pass 28) | open |
 | B56 | the command line takes its argument forms as nix-instantiate does: `-E` with an expression that begins with '-' is an unrecognised flag to Nix ("error: unrecognised flag '-\"a\"'" and the usage hint), `<x>` file arguments (a corepkg among them), a directory, stdin | mlnix evaluates `-"a"`; `<nix/fetchurl.nix>` failed until pass 28 | probe 113 of the 145; a probe set of argument forms | **partly closed** (pass 34): an argument that begins with '-' is a flag, even after -E (Nix's: probe 113 the same), and a usage error points to the command's own --help (nix-instantiate's, nix-build's).  Left: a probe set of the other forms |
 | B51 | probe references survive the scratch directory | Nix 2.35.4's outputs for the 145 probes, probes-p7, probes-p15 and probes-p16 (saved by OrbStack sessions, compared on the Mac since pass 15) live in scratch, which prunes after 24 h idle | the files' home | **closed** (pass 17): one archive in the workspace skill's assets (probe-refs-nix-2.35.4.tgz, 1,255 files: the lists, the p16 fixture and every saved ref/) |
 | B52 | an error thrown through selects costs what Nix's frames cost, not a rethrow per select | B26's frame is Nix's catch-and-rethrow per ExprSelect; on macOS each rethrow is a fresh two-phase raise: about 19,500 instructions a select (scratch gaps/select-ab.sh THROW: 2,000 tryEval failures through 20 selects, 4.06 -> 4.85 G, +19%; building the frames themselves ~25 M of that, measured by switching them off).  The plain path: +1.2% on a million nested selects (select-ab.sh HOT), the bench workloads unchanged | select-ab.sh, instr-ab.sh | open: B18b's design question (frames recorded by cleanups during one unwind instead of a catch per level) |
 | B53 | kif-chase and its Lean certificates intern terms once | KifChase.cpp and KifLean.cpp each carried a copy of the same term table (~90 lines each: atoms, lists, values, ground, show) | C++ lines; mlnix-kif's outputs old vs new | **closed** (pass 19): lib/Dialect/KifTerms.h, shared; byte-identical outputs of 11 runs (scratch gaps/kif-ab.sh: the repo's chase, dump, Lean (1 and 5 per piece), NAF refusal, scenario, TPTP and taxonomy cases, and SUMO's Merge.kif as the ontology of the chase and the Lean run and as TPTP: 2,585,800 bytes) |
 | B54 | the lambdas of `<nix/fetchurl.nix>` and the other corepkgs are shown as Nix shows them (`«lambda @ <nix/fetchurl.nix>:2:1»`) | mlnix names the embedded file `/__corepkgs__/fetchurl.nix` in positions and printed values | probe 15 of scratch gaps/probes-p19b.txt | **closed** (pass 32): a corepkg's origin is named `<nix/X>` (its path stays /__corepkgs__/X for imports); probes-p19b 34/34 |
+| B57 | fromJSON's error costs about what reading the text costs | the words are nlohmann's state, which the reader keeps nowhere, so JsonError.mlir reads the whole text again, twice (once for the words' size, once to write them; the words can hold most of the text): a 43 MB text with an error at its end, 3.17 G instructions and 0.33 s before pass 35 (with the wrong words), 8.82 G and 0.59 s after | scratch gaps/p35/bench-bad.json: instructions and RSS against the reader alone | open: one read with a first room and a second only for long words (C++ in the bridge), or the model resumed at the fault's token from the reader's own state (lines counted in bulk, its stack of open containers) |
+| B58 | every *-check.cc program's oracle is the reference, not the implementation it replaced | confix-check.cc's was the reader before JsonRead.mlir, copied: its 17 million cases certified that reader's leniency (B50) | each check's oracle named at its top | **closed** (pass 35): confix-check's oracle is nlohmann's sax_parse with Nix's JSONSax rules; the others are the C/C++ library for data structures and numbers (bodies, funnel, minmax, numbers, patricia, rows, vocab), TrikeShed's Kotlin specification (charseries) or std::regex (kursive: libc++'s on the Mac, where Nix on Linux links libstdc++'s) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1019,3 +1021,52 @@ Result (Mac): exact 481/488 on both schedules, none lost; mlir 55/0, prims 121/1
 
 Result (Mac): exact 481/488 on both schedules, none lost; fixbugs 27/27; probes-p15 50/52, p19b 34/34.  C++ 22,246 ->
 22,245.
+
+### Pass 35 (2026-12-02, from `2131b9c`): fromJSON refuses and words its errors as Nix 2.35.4's nlohmann does (B50)
+
+Reproduced first with a corpus, not only the 28 probes: scratch gaps/b50/gen.sh writes 183 texts (literals, numbers, strings,
+escapes, control bytes, UTF-8, a BOM, structures, line ends), and an oracle compiled against nlohmann 3.12 (b50/oracle.cpp,
+Homebrew's header-only library; it agrees with Nix 2.35.4 on all 30 of probes-p28json) gives each its words.  Before:
+22 of the 211 (183 + the 28) the same; 39 texts were a value in mlnix and an error in Nix, 2 the reverse.
+- Nix's fromJSON is nlohmann's sax_parse with json-to-value.cc's handler.  mlnix's reader (JsonRead.mlir) took `-` and
+  `-.` as 0, `1.`, `1e` and `01` as 1 (nlohmann reads `0`, then a second number), a surrogate half alone or a high half
+  followed by another escape as three bytes, and an ill-formed UTF-8 byte as itself; it refused a UTF-8 BOM, which
+  nlohmann skips.  It now refuses what nlohmann refuses: faults 17 (a number nlohmann's scan_number refuses) and 18 (an
+  ill-formed UTF-8 byte, by scan_string's table), 12 widened to a half not in a pair, 16 (a float strtod makes infinite:
+  out_of_range.406); the bridge skips a BOM.
+- The words are nlohmann's state, which the reader keeps nowhere (the column as nlohmann counts it, the token string since
+  the last string or number began, the parser's context and what it expected).  lowered/nixeval/JsonError.mlir is
+  nlohmann's lexer and parser (lexer.hpp's get/unget, scan_string, scan_number; parser.hpp's sax_parse_internal and
+  exception_message), run over the text on the error path only, once for the words' size and once to write them
+  (composite::drainText: the words can hold most of the text, so their room is their size, not 8x the text).  A run of a
+  string's plain bytes is read at once there (je_run).  nixev_json_what and its 14 fixed strings are gone.
+- The reader's string loop reads a 256-byte table (js_plain) instead of four compares, and its UTF-8 check stays out of
+  line (`llvm.no_inline`; `no_inline` alone does not survive convert-func-to-llvm, the `llvm.` prefix does): inlined, its
+  constants were set up on every string's entry.  The checks cost +2.1% instructions on the benchmark below with the
+  check inlined, +1.5% out of line, -0.2% with the table.
+- scripts/confix-check.cc's oracle was the reader before this one, copied (B58): its 17 million cases held JsonRead.mlir
+  to that reader's leniency.  The oracle is now nlohmann's sax_parse with Nix's JSONSax rules (an unsigned integer above
+  INT64_MAX and a NUL in a string or a key are its errors, of equal keys the last kept), and the copied reader is
+  deleted (C++ -112).  A text with a NUL byte is out of the domain (readFile refuses such a file; nlohmann takes a NUL
+  as the end of the text).  test/mlir/confix-checked.mlir gains the faults 17, 12 (a low half alone) and 18.
+
+Result (Mac): 211 texts against nlohmann 3.12, 211/211 (22 before); probes-p28json 30/30 against Nix 2.35.4 with and
+without `--show-trace` (4 before); the 145 probes 144/145 both ways (142 before; the one left is B55's); confix-check
+17,019,387 cases, 0 mismatches (803 s), and under AddressSanitizer and UBSan 1,612,027 cases, 0 mismatches; exact
+481/488 on both schedules, none lost; mlir 55/0; prims 121/121; fixbugs 27/27; native-check 125/16/0; confix AGREE;
+p7 25/25, p15 50/52, p19b 34/34.  C++ 22,245 -> 22,132.
+Bench (scratch gaps/p35: a 43 MB text of 200,000 objects, `builtins.length (builtins.fromJSON (builtins.readFile ...))`,
+mlnix.p31pre, whose reader is the one before, against this build, 7 alternations): 5.394 -> 5.381 G instructions
+(-0.2%), 0.331 -> 0.330 s; a second series under load ~9, 5.440 -> 5.421 G.  The same text with `]` appended (an error
+at its end): 3.17 -> 8.82 G instructions, 0.33 -> 0.59 s, RSS 472 -> 516 MB (B57); the old words were wrong ("syntax
+error while parsing value - syntax error while parsing value - unexpected trailing content; ...").
+
+What the gap list missed, and why: B50 was written at pass 28 as a wording gap, measured by 28 probes, and it hid 41
+texts where one side gave a value and the other an error.  Four of the 28 were already such texts (`1.`, `-`, `01`,
+`1e`: a value in mlnix), counted among the wording differences because the row's measure was "the same or not".  The
+probes were taken from nlohmann's list of messages, so each was written to fail; few were neighbours of the grammar's
+edge that might not fail.  And the one exhaustive check, confix-check, compared JsonRead.mlir with a copy of the
+reader it replaced, so it certified that reader's leniency 17 million times.  Lessons: a differential check's oracle
+is the reference, never the code it replaced (B58); a probe set for an error family holds texts on both sides of the
+edge, valid and invalid neighbours; and a difference is classed (value vs error, error vs value, words) before it is
+filed under a row.  New rows: B57 (the error path's two reads), B58.
