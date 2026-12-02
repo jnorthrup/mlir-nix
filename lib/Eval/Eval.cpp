@@ -2648,6 +2648,7 @@ Value *EvalState::evalFile(std::string_view pathIn) {
     result = evalMLIRFile(resolved, "");
   } else {
     nixfe::Origin *origin = nixfe::newOrigin(logical, nixstore::dirOf(logical));
+    if (logical.starts_with("/__corepkgs__/")) origin->name = cp::cat("<nix", logical.substr(13), ">"); // as Nix shows its corepkgs
     nixprefetch::note('F', resolved.c_str());
     origin->text = nixfe::Source::mapFile(resolved); // mapped read-only (77de09c:docs/IO.md); read and copied when it cannot be
     if (!origin->text) origin->text = nixfe::Source::fromString(readSource(resolved));

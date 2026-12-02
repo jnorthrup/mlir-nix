@@ -609,6 +609,7 @@ int cmdStore(int argc, char **argv, int start) {
     }
     return nixstore::toStorePath(store.storeDir(), ap);
   };
+  auto validInfo = [&](const composite::Text &p) { auto i = store.queryPathInfo(p); return i ? i : throw nixstore::Error(composite::cat("path '", p, "' is not valid")); };
   try {
     if (op == "--add") {
       for (auto &a : args) lineToStdout(store.addToStore(nixstore::baseNameOf(absPath(a)), absPath(a)));
@@ -634,9 +635,7 @@ int cmdStore(int argc, char **argv, int start) {
       for (auto &a : args) {
         composite::Text p = toStore(a);
         if (queryRefs) {
-          auto info = store.queryPathInfo(p);
-          if (!info) throw nixstore::Error(composite::cat("path '", p, "' is not valid"));
-          for (auto &r : info->references) out.insert(r);
+          for (auto &r : validInfo(p)->references) out.insert(r);
         } else if (queryReqs) {
           auto c = store.computeFSClosure(nixstore::SortedSet::of(p), includeOutputs);
           out.insert(c.begin(), c.end());
@@ -650,8 +649,7 @@ int cmdStore(int argc, char **argv, int start) {
           const auto &d = store.readDerivation(p);
           for (auto &[n, o2] : d.outputs) ordered.append(o2.path.clone());
         } else if (queryHash || querySize) {
-          auto info = store.queryPathInfo(p);
-          if (!info) throw nixstore::Error(composite::cat("path '", p, "' is not valid"));
+          auto info = validInfo(p);
           ordered.append(queryHash ? info->narHash.to_string(nixstore::HashFormat::Nix32, true)
                                       : composite::str(info->narSize));
         } else {

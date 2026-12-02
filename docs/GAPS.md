@@ -82,7 +82,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B51 | probe references survive the scratch directory | Nix 2.35.4's outputs for the 145 probes, probes-p7, probes-p15 and probes-p16 (saved by OrbStack sessions, compared on the Mac since pass 15) live in scratch, which prunes after 24 h idle | the files' home | **closed** (pass 17): one archive in the workspace skill's assets (probe-refs-nix-2.35.4.tgz, 1,255 files: the lists, the p16 fixture and every saved ref/) |
 | B52 | an error thrown through selects costs what Nix's frames cost, not a rethrow per select | B26's frame is Nix's catch-and-rethrow per ExprSelect; on macOS each rethrow is a fresh two-phase raise: about 19,500 instructions a select (scratch gaps/select-ab.sh THROW: 2,000 tryEval failures through 20 selects, 4.06 -> 4.85 G, +19%; building the frames themselves ~25 M of that, measured by switching them off).  The plain path: +1.2% on a million nested selects (select-ab.sh HOT), the bench workloads unchanged | select-ab.sh, instr-ab.sh | open: B18b's design question (frames recorded by cleanups during one unwind instead of a catch per level) |
 | B53 | kif-chase and its Lean certificates intern terms once | KifChase.cpp and KifLean.cpp each carried a copy of the same term table (~90 lines each: atoms, lists, values, ground, show) | C++ lines; mlnix-kif's outputs old vs new | **closed** (pass 19): lib/Dialect/KifTerms.h, shared; byte-identical outputs of 11 runs (scratch gaps/kif-ab.sh: the repo's chase, dump, Lean (1 and 5 per piece), NAF refusal, scenario, TPTP and taxonomy cases, and SUMO's Merge.kif as the ontology of the chase and the Lean run and as TPTP: 2,585,800 bytes) |
-| B54 | the lambdas of `<nix/fetchurl.nix>` and the other corepkgs are shown as Nix shows them (`«lambda @ <nix/fetchurl.nix>:2:1»`) | mlnix names the embedded file `/__corepkgs__/fetchurl.nix` in positions and printed values | probe 15 of scratch gaps/probes-p19b.txt | open |
+| B54 | the lambdas of `<nix/fetchurl.nix>` and the other corepkgs are shown as Nix shows them (`«lambda @ <nix/fetchurl.nix>:2:1»`) | mlnix names the embedded file `/__corepkgs__/fetchurl.nix` in positions and printed values | probe 15 of scratch gaps/probes-p19b.txt | **closed** (pass 32): a corepkg's origin is named `<nix/X>` (its path stays /__corepkgs__/X for imports); probes-p19b 34/34 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -979,3 +979,14 @@ that begins with '-' is a flag to Nix (probe 113), `<x>`, a directory, stdin) �
 Result (Mac): exact 479 -> 481 on both schedules (zipAttrsWith-3, -4), none lost; mlir 55/0, prims 121/121, fixbugs
 27/27, native-check 125/16/0, confix AGREE; every probe set unchanged, none lost.  C++ 22,258 -> 22,254.  The 7 left:
 B25's two (blackhole, scope-5) and the parser decision's five (U5: B48, B49).
+
+### Pass 32 (2026-12-02, from `6fb0660`): corepkgs named as Nix names them (B54)
+
+- Nix's corepkgs accessor shows its files as `<nix/fetchurl.nix>`: in a printed lambda («lambda @ <nix/fetchurl.nix>:2:1»)
+  and in an error's position.  mlnix showed `/__corepkgs__/fetchurl.nix`.  The origin of a corepkg is now named so (its
+  path, which relative imports read, stays); the code lines still print (the source is found by the origin's name).
+  probes-p19b 34/34 (33 before).
+- Paid for by `mlnix store --query`'s two copies of "its path info, or 'path ... is not valid'" made one.
+
+Result (Mac): exact 481/488 on both schedules, none lost; mlir 55/0, prims 121/121, fixbugs 27/27, native-check
+125/16/0, confix AGREE; the 145 probes 141/145, p7 25/25, p15 50/52, p19b 34/34.  C++ 22,254 -> 22,253.
