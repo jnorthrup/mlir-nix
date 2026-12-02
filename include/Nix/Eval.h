@@ -676,6 +676,9 @@ struct EvalState {
   composite::Text resolveExprPath(std::string_view path);
   composite::Text findFile(Value &searchPath, std::string_view name, PosPtr pos);
   composite::Text realisePath(std::string_view path, PosPtr pos);
+  /// Nix's EvalState::realisePath for a builtin's path argument: coerced "while realising the context of a path", its
+  /// context realised, any error of that framed "while realising the context of path '...'"; the logical path.
+  composite::Text realisedPath(Value &v, PosPtr pos);
   /// Ensure the store paths in `ctx` are realised (import-from-derivation).
   void realiseContext(const NixStringContext &ctx, PosPtr pos);
 

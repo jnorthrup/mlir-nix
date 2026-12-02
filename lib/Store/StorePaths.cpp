@@ -468,17 +468,18 @@ extern "C" bool nixstore_ts_isstorepath(const char *sd, size_t ss, const char *p
 extern "C" size_t nixstore_ts_storename(const char *p, size_t n, char *out);
 extern "C" size_t nixstore_ts_storehash(const char *p, size_t n, char *out);
 
-void checkName(std::string_view name) {
+void checkName(std::string_view name, std::string_view path) {
   size_t bad = 0;
   int r = nixstore_ts_checkname(name.data(), name.size(), &bad);
   if (r == 0) return;
-  auto q = [&](std::string_view n) { return composite::cat("'", n, "'"); };
-  if (r == 1) throw Error("name must not be empty");
-  if (r == 2) throw Error(composite::cat("name ", q(name), " must be no longer than 211 characters"));
-  if (r == 3 || r == 5) throw Error(composite::cat("name ", q(name), " is not valid"));
-  if (r == 4) throw Error(composite::cat("name ", q(name), " is not valid: first dash-separated component must not be '.'"));
-  if (r == 6) throw Error(composite::cat("name ", q(name), " is not valid: first dash-separated component must not be '..'"));
-  throw Error(composite::cat("name ", q(name), " contains illegal character '", name[bad], "'"));
+  // a path already made is refused by its name, as Nix's StorePath refuses it: "path '<hash>-<name>' is not a valid store path: "
+  composite::Text pre = path.empty() ? composite::Text() : composite::cat("path '", path, "' is not a valid store path: "), q = composite::cat(pre, "name '", name, "'");
+  if (r == 1) throw Error(composite::cat(pre, "name must not be empty"));
+  if (r == 2) throw Error(composite::cat(q, " must be no longer than 211 characters"));
+  if (r == 3 || r == 5) throw Error(composite::cat(q, " is not valid"));
+  if (r == 4) throw Error(composite::cat(q, " is not valid: first dash-separated component must not be '.'"));
+  if (r == 6) throw Error(composite::cat(q, " is not valid: first dash-separated component must not be '..'"));
+  throw Error(composite::cat(q, " contains illegal character '", name[bad], "'"));
 }
 
 // The store-path name algebra is lowered/nixstore/StorePathOps.mlir (one lazy combine of the pieces drained once,
@@ -504,7 +505,6 @@ template <class F> composite::Text drained(size_t bound, F call) {
 
 composite::Text makeStorePath(std::string_view storeDir, std::string_view type, const Hash &hash,
                               std::string_view name) {
-  checkName(name);
   std::string_view algo = algoName(hash.algo);
   size_t hn = hash.size();
   composite::Text s;
@@ -517,6 +517,7 @@ composite::Text makeStorePath(std::string_view storeDir, std::string_view type, 
   path.resize(storeDir.size() + 34 + name.size());
   path.truncate(size_t(nixstore_ts_storepath(storeDir.data(), storeDir.size(),
       reinterpret_cast<const char *>(h.bytes), 20, name.data(), name.size(), path.begin(), path.size())));
+  checkName(name, {path.data() + storeDir.size() + 1, path.size() - storeDir.size() - 1});
   return path;
 }
 

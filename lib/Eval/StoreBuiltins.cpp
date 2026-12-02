@@ -279,12 +279,13 @@ static void addPath(EvalState &st, PosPtr pos, std::string_view name, std::strin
                     nixstore::FileIngestionMethod method, composite::Maybe<nixstore::Hash> expected, Value &v,
                     const NixStringContext &ctx) try {
   st.realiseContext(ctx, pos);
-  composite::Text real = st.realisePath(path, pos);
-  if (!nixstore::pathExists(real)) throw EvalError(composite::cat("path '", path, "' does not exist"), pos);
+  // Nix's addPath adds path.resolveSymlinks(): a link's target, as the filter sees it too (the name stays the link's)
+  composite::Text from = followLinks(composite::Text(path), false), real = st.realisePath(from, pos);
+  if (!nixstore::pathExists(real)) throw EvalError(composite::cat("path '", from, "' does not exist"), pos);
   // The Nix filter, as the store's walk asks it: named here, so the PathFilter that lends it to the walk refers to a live callable.
   auto askFilter = [&](std::string_view p, std::string_view type) {
     // Map physical path back to the logical one.
-    composite::Text logical = composite::cat(path, p.substr(real.size()));
+    composite::Text logical = composite::cat(from, p.substr(real.size()));
     Value *arg1 = st.newString(logical);
     Value *arg2 = st.newString(type.empty() ? nixstore::typeName(nixstore::typeOf(p)) : type); // a prehashed tree's walk knows the type
     Value *fargs[2] = {arg1, arg2};
@@ -537,19 +538,12 @@ void registerStoreBuiltins(EvalState &state) {
   });
   S.addPrimOp("__pathExists", [](EvalState &st, A args, Value &v, PosPtr pos) {
     st.forceValue(*args[0], pos);
-    NixStringContext ctx;
     bool mustBeDir = false;
     if (args[0]->type == VType::String) {
       auto sv = args[0]->sv();
       mustBeDir = (sv.size() >= 1 && sv.back() == '/') || (sv.size() >= 2 && sv.substr(sv.size() - 2) == "/.");
     }
-    composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while realising the context of a path");
-    try {
-      st.realiseContext(ctx, pos);
-    } catch (EvalError &) {
-      st.mkBool(v, false);
-      return;
-    }
+    composite::Text p = st.realisedPath(*args[0], pos); // its errors propagate, as Nix's (it catches a restricted path alone)
     composite::Text real = st.realisePath(nixfe::canonPath(p), pos);
     struct stat sb;
     nixprefetch::note('S', real.c_str());
@@ -557,9 +551,7 @@ void registerStoreBuiltins(EvalState &state) {
     st.mkBool(v, ok);
   });
   S.addPrimOp("__readFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    NixStringContext ctx;
-    composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.readFile");
-    st.realiseContext(ctx, pos);
+    composite::Text p = st.realisedPath(*args[0], pos);
     composite::Text real = st.realisePath(p, pos);
     composite::Text s = nixstore::readFile(real);
     if (s.find('\0') != composite::npos)
@@ -573,10 +565,7 @@ void registerStoreBuiltins(EvalState &state) {
     st.mkString(v, s, refs);
   });
   S.addPrimOp("__readDir", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    NixStringContext ctx;
-    composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.readDir");
-    st.realiseContext(ctx, pos);
-    composite::Text real = followLinks(st.realisePath(p, pos), false); // Nix's realisePath: its symlinks followed
+    composite::Text real = followLinks(st.realisePath(st.realisedPath(*args[0], pos), pos), false); // Nix's realisePath: its symlinks followed
     nixprefetch::note('D', real.c_str());
     DIR *d = opendir(real.c_str()); // Nix's readDirectory's messages
     if (!d) throw EvalError(errno == ENOENT ? composite::cat("path '", real, "' does not exist") : errno == ENOTDIR ? composite::cat("'", real, "' is not a directory") : composite::cat("opening directory '", real, "': ", strerror(errno)), pos);
@@ -594,19 +583,14 @@ void registerStoreBuiltins(EvalState &state) {
     st.mkAttrs(v, bb.finish());
   });
   S.addPrimOp("__readFileType", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    NixStringContext ctx;
-    composite::Text p = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.readFileType");
-    st.realiseContext(ctx, pos);
+    composite::Text p = st.realisedPath(*args[0], pos);
     std::string_view t = nixstore::typeName(nixstore::typeOf(st.realisePath(p, pos)));
     if (t.empty()) throw EvalError(composite::cat("getting status of '", p, "': No such file or directory"), pos);
     st.mkString(v, t);
   });
   S.addPrimOp("__hashFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto algo = hashAlgo(st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashFile"));
-    NixStringContext ctx;
-    composite::Text p = st.coerceToPath(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.hashFile");
-    st.realiseContext(ctx, pos);
-    st.mkString(v, nixstore::hashFile(algo, st.realisePath(p, pos)).to_string(nixstore::HashFormat::Base16, false));
+    st.mkString(v, nixstore::hashFile(algo, st.realisePath(st.realisedPath(*args[1], pos), pos)).to_string(nixstore::HashFormat::Base16, false));
   });
   S.addPrimOp("__hashString", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto algo = hashAlgo(st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashString"));

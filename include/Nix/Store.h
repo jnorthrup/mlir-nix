@@ -220,7 +220,7 @@ void startPrehash();
 enum class FileIngestionMethod { Flat, NixArchive, Text };
 
 /// Throws Error with upstream's message on invalid names.
-void checkName(std::string_view name);
+void checkName(std::string_view name, std::string_view path = {}); // path: the store path's base name, when it is made
 composite::Text makeStorePath(std::string_view storeDir, std::string_view type,
                               const Hash &hash, std::string_view name);
 composite::Text makeType(std::string_view storeDir, std::string_view type,

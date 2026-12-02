@@ -2710,6 +2710,20 @@ void EvalState::realiseContext(const NixStringContext &ctx, PosPtr pos) { // a s
   }
 }
 
+cp::Text EvalState::realisedPath(Value &v, PosPtr pos) {
+  NixStringContext ctx;
+  cp::Text p = coerceToPath(v, ctx, pos, "while realising the context of a path");
+  try {
+    realiseContext(ctx, pos);
+  } catch (EvalError &e) {
+    e.addTrace(nullptr, cp::cat("while realising the context of path '", p, "'"));
+    throw;
+  } catch (nixstore::Error &se) { // a store's error, made the builtin's here (callPrimOp's rule) to take the frame
+    throw EvalError(se.what()).addTrace(nullptr, cp::cat("while realising the context of path '", p, "'"));
+  }
+  return p;
+}
+
 cp::Text EvalState::findFile(Value &searchPath, std::string_view name, PosPtr pos) {
   forceList(searchPath, pos, "while evaluating the first argument passed to builtins.findFile");
   for (Value &e : searchPath.values()) {

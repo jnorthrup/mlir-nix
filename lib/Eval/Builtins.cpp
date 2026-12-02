@@ -1031,18 +1031,13 @@ void registerBuiltins(EvalState &state) {
 
   // -- Import ----------------------------------------------------------------
   S.addPrimOp("import", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    NixStringContext ctx;
-    composite::Text path = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.import");
-    st.realiseContext(ctx, pos);
-    Value *r = st.evalFile(path);
+    Value *r = st.evalFile(st.realisedPath(*args[0], pos));
     st.forceValue(*r, pos);
     v = *r;
   });
   S.addPrimOp("scopedImport", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceAttrs(*args[0], pos);
-    NixStringContext ctx;
-    composite::Text path = st.coerceToPath(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.scopedImport");
-    st.realiseContext(ctx, pos);
+    st.forceAttrs(*args[0], pos, "while evaluating the first argument passed to builtins.scopedImport");
+    composite::Text path = st.realisedPath(*args[1], pos);
     composite::MutableSeries<composite::Text> names; // the scope's names in order: the cache key, and the names the file is lowered against
     for (const Attr *a : args[0]->attrs->lexicographicOrder(st.symbols)) names.append(composite::Text(st.symbols[a->name]));
     composite::Text real = st.resolveExprPath(st.realisePath(path, pos));
