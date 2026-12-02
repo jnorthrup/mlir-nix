@@ -87,6 +87,9 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B57 | fromJSON's error costs about what reading the text costs | the words are nlohmann's state, which the reader keeps nowhere, so JsonError.mlir reads the whole text again, twice (once for the words' size, once to write them; the words can hold most of the text): a 43 MB text with an error at its end, 3.17 G instructions and 0.33 s before pass 35 (with the wrong words), 8.82 G and 0.59 s after | scratch gaps/p35/bench-bad.json: instructions and RSS against the reader alone | open: one read with a first room and a second only for long words (C++ in the bridge), or the model resumed at the fault's token from the reader's own state (lines counted in bulk, its stack of open containers) |
 | B58 | every *-check.cc program's oracle is the reference, not the implementation it replaced | confix-check.cc's was the reader before JsonRead.mlir, copied: its 17 million cases certified that reader's leniency (B50) | each check's oracle named at its top | **closed** (pass 35): confix-check's oracle is nlohmann's sax_parse with Nix's JSONSax rules; the others are the C/C++ library for data structures and numbers (bodies, funnel, minmax, numbers, patricia, rows, vocab), TrikeShed's Kotlin specification (charseries) or std::regex (kursive: libc++'s on the Mac, where Nix on Linux links libstdc++'s) |
 | B60 | builtins.toJSON (and `--json`, a structured-attrs derivation's __json) writes a float as Nix 2.35.4 does: nlohmann's dump, whose digits are grisu2's (not always the shortest: 5e22 is `4.9999999999999996e+22`, 1e23 `9.999999999999999e+22`) | lowered/nixstore/JsonFloat.mlir writes the shortest digits that read back (an snprintf "%.*e" and strtod per precision until one does): 540 of 80,919 short decimals m.0eK (m 1..999, K -40..40) and 459 of 99,999 random normal doubles differ from nlohmann 3.12's dump (scratch b60/short-dump.cpp, float-dump.cpp) | those lists' text against nlohmann's dump (compared as strings: awk compares number-looking fields as numbers and called every pair equal) | **closed** (pass 37): JsonFloat.mlir is grisu2 itself (compute_boundaries, the 79 cached powers, the rounded 64x64 product, digit generation, grisu2_round) before format_buffer's layout; the lists byte-identical to nlohmann's dump (80,919 decimals, 400,000 random doubles, 50,000 subnormal products), and confix-check holds it to nlohmann on 10 million random doubles and 639,639 decimals m e k; toJSON of 300,000 floats 15.1 -> 5.2 G instructions |
+| B61 | every pure builtin answers as Nix 2.35.4 does on edge values (the value, or the error and its frames) | not measured as a whole before pass 40: the probe sets were each written for one error family.  probes-p40prim (scratch gaps/p40/gen.sh: each unary primop on 33 values, each binary one on 15 x 15, each ternary one on 6^3, then regex, hashes, versions, strings, numbers, sorting, printing; 11,942 expressions) against Nix 2.35.4: 126 differ (5 a value where Nix errs, 16 a different value or stderr with the same value, 105 the words) | that set's same count, by class (scratch gaps/batch-local.sh) | **closed** (pass 40) but for B62, B63 and B55: showType names a primop ("the built-in function 'add'", "the partially applied built-in function 'add'"), unsafeGetAttrPos of a «string» or «stdin» attribute is null, builtins.warn's text is indented and chomped as Nix's showErrorInfo does (an empty one prints an empty line), convertHash's unknown format is a usage error, the float multiplication's context, flakeRefToString's missing type, appendContext's errors at each attribute; 126 -> 26 |
+| B62 | builtins.parseFlakeRef and flakeRefToString as Nix 2.35.4's (parseFlakeRefWithFragment: a flake id matches [a-zA-Z][a-zA-Z0-9_-]* with an optional /ref-or-rev, else a URL with a scheme, else an absolute path; each input scheme's own checks of its URL and attributes) | probes-p40flake (138 expressions, scratch gaps/p40/gen-flake.sh) against Nix 2.35.4: 67 differ, 52 of them a value where Nix errs (`a.b`, `_a`, `./a`, `a?b=c`, `a#b`, `x:y` are references to mlnix and errors to Nix; `github:a/b?x=1` takes an unknown parameter; flakeRefToString writes `{ type = "github"; }`), 12 other values (`https://h/a` is a tarball to Nix and a file to mlnix; `flake:a?ref=x` drops the ref) | that set's same count | open: FlakeRefOps.mlir's classification and each scheme's checks, from flakeref.cc and the fetchers' inputFromURL/inputFromAttrs |
+| B63 | an unforced lambda literal in a set prints as Nix prints it, «thunk» (Expr::maybeThunk makes a thunk of an ExprLambda) | mlnix makes a lambda literal's cell a Lambda at once, so a trace's printValueForTrace of `{ __toString = s: "ts"; }` shows «lambda __toString @ ...»: 15 of probes-p40prim | those probes | open: a mark on a lambda cell not forced yet (as B27's on an AttrApp), cleared when forced, to be measured on the bench workloads first |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1234,3 +1237,35 @@ Re-analysis after pass 39 (the recursion step).  What is still measurably open, 
   scope).  p15's 2 left are B40's and a store path of /etc/hosts, whose bytes differ between the Mac and nixref.
 - Stale rows found: B1d and B1f (the language suite's misses) are closed by pass 39's 488/488; B15's doc line waits for
   a commit that cuts C++.
+
+### Pass 40 (2026-12-02, from `ba10346`): every pure builtin on edge values against Nix 2.35.4 (B61; B62, B63 found)
+
+The probe sets so far were each written for one error family, and the language suite is exact, so this pass measured
+the builtins as a whole: probes-p40prim (scratch gaps/p40/gen.sh, 11,942 expressions: each unary primop on 33 values,
+each binary one on 15 x 15, each ternary one on 6^3, then regex, hashes, versions, strings, numbers, sorting and
+printing), its references made inside nixref in one `docker exec` with 6 parallel loops (scratch gaps/batch-ref.sh,
+orb-batch.sh: 216 s for the 11,942, where one exec a probe would take hours), compared on the Mac in parallel and
+classed (gaps/batch-local.sh: value vs error, error vs value, wrong value, stdout, words).  126 differed.
+- showType names a primop, as Nix's showType(Value) does: "the built-in function 'add'", "the partially applied
+  built-in function 'map'" (ShowType.mlir walks a partial application to its primop; the words are made when the
+  primop is registered).  40 of the 126; the Graal arm's showType (Values.kt) says the same, nix-truffle rebuilt.
+- builtins.warn's text goes through Nix's showErrorInfo (indent(chomp(text)) after "evaluation warning: "; an empty
+  text prints an empty line); unsafeGetAttrPos of an attribute in a «string» or «stdin» expression is null (Nix's
+  mkPos: a source file's position only); convertHash's unknown format is a usage error (the "Try '... --help'" line);
+  the float multiplication's first-operand context ("while evaluating the first of the multiplication", Nix's
+  words); flakeRefToString's missing type is Input::fromAttrs's message; appendContext forces and fails at each
+  attribute's own position with Nix's contexts.
+- Paid by nixsys::cwd() for five hand-written getcwd buffers (Os.h) and cwdPath gone (C++ 22,119 -> 22,117).
+
+Result (Mac): probes-p40prim 126 -> 26 differ (5 parseFlakeRef values where Nix errs: B62; 15 «thunk» printing: B63;
+6 TOML words: B55); the 145 probes 144/145, p7 25/25, p15 50/52, p19b 34/34, parse 30/30, p38lex 217/219 (unchanged);
+p36toml 181 -> 182/544 (B55's words); exact 488/488 on both schedules; mlir 55/0; prims 121/121; fixbugs 27/27;
+native-check 125/16/0 with the worktree's nix-truffle rebuilt; truffle eval-okay 123/147 (B8, unchanged); confix AGREE.
+New rows: B62 (probes-p40flake, 138 expressions with Nix 2.35.4's refs: 67 differ, 52 of them a flake reference
+mlnix takes and Nix refuses), B63.
+
+What the gap list missed: a whole class.  Every probe set before this one was written from a message or a test, so
+it measured the errors someone had thought of; a generated cross product of every builtin and a fixed list of values
+found 100 differences in an afternoon's probes, and the flake set built on it found 52 references that mlnix accepts
+and Nix refuses.  Lesson: after a family is exact, sweep the neighbours mechanically (every builtin x every value
+kind) before writing the next targeted set; references are cheap once the container runs the list itself.

@@ -249,6 +249,7 @@ struct PrimOp {
   composite::Text name;
   unsigned arity;
   PrimFn fn;
+  composite::Text shown[2]; // showType's words for it and for its partial application (ShowType.mlir reads them: nixev_primop_shown)
   void call(EvalState &st, Value **args, Value &out, PosPtr pos) const { fn(st, args, out, pos); }
 };
 

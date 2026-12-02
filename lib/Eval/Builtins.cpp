@@ -488,7 +488,7 @@ void registerBuiltins(EvalState &state) {
       // Nix's div takes the divisor first, as a float, and refuses a zero before it looks at the dividend
       if (op == '/' && st.forceFloat(b, pos, second) == 0) throw EvalError("division by zero", pos);
       if (a.type == VType::Float || b.type == VType::Float) {
-        double x = st.forceFloat(a, pos, first);
+        double x = st.forceFloat(a, pos, op == '*' ? "while evaluating the first of the multiplication" : first); // Nix's words there
         double y = st.forceFloat(b, pos, second);
         st.mkFloat(v, op == '+' ? x + y : op == '-' ? x - y : op == '*' ? x * y : x / y);
         return;
@@ -761,29 +761,29 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_getContext(&st, &bb, ctx.begin(), ctx.size(), outs.data());
     st.mkAttrs(v, bb.finish());
   });
-  S.addPrimOp("__appendContext", [](EvalState &st, A args, Value &v, PosPtr pos) {
+  S.addPrimOp("__appendContext", [](EvalState &st, A args, Value &v, PosPtr pos) { // Nix's: each key's errors at its attribute
     NixStringContext ctx;
-    auto s = st.forceString(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.appendContext");
+    auto s = st.forceString(*args[0], ctx, nullptr, "while evaluating the first argument passed to builtins.appendContext");
     st.forceAttrs(*args[1], pos, "while evaluating the second argument passed to builtins.appendContext");
     for (auto &a : *args[1]->attrs) {
       std::string_view path = st.symbols[a.name];
       if (!nixstore::isStorePath(st.store->storeDir(), path))
-        throw EvalError(composite::cat("context key '", path, "' is not a store path"), pos);
-      st.forceAttrs(*a.value, pos);
+        throw EvalError(composite::cat("context key '", path, "' is not a store path"), st.positionOf(a));
+      st.forceAttrs(*a.value, st.positionOf(a), "while evaluating the value of a string context");
       if (const Attr *p = a.value->attrs->get(st.symbols.create("path")))
-        if (st.forceBool(*p->value, pos)) ctx.insert(st.copyString(path));
+        if (st.forceBool(*p->value, st.positionOf(*p), "while evaluating the `path` attribute of a string context")) ctx.insert(st.copyString(path));
       if (const Attr *p = a.value->attrs->get(st.symbols.create("allOutputs")))
-        if (st.forceBool(*p->value, pos)) {
+        if (st.forceBool(*p->value, st.positionOf(*p), "while evaluating the `allOutputs` attribute of a string context")) {
           if (path.size() < 4 || path.substr(path.size() - 4) != ".drv")
-            throw EvalError(composite::cat("tried to add all-outputs context of ", path, ", which is not a derivation, to a string"), pos);
+            throw EvalError(composite::cat("tried to add all-outputs context of ", path, ", which is not a derivation, to a string"), st.positionOf(a));
           ctx.insert(st.copyString(composite::cat("=", path)));
         }
       if (const Attr *p = a.value->attrs->get(st.s.outputs)) {
-        st.forceList(*p->value, pos);
+        st.forceList(*p->value, st.positionOf(*p), "while evaluating the `outputs` attribute of a string context");
         if (p->value->listSize() && (path.size() < 4 || path.substr(path.size() - 4) != ".drv"))
-          throw EvalError(composite::cat("tried to add derivation output context of ", path, ", which is not a derivation, to a string"), pos);
+          throw EvalError(composite::cat("tried to add derivation output context of ", path, ", which is not a derivation, to a string"), st.positionOf(a));
         for (size_t i = 0; i < p->value->listSize(); i++)
-          ctx.insert(st.copyString(composite::cat("!", st.forceStringNoCtx(*p->value->list.elems[i], pos), "!", path)));
+          ctx.insert(st.copyString(composite::cat("!", st.forceStringNoCtx(*p->value->list.elems[i], st.positionOf(*p), "while evaluating an output name within a string context"), "!", path)));
       }
     }
     st.mkString(v, s, ctx);
@@ -810,7 +810,7 @@ void registerBuiltins(EvalState &state) {
     const Attr *a = args[1]->attrs->get(st.symbolOfString(name));
     if (!a || !a->pos) { st.mkNull(v); return; }
     auto f = nd::decodePos(st.positionOf(*a));
-    if (!f) { st.mkNull(v); return; }
+    if (!f || f->file == "«string»" || f->file == "«stdin»") { st.mkNull(v); return; } // Nix's mkPos: a source file's position only
     EvalState::BindingsBuilder bb(st);
     st.mkString(bb.alloc(st.s.file), f->file);
     st.mkInt(bb.alloc(st.s.line), f->line);

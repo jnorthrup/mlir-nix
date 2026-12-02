@@ -143,7 +143,7 @@ fun typeOf(v: Any): String = when (v) {
 fun showType(v: Any): String = when (v) {
     is Long -> "an integer"; is Double -> "a float"; is Boolean -> "a Boolean"; NixNull -> "null"; is NixString -> "a string"
     is NixPath -> "a path"; is NixList -> "a list"; is NixAttrs -> "a set"; is Closure -> "a function"
-    is Prim -> "a built-in function"; is PrimApp -> "a partially applied built-in function"
+    is Prim -> "the built-in function '${v.name}'"; is PrimApp -> "the partially applied built-in function '${v.prim.name}'" // Nix 2.35.4's
     else -> "a value"
 }
 

@@ -50,9 +50,7 @@ const char *usageOf = "mlnix"; // whose --help a usage error points to: the Nix 
 }
 
 composite::Text absPath(std::string_view p) {
-  if (!p.empty() && p[0] == '/') return nixfe::canonPath(p);
-  char buf[PATH_MAX];
-  return nixfe::canonPath(composite::cat(getcwd(buf, sizeof buf) ? buf : "/", '/', p));
+  return nixfe::canonPath(!p.empty() && p[0] == '/' ? composite::Text(p) : composite::cat(nixsys::cwd(), '/', p));
 }
 
 /// The text algebra is lowered/tools/ToolOpts.mlir.  A text entry returns -need-2 when the room is short: size, then drain.
@@ -224,8 +222,7 @@ void finishOptions(Options &o) {
 
 AutoArgs buildAutoArgs(EvalState &st, const Options &o) {
   AutoArgs res; // a name given twice stands for its last value
-  char buf[PATH_MAX];
-  composite::Text cwd(getcwd(buf, sizeof buf) ? buf : "/");
+  composite::Text cwd = nixsys::cwd();
   auto set = [&](std::string_view n, Value *v) { res.set(n.data(), uint32_t(n.size()), v, [&] { return st.copyString(n); }); };
   for (auto &[n, e] : o.argExprs) set(n, st.evalString(e, cwd, "«string»"));
   for (auto &[n, s] : o.argStrs) {
@@ -334,10 +331,6 @@ composite::Text readStdin() {
   return text;
 }
 
-composite::Text cwdPath() {
-  char buf[PATH_MAX];
-  return composite::Text(getcwd(buf, sizeof buf) ? buf : "/");
-}
 
 /// Locate the file argument (handles <lookup> and directories).
 composite::Text lookupFileArg(EvalState &st, std::string_view s) {
@@ -433,9 +426,9 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
   // The roots, read and evaluated in turn: stdin, or each --expr text, or each file.
   if (!o.readStdin && !o.fromArgs && o.files.empty()) o.files.append("./default.nix");
   auto rootOf = [&](uint32_t i) -> Value * {
-    if (o.readStdin) return handleParsed(readStdin(), cwdPath(), "«stdin»", "");
+    if (o.readStdin) return handleParsed(readStdin(), nixsys::cwd(), "«stdin»", "");
     std::string_view f = o.files[i];
-    if (o.fromArgs) return handleParsed(composite::Text(f), cwdPath(), "«string»", "");
+    if (o.fromArgs) return handleParsed(composite::Text(f), nixsys::cwd(), "«string»", "");
     composite::Text p = lookupFileArg(st, f);
     if (o.findFile) return lineToStdout(p), nullptr;
     if (p.starts_with("/__corepkgs__/")) return st.evalFile(p); // <nix/...>: an embedded corepkg, no file to read

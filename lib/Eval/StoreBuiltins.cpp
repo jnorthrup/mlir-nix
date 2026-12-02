@@ -636,7 +636,7 @@ void registerStoreBuiltins(EvalState &state) {
     else if (fs == "nix32" || fs == "base32") { fmt = nixstore::HashFormat::Nix32; if (fs[0] == 'b') st.warn("\"base32\" is a deprecated alias for hash format \"nix32\"."); } // Nix's parseHashFormatOpt
     else if (fs == "base64") fmt = nixstore::HashFormat::Base64;
     else if (fs == "sri") fmt = nixstore::HashFormat::SRI;
-    else throw EvalError(composite::cat("unknown hash format '", fs, "', expect 'base16', 'base32', 'base64', or 'sri'"), pos);
+    else throw UsageError(composite::cat("unknown hash format '", fs, "', expect 'base16', 'base32', 'base64', or 'sri'"), pos); // Nix's parseHashFormat
     nixstore::Hash hash = nixstore::parseHash(hs, algo);
     st.mkString(v, hash.to_string(fmt, fmt == nixstore::HashFormat::SRI));
   });

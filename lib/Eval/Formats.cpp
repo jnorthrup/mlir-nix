@@ -393,8 +393,7 @@ extern "C" {
 int64_t nixev_ts_flake_parse(void *ctx, const char *p, int64_t n, char *out, int64_t cap, int64_t *recs);
 int64_t nixev_ts_flake_unparse(const int64_t *ents, int64_t n, char *into, int64_t cap);
 const char *nixev_flake_canon(composite::Text *t, const char *p, int64_t n, int64_t *len) {
-  char buf[PATH_MAX];
-  *t = nixfe::canonPath(composite::cat(getcwd(buf, sizeof buf) ? buf : "/", '/', std::string_view(p, size_t(n))));
+  *t = nixfe::canonPath(composite::cat(nixsys::cwd(), '/', std::string_view(p, size_t(n))));
   *len = int64_t(t->size());
   return t->begin();
 }
@@ -448,7 +447,7 @@ static void flakeRefToString(EvalState &st, Value &arg, Value &v, PosPtr pos) {
   composite::Text res;
   res.resize(size_t(cap));
   int64_t r = nixev_ts_flake_unparse(ents.data(), int64_t(ents.size() / 5), res.begin(), cap);
-  if (r == -1) throw EvalError("attribute 'type' is missing in call to 'fetchTree'", pos);
+  if (r == -1) throw EvalError("'type' attribute to specify input scheme is required but not provided", pos); // Input::fromAttrs
   if (r < 0) throw EvalError(composite::cat("unsupported flake reference type '", res.substr(0, size_t(-r - 2)), "'"), pos);
   res.truncate(size_t(r));
   st.mkString(v, res);

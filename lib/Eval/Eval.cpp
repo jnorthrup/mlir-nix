@@ -511,7 +511,8 @@ void EvalState::addPrimOp(std::string_view name, PrimFn fn) {
   const auto &declared = ctx.getLoadedDialect<nd::NixDialect>()->prims;
   auto it = declared.find(name);
   if (it == declared.end()) llvm::report_fatal_error(cp::cat("the primop '", name, "' is registered but not declared in NixPrims.irdl.mlir").c_str());
-  registerPrimOp(name, new PrimOp{primOpName(name), it->second.arity, fn});
+  cp::Text n = primOpName(name);
+  registerPrimOp(name, new PrimOp{n.clone(), it->second.arity, fn, {cp::cat("the built-in function '", n, "'"), cp::cat("the partially applied built-in function '", n, "'")}});
 }
 
 void EvalState::registerPrimOp(std::string_view name, PrimOp *p) {
@@ -544,12 +545,18 @@ cp::Text EvalState::showPos(PosPtr pos) const {
 
 
 void EvalState::warn(std::string_view msg, std::string_view what) {
-  cp::Text line = cp::cat(what, msg);
+  // builtins.warn's goes through Nix's showErrorInfo, indent(chomp(text)) as ErrorText.mlir writes a parse error (an empty
+  // text prints nothing, not even the prefix); the others are plain
+  cp::Text line = what == "warning: " ? cp::cat(what, msg)
+                  : msg.find_last_not_of(" \n\r\t") == msg.npos ? cp::Text()
+                                                                : formatParseError(nixfe::ParseError(msg, nixfe::Pos{}, nullptr), "evaluation warning");
   nixsys::lineToStderr(line.data(), line.size());
   if (settings.abortOnWarn) throw EvalError(msg);
 }
 
-// EvalState::showType is hollowed out to MLIR: lowered/nixeval/ShowType.mlir, built into NixEval by lib/CMakeLists.txt.
+// EvalState::showType is hollowed out to MLIR: lowered/nixeval/ShowType.mlir, built into NixEval by lib/CMakeLists.txt.  Its
+// words for a primop name it (Nix's "the built-in function 'add'"), made when the primop is registered.
+extern "C" const char *nixev_primop_shown(PrimOp *p, int64_t partial) { return p->shown[partial].c_str(); }
 
 // EvalState::typeOf is hollowed out to MLIR: lowered/nixeval/TypeOps.mlir, built into NixEval by lib/CMakeLists.txt.
 
