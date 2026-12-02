@@ -62,7 +62,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B33 | builtins.findFile (and `<x>`) as Nix's prim_findFile: every element of the search path forced and its path coerced and realised, then the name forced, then the lookup | mlnix forces the name first and stops at the first element that matches: an element after the match that throws is an error in Nix only (read off primops.cc; no test) | a probe against Nix 2.35.4 | open |
 | B34 | a NUL byte in a TOML key or string says Nix's forceNoNullByte message ("while parsing TOML: error: input string 'a␀b' cannot be represented as Nix string because it contains null bytes") | TomlScan.mlir's own words ("key contains a NUL byte (line 1)") | eval-fail-fromTOML-keyWithNullByte, -valueWithNullByte | open: the message's window and its U+2400 in TomlScan.mlir's composition |
 | B35 | fromTOML's integer range errors as toml11's (Nix 2.35.4 links toml11): the excerpt " --> fromTOML" with the line and "^-- must be < 2^63", and for underflow toml11's own "too large integer: current max digits = 2^63" | mlnix prints the first line alone, and "too small integer: current min digits = -2^63" for underflow | eval-fail-fromTOML-overflow, -underflow | open |
-| B36 | an unknown hash algorithm (hashString, hashFile, convertHash's hashAlgo) is Nix's usage error: parseHashAlgo throws UsageError, and the command line adds "Try 'nix-instantiate --help' for more information." after it | mlnix's is an evaluation error and prints no such line | eval-fail-hashString-2 | open: an error kind for usage and the command's name in reportError (pass 15 made the three throws one `hashAlgo`) |
+| B36 | an unknown hash algorithm (hashString, hashFile, convertHash's hashAlgo) is Nix's usage error: parseHashAlgo throws UsageError, and the command line adds "Try 'nix-instantiate --help' for more information." after it | mlnix's is an evaluation error and prints no such line | eval-fail-hashString-2 | **closed** (pass 23): `UsageError` (an EvalError kind, kept through a failed value's rethrow), thrown by hashAlgo; the command prints the line after it |
 | B37 | `rec { __overrides = 1; }` fails as Nix's ExprAttrs does: "… while evaluating the `__overrides` attribute", no position | mlnix's parser lowers `__overrides` to a `//`, so the frame is the update's right operand, at the set | eval-fail-set-override | open: the frame needs to know the update came from `__overrides` |
 | B38 | builtins.lessThan of two lists says "… while comparing two list elements" for each level of list it went down, as Nix's CompareValues | the comparison's Left (CmpOps.mlir) carries the two values and no depth | eval-fail-lessThan-3 | open |
 | B39 | a NUL byte in a string literal fails as Nix's lexer fails it (forceNoNullByte): "input string '...' cannot be represented as Nix string because it contains null bytes", the piece shown (a `"..."` piece unescaped, an indented one as written) with each NUL as U+2400 | mlnix said "input string contains NUL byte" | eval-fail-string-nul-1, -2 | **closed** (pass 15): LexScan.mlir hands the piece's span over with the error, Parser.cpp's lexError words it |
@@ -73,7 +73,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B44 | an error's position where Nix uses an operand's own: Nix's Expr::getPos() (a literal, a `let` and an empty list have none, a variable its use, a list its first element's) for `!` and each side of `//`, the dynamic key of a select (getName), the `with` keyword for a with's scope, and the parser's recorded place of each part of `+` and of a string (the operand's first token, the `${`) | mlnix's ops carry one position, and an operand is an SSA value whose position is its definition's: `//`'s frames are at the operator, a with's at its scope expression, an interpolation's at the interpolated expression or where its variable was bound | eval-fail-bad-string-interpolation-1, -3, -4, -nested-list-items, -using-set-as-attr-name; probes 116, 117, 118, 119 of the 145 | **partly closed** (pass 18): concat_strings and interpolate carry `part_pos` (`+`'s operand's first token, an antiquotation's `${`), select and has_attr `dyn_pos` (a computed key's use), set by the parser and read on the error paths: the 5 tests and probes 118, 119.  Left: each side of `//` at its own getPos() (probe 116), a with's scope at the `with` keyword (probe 117) |
 | B45 | the rest of pass 16's probe differences that are one argument away from Nix | listToAttrs' name forced at the call (Nix: at the `name` attribute); toJSON of a function with no position (Nix: the function's, determinePos); scopedImport forced its scope before its path; unsafeDiscardStringContext and unsafeDiscardOutputDependency coerced with no context; addDrvOutputDependencies forced a string where Nix coerces; `!` of a literal at the literal's position (Nix's ExprInt has none) | eval-fail-listToAttrs-4; probes 55, 100, 114, 130, 140, 141 of the 145 | **closed** (pass 17) |
 | B46 | "Did you mean ...?" after an error, as Nix's Suggestions (Levenshtein distance at most 2, at most 5, by distance then name) for a missing attribute of a select and an unexpected argument | mlnix makes no suggestions | eval-fail-undeclared-arg, -undeclared-arg-import; probes 105, 106 | **closed** (pass 21): lowered/nixeval/Suggest.mlir (distances, order, the line), ErrorText.mlir's record kind 6; the two tests and eval-fail-remove exact, probes 105, 106 and p19b's 7 identical |
-| B47 | the deprecated hash format "base32" warns, as Nix's parseHashFormatOpt: `warning: "base32" is a deprecated alias for hash format "nix32".` | mlnix accepts it silently | eval-okay-convertHash (108 warnings) | open |
+| B47 | the deprecated hash format "base32" warns, as Nix's parseHashFormatOpt: `warning: "base32" is a deprecated alias for hash format "nix32".` | mlnix accepts it silently | eval-okay-convertHash (108 warnings) | **closed** (pass 23) |
 | B48 | `or` used as an identifier in an application warns, as Nix 2.35.4's parser (the expression shown parenthesized, a link to the pull request) | mlnix's parser accepts it silently | eval-okay-deprecate-cursed-or | open: the parser's decision (U5) |
 | B49 | a syntax error's expected tokens are bison's for that state | mlnix's hand-written parser lists other tokens in 4 cases | parse-fail-undef-var-2, -unexpected-ellipsis, -unexpected-float, -unexpected-int | open: the parser's decision (U5) |
 | B50 | fromJSON's syntax errors in nlohmann's words (the token last read, its column, "while parsing object key") | JsonRead.mlir's codes map to fewer messages | probes 57, 59 of the 145 | open |
@@ -773,3 +773,28 @@ Analysis of the analysis: the native arm keeps its own copy of the evaluator's m
 the lists were drawn from the evaluator's outputs.  A wording change is a change to two programs, and only the
 native-check gate sees the second; it also showed the gate had been testing the main checkout's nix-truffle, not the
 worktree's.
+
+Pass 22's cost, measured after its commit (instr-ab.sh, 3 rounds, against pass 21): nixos-toplevel 19.51 -> 19.08 G,
+nixpkgs-73 16.34 -> 16.28 G, inside the spread, outputs identical; a sort of 60,000 three-element lists with lessThan (the
+list comparison CmpOps.mlir's ceq_deeper now passes through) 567 -> 563 M.
+
+### Pass 23 (2026-12-01, from `c30e820`): Nix's usage error and a deprecation warning (B36, B47)
+
+- An unknown hash algorithm is Nix's UsageError (parseHashAlgo): `UsageError`, an EvalError kind, thrown by the one
+  hashAlgo; the command prints Nix's "Try 'nix-instantiate --help' for more information." after it.  A failed value's
+  rethrow copies an error by its kind, so the kind is in that list too, and the copy now keeps pass 21's hint (a
+  re-forced failed select had lost its "Did you mean").
+- convertHash's toHashFormat "base32" warns as Nix's parseHashFormatOpt (`"base32" is a deprecated alias for hash format
+  "nix32".`), at each parse, as Nix: eval-okay-convertHash's 108 warnings in order.
+- Paid for by tools/mlnix.cpp's three argument loops made one `eachArg` (the common options taken first, as before;
+  checked: --add-root, an unknown flag's usage line, store --query), and two of this session's own lines tightened.
+
+Result (Mac): exact 468 -> 470 on both schedules (hashString-2, convertHash), none lost; eval-okay exact 160/161; mlir
+55/0, prims 121/121, fixbugs 27/27, native-check 125/16/0, confix AGREE.  The 145 probes 138 -> 139, probes-p15 45 -> 48,
+none lost.  C++ 22,384 -> 22,380.
+
+The misses left (18): positions Nix keeps on values (B25: blackhole, recursion, scope-5; B27: zipAttrsWith-3, -4), the
+parser's decisions (U5: B48 cursed-or, B49 four parse-fail expectation lists), fromTOML's toml11 wording (4), fetchTree
+implemented in lib/Corepkgs (2: its frames are the Nix file's), eol-2 (a carriage return as a line end in positions),
+toJSON-non-utf-8 (the code line printed with a byte Nix leaves alone), attr-name-type (a computed name shown as its
+expression).

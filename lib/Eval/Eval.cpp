@@ -1039,7 +1039,7 @@ void EvalState::fail(Value &v) {
 }
 
 template <class E> [[noreturn]] static void throwCopy(const E &e) {
-  E c(e.msg.clone(), e.pos);
+  E c(e.msg.clone(), e.pos, e.hint.clone());
   for (const Trace &t : e.traces) c.traces.append(Trace{t.pos, t.msg.clone(), t.always});
   throw c;
 }
@@ -1054,6 +1054,7 @@ void EvalState::rethrowFailed(const Value &v) {
   catch (TypeError &e) { throwCopy(e); }
   catch (InfiniteRecursionError &e) { throwCopy(e); }
   catch (StackOverflowError &e) { throwCopy(e); }
+  catch (UsageError &e) { throwCopy(e); }
   catch (EvalError &e) { throwCopy(e); }
 }
 
@@ -1867,11 +1868,8 @@ void evalUpdate(EvalState &st, Node *n, Frame *env, Value &out) {
   Value tl, tr;
   PosPtr pos = n->pos();
   auto side = [&](unsigned k, Value &t, const char *ctx) -> Value * {
-    if (k && n->flags & Node::kOverrides) { // a rec set's `__overrides`: forced as the set's own attribute (Nix's ExprAttrs::eval)
-      Value *x = &st.operand(env, n->operands[1], t);
-      st.forceAttrs(*x, st.determinePos(*x, nullptr), "while evaluating the `__overrides` attribute");
-      return x;
-    }
+    if (Value *x = k && n->flags & Node::kOverrides ? &st.operand(env, n->operands[1], t) : nullptr) // a rec set's `__overrides`:
+      return st.forceAttrs(*x, st.determinePos(*x, nullptr), "while evaluating the `__overrides` attribute"), x; // the set's own attribute, as Nix's ExprAttrs::eval
     try {
       Value *x = &st.operand(env, n->operands[k], t);
       st.forceAttrs(*x, nullptr, "");
@@ -2124,9 +2122,8 @@ int64_t nixev_ts_lt(EvalState *st, Value *v1, Value *v2, PosPtr pos, CmpError *e
 // the one throw of a comparison's Left: Nix's wording (CompareValues in primops.cc), with the two values' types and values,
 // and its "while comparing two list elements" once a list level the Left came up through (the code's bits from 8)
 [[noreturn]] void throwCmpError(EvalState &st, const CmpError &e, PosPtr pos) {
-  bool incomparable = e.code & 0xff;
-  EvalError x(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b), incomparable ? "; values of that type are incomparable (values are " : "; values are ",
-                      st.printValueForTrace(*e.a), " and ", st.printValueForTrace(*e.b), incomparable ? ")" : ""), pos);
+  EvalError x(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b), e.code & 0xff ? "; values of that type are incomparable (values are " : "; values are ",
+                      st.printValueForTrace(*e.a), " and ", st.printValueForTrace(*e.b), e.code & 0xff ? ")" : ""), pos);
   for (int64_t k = e.code >> 8; k > 0; k--) x.addTrace(nullptr, "while comparing two list elements");
   throw cp::mv(x);
 }

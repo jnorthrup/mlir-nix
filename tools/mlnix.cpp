@@ -188,6 +188,11 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
   }
   return true;
 }
+/// Each argument from start that the common options do not take, as f(a, i) (an option with a value moves i past it).
+template <class F> void eachArg(Options &o, int argc, char **argv, int start, F &&f) {
+  for (int i = start; i < argc; i++)
+    if (std::string_view a = argv[i]; !parseCommon(o, a, i, argc, argv)) f(a, i);
+}
 
 void finishOptions(Options &o) {
   if (o.eval.currentSystem.empty()) {
@@ -366,6 +371,8 @@ int reportError(EvalState *st) {
     throw;
   } catch (nixfe::ParseError &e) {
     lineToStderr(formatParseError(e));
+  } catch (UsageError &e) { // Nix's handleExceptions: the error, then where to read the usage
+    lineToStderr(composite::cat(formatError(st, e), "\nTry 'nix-instantiate --help' for more information."));
   } catch (EvalError &e) {
     lineToStderr(formatError(st, e));
   } catch (nixstore::Error &e) {
@@ -539,9 +546,7 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
 
 int cmdInstantiate(int argc, char **argv, int start, bool build) {
   Options o;
-  for (int i = start; i < argc; i++) {
-    std::string_view a = argv[i];
-    if (parseCommon(o, a, i, argc, argv)) continue;
+  eachArg(o, argc, argv, start, [&](auto a, int &i) {
     if (a == "--eval" || a == "--eval-only") o.evalOnly = true;
     else if (a == "--parse" || a == "--parse-only") { o.parseOnly = true; o.evalOnly = true; }
     else if (a == "--emit-mlir") { o.emitMLIR = true; o.evalOnly = true; }
@@ -559,7 +564,7 @@ int cmdInstantiate(int argc, char **argv, int start, bool build) {
     else if (a == "-") o.readStdin = true;
     else if (a.size() > 1 && a[0] == '-' && !o.fromArgs) usage(composite::cat("unrecognised flag '", a, "'"));
     else o.files.append(composite::Text(a));
-  }
+  });
   if (o.parseOnly && o.files.empty() && !o.fromArgs) o.readStdin = true;
   return runEvalCommand(o, build);
 }
@@ -572,9 +577,7 @@ int cmdStore(int argc, char **argv, int start) {
   bool queryRefs = false, queryReqs = false, queryReferrers = false, queryDeriver = false, queryOutputs = false,
        queryHash = false, querySize = false, includeOutputs = false;
   int gcPrint = 0; // --gc --print-dead 1, --print-live 2
-  for (int i = start; i < argc; i++) {
-    std::string_view a = argv[i];
-    if (parseCommon(o, a, i, argc, argv)) continue;
+  eachArg(o, argc, argv, start, [&](auto a, int &) {
     if (a == "--add" || a == "--add-fixed" || a == "--realise" || a == "-r" || a == "--query" || a == "-q" ||
         a == "--dump" || a == "--gc" || a == "--delete" || a == "--verify-path" || a == "--print-env" ||
         a == "--restore" || a == "--read-log" || a == "--dump-db" || a == "--verify")
@@ -590,7 +593,7 @@ int cmdStore(int argc, char **argv, int start) {
     else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") {}
     else args.append(composite::Text(a));
-  }
+  });
   finishOptions(o);
   nixstore::Store store(o.store);
   auto toStore = [&](std::string_view p) {
@@ -762,11 +765,7 @@ int cmdHash(int argc, char **argv, int start) {
 int cmdDerivationShow(int argc, char **argv, int start) {
   Options o;
   composite::MutableSeries<composite::Text> args;
-  for (int i = start; i < argc; i++) {
-    std::string_view a = argv[i];
-    if (parseCommon(o, a, i, argc, argv)) continue;
-    args.append(composite::Text(a));
-  }
+  eachArg(o, argc, argv, start, [&](auto a, int &) { args.append(composite::Text(a)); });
   finishOptions(o);
   nixstore::Store store(o.store);
   nixsys::toStdout("{"); // a derivation at a time, as it was: one that cannot be read leaves the ones before it on standard output

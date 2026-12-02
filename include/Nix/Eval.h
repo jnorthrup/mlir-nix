@@ -380,6 +380,7 @@ struct Abort : EvalError { using EvalError::EvalError; };
 struct TypeError : EvalError { using EvalError::EvalError; };
 struct InfiniteRecursionError : EvalError { using EvalError::EvalError; };
 struct StackOverflowError : EvalError { using EvalError::EvalError; };
+struct UsageError : EvalError { using EvalError::EvalError; }; // Nix's UsageError: the command adds "Try '... --help'"
 
 //===----------------------------------------------------------------------===//
 // Settings

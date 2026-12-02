@@ -495,7 +495,7 @@ static void registerBoundary(EvalState &S);
 /// Nix's parseHashAlgo: the algorithm, or its error (Nix throws it as a usage error).
 static nixstore::HashAlgo hashAlgo(llvm::StringRef s) {
   if (auto a = nixstore::parseHashAlgo(s)) return *a;
-  throw EvalError(composite::cat("unknown hash algorithm '", s, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"));
+  throw UsageError(composite::cat("unknown hash algorithm '", s, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"));
 }
 
 /// A file as Nix's source accessor reads one for a builtin: its links followed, refused when it is not a regular file.
@@ -616,7 +616,7 @@ void registerStoreBuiltins(EvalState &state) {
     auto fs = st.forceStringNoCtx(*f->value, pos, "while evaluating the attribute 'toHashFormat'");
     nixstore::HashFormat fmt;
     if (fs == "base16") fmt = nixstore::HashFormat::Base16;
-    else if (fs == "nix32" || fs == "base32") fmt = nixstore::HashFormat::Nix32;
+    else if (fs == "nix32" || fs == "base32") { fmt = nixstore::HashFormat::Nix32; if (fs[0] == 'b') st.warn("\"base32\" is a deprecated alias for hash format \"nix32\"."); } // Nix's parseHashFormatOpt
     else if (fs == "base64") fmt = nixstore::HashFormat::Base64;
     else if (fs == "sri") fmt = nixstore::HashFormat::SRI;
     else throw EvalError(composite::cat("unknown hash format '", fs, "', expect 'base16', 'base32', 'base64', or 'sri'"), pos);
