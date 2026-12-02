@@ -630,39 +630,25 @@ struct NixFoldPass : public PassWrapper<NixFoldPass, OperationPass<>> {
   FrozenRewritePatternSet frozen;
 };
 
-// Marks the values the evaluator evaluates in place: single use, in the same region, by a
-// strict or tail operand (the NixModes traits).  The evaluator makes the same decision
-// per value with NixDialect::evaluatesInPlace; this pass makes it visible and testable.
-struct NixInlineValuesPass : public PassWrapper<NixInlineValuesPass, OperationPass<>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(NixInlineValuesPass)
-  StringRef getArgument() const override { return "nix-inline-values"; }
+// Marks each single-result op with what the evaluator decides for its value, as the evaluator, the JITs and the optimizer
+// read it per value: visible and testable.  nix-inline-values (nix.inline): the values evaluated in place, single use by a
+// strict or tail operand in the same region (the NixModes traits, NixDialect::evaluatesInPlace); nix-promotions
+// (nix.promote): what each value is promoted to (NixDialect::promotionOf).
+template <bool Promote> struct NixMarkPass : public PassWrapper<NixMarkPass<Promote>, OperationPass<>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(NixMarkPass)
+  StringRef getArgument() const override { return Promote ? "nix-promotions" : "nix-inline-values"; }
   StringRef getDescription() const override {
-    return "Mark values the evaluator evaluates in place (nix.inline): single use by a strict or tail operand";
+    return Promote ? "Mark what each value is promoted to (nix.promote): in_place, once, fixed, shared, distinct, closure"
+                   : "Mark values the evaluator evaluates in place (nix.inline): single use by a strict or tail operand";
   }
   void getDependentDialects(DialectRegistry &registry) const override { registerNixDialects(registry); }
   void runOnOperation() override {
-    auto *core = getContext().getLoadedDialect<NixDialect>();
-    UnitAttr unit = UnitAttr::get(&getContext());
-    getOperation()->walk([&](Operation *op) {
-      if (op->getNumResults() == 1 && core->evaluatesInPlace(op->getResult(0))) op->setAttr("nix.inline", unit);
-    });
-  }
-};
-
-// `nix-promotions` marks each single-result op with what its value is promoted to (nix.promote), as the evaluator, the JITs and
-// the optimizer read it per value with NixDialect::promotionOf: visible and testable.
-struct NixPromotionsPass : public PassWrapper<NixPromotionsPass, OperationPass<>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(NixPromotionsPass)
-  StringRef getArgument() const override { return "nix-promotions"; }
-  StringRef getDescription() const override {
-    return "Mark what each value is promoted to (nix.promote): in_place, once, fixed, shared, distinct, closure";
-  }
-  void getDependentDialects(DialectRegistry &registry) const override { registerNixDialects(registry); }
-  void runOnOperation() override {
-    auto *core = getContext().getLoadedDialect<NixDialect>();
-    getOperation()->walk([&](Operation *op) {
-      if (op->getNumResults() == 1)
-        op->setAttr("nix.promote", StringAttr::get(&getContext(), NixDialect::promotionName(core->promotionOf(op->getResult(0)))));
+    MLIRContext *ctx = &this->getContext();
+    auto *core = ctx->getLoadedDialect<NixDialect>();
+    this->getOperation()->walk([&](Operation *op) {
+      if (op->getNumResults() != 1) return;
+      if (Promote) op->setAttr("nix.promote", StringAttr::get(ctx, NixDialect::promotionName(core->promotionOf(op->getResult(0)))));
+      else if (core->evaluatesInPlace(op->getResult(0))) op->setAttr("nix.inline", UnitAttr::get(ctx));
     });
   }
 };
@@ -682,8 +668,8 @@ void mlir::nix::registerNixPasses() {
     PassRegistration<NixPrimsPass>();
     PassRegistration<NixFoldPass>();
     PassRegistration<NixDcePass>();
-    PassRegistration<NixInlineValuesPass>();
-    PassRegistration<NixPromotionsPass>();
+    PassRegistration<NixMarkPass<false>>();
+    PassRegistration<NixMarkPass<true>>();
     kif::registerKifPasses();
     sumo::registerSumoPasses();
     son::registerSonPasses();

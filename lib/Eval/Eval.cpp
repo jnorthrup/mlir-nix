@@ -543,6 +543,12 @@ cp::Text EvalState::showPos(PosPtr pos) const {
   return cp::cat(f->file, ':', f->line, ':', f->col);
 }
 
+/// A position's file as Nix gives it in data (unsafeGetAttrPos, toXML's path=): its source accessor's path, so a corepkg
+/// (shown in errors as <nix/X> or «nix-internal»/X) is /X.
+std::string_view dataFile(std::string_view f) {
+  return f.starts_with("<nix/") ? f.substr(4, f.size() - 5) : f.starts_with("«nix-internal»/") ? f.substr(f.find('/')) : f;
+}
+
 
 void EvalState::warn(std::string_view msg, std::string_view what) {
   // builtins.warn's goes through Nix's showErrorInfo, indent(chomp(text)) as ErrorText.mlir writes a parse error (an empty

@@ -812,7 +812,7 @@ void registerBuiltins(EvalState &state) {
     auto f = nd::decodePos(st.positionOf(*a));
     if (!f || f->file == "«string»" || f->file == "«stdin»") { st.mkNull(v); return; } // Nix's mkPos: a source file's position only
     EvalState::BindingsBuilder bb(st);
-    st.mkString(bb.alloc(st.s.file), f->file);
+    st.mkString(bb.alloc(st.s.file), dataFile(f->file));
     st.mkInt(bb.alloc(st.s.line), f->line);
     st.mkInt(bb.alloc(st.s.column), f->col);
     st.mkAttrs(v, bb.finish());

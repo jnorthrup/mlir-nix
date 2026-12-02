@@ -192,11 +192,12 @@ struct XmlWalk {
 };
 } // namespace
 extern "C" {
-void nixev_ts_xml_walk(XmlWalk *x, Value *v, int32_t strict, int32_t location);
+void nixev_ts_xml_walk(XmlWalk *x, Value *v, int32_t strict, int32_t location, int64_t room);
 int64_t nixev_ts_xml_text(const int64_t *rows, int64_t n, char *into, int64_t cap);
 int64_t *nixev_xw_row(XmlWalk *x) { x->rows.resize(x->rows.size() + 20); return x->rows.end() - 20; }
 int64_t *nixev_xw_cells(XmlWalk *x, int64_t n) { return x->cells[x->cells.append(composite::MutableSeries<int64_t>(size_t(n)))].data(); }
 void nixev_xw_force(XmlWalk *x, Value *v, PosPtr pos) { x->st.forceValue(*v, pos); }
+[[noreturn]] void nixev_xw_deep(XmlWalk *x, PosPtr pos) { throw StackOverflowError("stack overflow; max-call-depth exceeded", pos); }
 void nixev_xw_ctx(XmlWalk *x, Value *v) { x->st.copyContext(*v, x->ctx); }
 int32_t nixev_xw_isdrv(XmlWalk *x, Value *v) { return x->st.isDerivation(*v); }
 Value *nixev_xw_drvattr(XmlWalk *x, Value *v, int64_t out, int32_t strict) {
@@ -209,7 +210,8 @@ const char *nixev_xw_sym(XmlWalk *x, uint32_t s, int64_t *n) { llvm::StringRef r
 PosPtr nixev_xw_apos(XmlWalk *x, const Attr *a) { return x->st.positionOf(*a); }
 int32_t nixev_xw_pos(XmlWalk *x, PosPtr pos, int64_t *out) {
   auto loc = nd::decodePos(pos);
-  if (loc) out[0] = int64_t(loc->file.data()), out[1] = int64_t(loc->file.size()), out[2] = loc->line, out[3] = loc->col;
+  std::string_view f = loc ? dataFile(loc->file) : std::string_view();
+  if (loc) out[0] = int64_t(f.data()), out[1] = int64_t(f.size()), out[2] = loc->line, out[3] = loc->col;
   return loc.has_value();
 }
 const char *nixev_xw_float(XmlWalk *x, Value *v, int64_t *n) {
@@ -221,9 +223,8 @@ const char *nixev_xw_float(XmlWalk *x, Value *v, int64_t *n) {
 void nixev_xw_lambda(XmlWalk *x, Value *v, int64_t *rec) {
   auto lam = cast<nd::LambdaOp>(v->thunk.node->def);
   auto arg = lam.getArgName();
-  int64_t r[6] = {int64_t(nd::posOfOp(lam)), lam.getFormals() ? 1 : 0, arg ? int64_t(arg->data()) : 0, arg ? int64_t(arg->size()) : -1,
-                  lam.getEllipsis() ? 1 : 0, lam.getFormals() ? int64_t(ArrayAttr(*lam.getFormals()).size()) : 0};
-  for (int64_t k = 0; k < 6; k++) rec[k] = r[k];
+  rec[0] = int64_t(nd::posOfOp(lam)), rec[1] = lam.getFormals() ? 1 : 0, rec[2] = arg ? int64_t(arg->data()) : 0, rec[3] = arg ? int64_t(arg->size()) : -1;
+  rec[4] = lam.getEllipsis() ? 1 : 0, rec[5] = lam.getFormals() ? int64_t(ArrayAttr(*lam.getFormals()).size()) : 0;
 }
 // The formals' windows: the bridge's buffer for n formals (two words each), and formal j's name written into it.
 int64_t *nixev_xw_names(XmlWalk *x, int64_t n) {
@@ -238,14 +239,21 @@ void nixev_xw_formal(Value *v, int64_t j, int64_t *win) {
 }
 static_assert(sizeof(llvm::StringRef) == 16 && sizeof(Attr) == 16 && offsetof(Bindings, attrs) == 16); // as XmlWalk.mlir reads them
 
-// The rows filled before an error are drained too: mlnix eval --xml shows the part written before it.
+// The rows filled before an error are drained too, with a close row for every element still open (Nix's XMLWriter closes
+// them as it is destroyed): mlnix eval --xml shows the part written before it, well formed.
 void EvalState::printValueAsXML(composite::Text &out, Value &v, bool strict, bool location, NixStringContext &ctx) {
   out.put("<?xml version='1.0' encoding='utf-8'?>\n");
   XmlWalk x{*this, ctx, {}, {}, {}, {}, {}};
   auto drain = [&] { composite::drainInto(out, [&](char *p, int64_t n) { return nixev_ts_xml_text(x.rows.data(), x.rows.size() / 20, p, n); }); };
   try {
-    nixev_ts_xml_walk(&x, &v, strict, location);
+    nixev_ts_xml_walk(&x, &v, strict, location, int64_t(settings.maxCallDepth) - int64_t(callDepth) + 1); // Nix's addCallDepth per value
   } catch (...) {
+    composite::MutableSeries<int64_t> open; // the rows of the elements still open, innermost last: each gets its close row
+    for (size_t r = 0; r < x.rows.size(); r += 20) x.rows[r] == 0 ? void(open.append(int64_t(r))) : x.rows[r] == 1 ? open.dropLast() : void();
+    for (size_t k = open.size(); k-- > 0;) { // the row is made first: it may move x.rows
+      int64_t *c = nixev_xw_row(&x), o = open[k];
+      for (int i = 0; i < 20; i++) c[i] = i == 0 ? 1 : i < 4 ? x.rows[size_t(o) + i] : -1; // a close, no attributes
+    }
     drain();
     throw;
   }

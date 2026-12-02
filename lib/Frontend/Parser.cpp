@@ -1969,8 +1969,8 @@ struct Parser {
       if (mode == Mode::Skip) return mk(K_EXPR, pos);
       if (origin->path.empty()) return mk(K_EXPR, pos, baseRef("null"));
       llvm::SmallVector<Name> names{Name::persist("column"), Name::persist("file"), Name::persist("line")};
-      llvm::SmallVector<Value> vals{nd::IntOp::create(b, noLoc(), valTy(), b.getI64IntegerAttr(pos.col)),
-                                    str(Name::persist(origin->path)),
+      llvm::SmallVector<Value> vals{nd::IntOp::create(b, noLoc(), valTy(), b.getI64IntegerAttr(pos.col)), // a corepkg's file is /X
+                                    str(Name::persist(origin->path.starts_with("/__corepkgs__/") ? origin->path.substr(13) : origin->path)),
                                     nd::IntOp::create(b, noLoc(), valTy(), b.getI64IntegerAttr(pos.line))};
       return mk(K_EXPR, pos, nd::AttrsOp::create(b, noLoc(), attrsTy(), names, vals, mlir::ValueRange{}, mlir::ValueRange{},
                                                  llvm::ArrayRef<int64_t>{}, at(pos)));

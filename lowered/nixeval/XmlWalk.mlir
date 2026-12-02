@@ -52,6 +52,9 @@ memref.global "private" constant @xw_len : memref<19xi32> = dense<[4, 4, 5, 10, 
 func.func private @nixev_xw_row(!llvm.ptr) -> !llvm.ptr
 func.func private @nixev_xw_cells(!llvm.ptr, i64) -> !llvm.ptr
 func.func private @nixev_xw_force(!llvm.ptr, !llvm.ptr, !llvm.ptr)
+// the evaluator's call depth: a value walked with no room left (max-call-depth - callDepth + 1 at the root, one less
+// each level) throws there, as Nix's addCallDepth for each one
+func.func private @nixev_xw_deep(!llvm.ptr, !llvm.ptr)
 func.func private @nixev_xw_ctx(!llvm.ptr, !llvm.ptr)
 func.func private @nixev_xw_isdrv(!llvm.ptr, !llvm.ptr) -> i32
 func.func private @nixev_xw_drvattr(!llvm.ptr, !llvm.ptr, i64, i32) -> !llvm.ptr
@@ -295,7 +298,7 @@ func.func private @xw_wincmp(%wins: !llvm.ptr, %n: i64, %a: i64, %b: i64) -> i32
 }
 
 // showAttrsXML: the set's attributes in name order, each an <attr name=...> around its value
-func.func private @xw_attrs(%x: !llvm.ptr, %b: !llvm.ptr, %strict: i1, %loc: i1, %depth: i64) {
+func.func private @xw_attrs(%x: !llvm.ptr, %b: !llvm.ptr, %strict: i1, %loc: i1, %depth: i64, %room: i64) {
   %c1 = arith.constant 1 : i64
   %c2 = arith.constant 2 : i64
   %c8 = arith.constant 8 : i64
@@ -366,7 +369,7 @@ func.func private @xw_attrs(%x: !llvm.ptr, %b: !llvm.ptr, %strict: i1, %loc: i1,
     }
     %val64 = trikeshed.at %rs[%vwx] : !s64, index -> i64
     %val = llvm.inttoptr %val64 : i64 to !llvm.ptr
-    func.call @xw_value(%x, %val, %strict, %loc, %d1, %apos) : (!llvm.ptr, !llvm.ptr, i1, i1, i64, !llvm.ptr) -> ()
+    func.call @xw_value(%x, %val, %strict, %loc, %d1, %apos, %room) : (!llvm.ptr, !llvm.ptr, i1, i1, i64, !llvm.ptr, i64) -> ()
     %rc = func.call @xw_row(%x, %kClose, %depth, %wAttr) : (!llvm.ptr, i64, i64, index) -> !llvm.ptr
   }
   return
@@ -374,9 +377,15 @@ func.func private @xw_attrs(%x: !llvm.ptr, %b: !llvm.ptr, %strict: i1, %loc: i1,
 
 // toXML: one value at depth, forced first when strict.  Its two words (type/aux, the union) are read once, after the
 // forcing (which may replace a thunk's contents).
-func.func private @xw_value(%x: !llvm.ptr, %v: !llvm.ptr, %strict: i1, %loc: i1, %depth: i64, %pos: !llvm.ptr) {
+func.func private @xw_value(%x: !llvm.ptr, %v: !llvm.ptr, %strict: i1, %loc: i1, %depth: i64, %pos: !llvm.ptr, %room: i64) {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
+  // Nix's addCallDepth for each value walked: past max-call-depth (no room left) it throws here; the children get room-1
+  %deep = arith.cmpi sle, %room, %c0 : i64
+  scf.if %deep {
+    func.call @nixev_xw_deep(%x, %pos) : (!llvm.ptr, !llvm.ptr) -> ()
+  }
+  %room1 = arith.subi %room, %c1 : i64
   %c2 = arith.constant 2 : i64
   %c7 = arith.constant 7 : i64
   %c8 = arith.constant 8 : i64
@@ -499,14 +508,14 @@ func.func private @xw_value(%x: !llvm.ptr, %v: !llvm.ptr, %strict: i1, %loc: i1,
       }
       %fresh = arith.cmpi ne, %fresh32, %z32 : i32
       scf.if %fresh {
-        func.call @xw_attrs(%x, %bind, %strict, %loc, %d1) : (!llvm.ptr, !llvm.ptr, i1, i1, i64) -> ()
+        func.call @xw_attrs(%x, %bind, %strict, %loc, %d1, %room1) : (!llvm.ptr, !llvm.ptr, i1, i1, i64, i64) -> ()
       } else {
         %rr = func.call @xw_row(%x, %kEmpty, %d1, %wRepeated) : (!llvm.ptr, i64, i64, index) -> !llvm.ptr
       }
       %rc = func.call @xw_row(%x, %kClose, %depth, %wDrv) : (!llvm.ptr, i64, i64, index) -> !llvm.ptr
     } else {
       %r = func.call @xw_row(%x, %kOpen, %depth, %wAttrs) : (!llvm.ptr, i64, i64, index) -> !llvm.ptr
-      func.call @xw_attrs(%x, %bind, %strict, %loc, %d1) : (!llvm.ptr, !llvm.ptr, i1, i1, i64) -> ()
+      func.call @xw_attrs(%x, %bind, %strict, %loc, %d1, %room1) : (!llvm.ptr, !llvm.ptr, i1, i1, i64, i64) -> ()
       %rc = func.call @xw_row(%x, %kClose, %depth, %wAttrs) : (!llvm.ptr, i64, i64, index) -> !llvm.ptr
     }
     scf.yield
@@ -522,7 +531,7 @@ func.func private @xw_value(%x: !llvm.ptr, %v: !llvm.ptr, %strict: i1, %loc: i1,
     scf.for %i = %zi to %ni step %one {
       %e64 = trikeshed.at %es[%i] : !s64, index -> i64
       %e = llvm.inttoptr %e64 : i64 to !llvm.ptr
-      func.call @xw_value(%x, %e, %strict, %loc, %d1, %pos) : (!llvm.ptr, !llvm.ptr, i1, i1, i64, !llvm.ptr) -> ()
+      func.call @xw_value(%x, %e, %strict, %loc, %d1, %pos, %room1) : (!llvm.ptr, !llvm.ptr, i1, i1, i64, !llvm.ptr, i64) -> ()
     }
     %rc = func.call @xw_row(%x, %kClose, %depth, %wList) : (!llvm.ptr, i64, i64, index) -> !llvm.ptr
     scf.yield
@@ -611,7 +620,7 @@ func.func private @xw_value(%x: !llvm.ptr, %v: !llvm.ptr, %strict: i1, %loc: i1,
 }
 
 // printValueAsXML's document: <expr> around the value at depth 1 (no position), the rows left in the bridge's fill
-func.func @nixev_ts_xml_walk(%x: !llvm.ptr, %v: !llvm.ptr, %strict: i32, %loc: i32) {
+func.func @nixev_ts_xml_walk(%x: !llvm.ptr, %v: !llvm.ptr, %strict: i32, %loc: i32, %room: i64) {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
   %z32 = arith.constant 0 : i32
@@ -620,7 +629,7 @@ func.func @nixev_ts_xml_walk(%x: !llvm.ptr, %v: !llvm.ptr, %strict: i32, %loc: i
   %l = arith.cmpi ne, %loc, %z32 : i32
   %null = llvm.inttoptr %c0 : i64 to !llvm.ptr
   %r = func.call @xw_row(%x, %c0, %c0, %wExpr) : (!llvm.ptr, i64, i64, index) -> !llvm.ptr
-  func.call @xw_value(%x, %v, %s, %l, %c1, %null) : (!llvm.ptr, !llvm.ptr, i1, i1, i64, !llvm.ptr) -> ()
+  func.call @xw_value(%x, %v, %s, %l, %c1, %null, %room) : (!llvm.ptr, !llvm.ptr, i1, i1, i64, !llvm.ptr, i64) -> ()
   %rc = func.call @xw_row(%x, %c1, %c0, %wExpr) : (!llvm.ptr, i64, i64, index) -> !llvm.ptr
   return
 }

@@ -981,6 +981,7 @@ struct EvalState {
 /// Render an error the way Nix does ("error: ..." with source excerpt).
 composite::Text formatError(EvalState *state, const EvalError &e);
 composite::Text formatParseError(const nixfe::ParseError &e, const char *kind = "error");
+std::string_view dataFile(std::string_view f); // a position's file as Nix gives it in data: a corepkg's is /X
 /// A source's text: one of lib/Corepkgs' (embedded, by its /__corepkgs__/NAME path), else the file's.
 composite::Text readSource(std::string_view path);
 /// A path with its symlinks followed to the final target; a missing one throws when it must exist, else stays as it is.

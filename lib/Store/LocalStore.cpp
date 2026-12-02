@@ -781,9 +781,7 @@ void Store::addPermRoot(std::string_view storePath, std::string_view link) {
     throw Error(composite::cat("creating symlink '", link, "': ", strerror(errno)));
   composite::Text rootDir = settings.stateDir + "/gcroots/auto";
   createDirs(rootDir);
-  char absBuf[PATH_MAX];
-  composite::Text abs(link);
-  if (!link.starts_with('/') && getcwd(absBuf, sizeof absBuf)) abs = composite::cat(absBuf, "/", link);
+  composite::Text abs = link.starts_with('/') ? composite::Text(link) : composite::cat(nixsys::cwd(), "/", link);
   composite::Text rootLink = rootDir + "/" + hashString(HashAlgo::SHA256, abs).to_string(HashFormat::Nix32, false).substr(0, 32);
   unlink(rootLink.c_str());
   symlink(abs.c_str(), rootLink.c_str());
