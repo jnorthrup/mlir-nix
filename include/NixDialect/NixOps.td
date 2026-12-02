@@ -215,7 +215,7 @@ def Nix_SelectOp : Nix_Op<"select", [NoMemoryEffect, AttrSizedOperandSegments, N
         %v = nix.select %set ["pkgs", %k, "version"] or %default
   }];
   let arguments = !con((ins NixAny:$base, Variadic<NixAny>:$dyn_keys,
-                       Optional<NixAny>:$default_value, Nix_NamesProp:$path), NixPos);
+                       Optional<NixAny>:$default_value, Nix_NamesProp:$path, Nix_I64sProp:$dyn_pos), NixPos);
   let results = (outs NixVal:$result);
   let assemblyFormat =
       "custom<NixValue>($base, type($base)) custom<AttrPath>($path, $dyn_keys, type($dyn_keys)) (`or` custom<NixValue>($default_value, type($default_value))^)? attr-dict";
@@ -224,8 +224,8 @@ def Nix_SelectOp : Nix_Op<"select", [NoMemoryEffect, AttrSizedOperandSegments, N
 
 def Nix_HasAttrOp : Nix_Op<"has_attr", [NoMemoryEffect, NixModes<[0], []>]> {
   let summary = "attribute path test `e ? a.b`";
-  let description = [{ `path`/`dyn_keys` as in `nix.select`. }];
-  let arguments = !con((ins NixAny:$base, Variadic<NixAny>:$dyn_keys, Nix_NamesProp:$path), NixPos);
+  let description = [{ `path`/`dyn_keys` as in `nix.select`; `dyn_pos` each computed key's position (Nix's getPos of it). }];
+  let arguments = !con((ins NixAny:$base, Variadic<NixAny>:$dyn_keys, Nix_NamesProp:$path, Nix_I64sProp:$dyn_pos), NixPos);
   let results = (outs NixVal:$result);
   let assemblyFormat = "custom<NixValue>($base, type($base)) custom<AttrPath>($path, $dyn_keys, type($dyn_keys)) attr-dict";
   let hasVerifier = 1;
@@ -285,7 +285,11 @@ def Nix_NotOp : Nix_Op<"not", [NoMemoryEffect, NixModes<[0], []>]> {
 
 def Nix_ConcatStringsOp : Nix_Op<"concat_strings", [NoMemoryEffect]> {
   let summary = "`+`: an integer, a float, a path or a string, by its operands";
-  let arguments = !con((ins Variadic<NixAny>:$parts), NixPos);
+  let description = [{
+    `part_pos` holds each part's position as Nix's parser records it (the first token of `+`'s operand), for the
+    part's errors ("while evaluating a path segment", "cannot add ...", an integer overflow); none when absent.
+  }];
+  let arguments = !con((ins Variadic<NixAny>:$parts, Nix_I64sProp:$part_pos), NixPos);
   let results = (outs NixVal:$result);
   let assemblyFormat = "custom<NixValues>($parts, type($parts)) attr-dict";
   let hasFolder = 1;
@@ -293,7 +297,8 @@ def Nix_ConcatStringsOp : Nix_Op<"concat_strings", [NoMemoryEffect]> {
 
 def Nix_InterpolateOp : Nix_Op<"interpolate", [NoMemoryEffect]> {
   let summary = "string interpolation `\"a${e}b\"`: always a string (each part coerced to one)";
-  let arguments = !con((ins Variadic<NixAny>:$parts), NixPos);
+  let description = [{ `part_pos`: each part's position as Nix records it (an antiquotation's `${`), as concat_strings'. }];
+  let arguments = !con((ins Variadic<NixAny>:$parts, Nix_I64sProp:$part_pos), NixPos);
   let results = (outs NixString:$result);
   let assemblyFormat = "custom<NixValues>($parts, type($parts)) attr-dict";
   let hasFolder = 1;

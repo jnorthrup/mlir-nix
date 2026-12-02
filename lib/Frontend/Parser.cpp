@@ -621,31 +621,23 @@ struct Parser {
     return finals;
   }
   Value identity(Value v, Pos p) { return nd::ApplyOp::create(b, noLoc(), valTy(), v, mlir::ValueRange{}, at(p)); }
-  Value builtin(llvm::StringRef name) {
-    auto it = builtinCache.find(name);
-    if (it != builtinCache.end()) return it->second;
-    mlir::OpBuilder::InsertionGuard g(b);
-    b.setInsertionPointToStart(topBlock);
-    Value v = nd::BuiltinOp::create(b, noLoc(), valTy(), Name::persist(name));
-    return builtinCache[name] = v;
-  }
-  /// A reference to the base environment.  `true`, `false` and `null` are constants (ConstantLike: they fold, and can be
-  /// operands of folded primops); everything else is a `nix.builtin`.
+  /// A reference to the base environment, made once a name at the top.  `true`, `false` and `null` are constants
+  /// (ConstantLike: they fold, and can be operands of folded primops); everything else is a `nix.builtin`.
   Value baseRef(llvm::StringRef name) {
-    if (name != "true" && name != "false" && name != "null") return builtin(name);
     auto it = builtinCache.find(name);
     if (it != builtinCache.end()) return it->second;
     mlir::OpBuilder::InsertionGuard g(b);
     b.setInsertionPointToStart(topBlock);
     Value v = name == "null" ? nd::NullOp::create(b, noLoc(), valTy()).getResult()
-                             : nd::BoolOp::create(b, noLoc(), valTy(), b.getBoolAttr(name == "true")).getResult();
+              : name == "true" || name == "false" ? nd::BoolOp::create(b, noLoc(), valTy(), b.getBoolAttr(name == "true")).getResult()
+                                                  : nd::BuiltinOp::create(b, noLoc(), valTy(), Name::persist(name)).getResult();
     return builtinCache[name] = v;
   }
   Value str(Name n) { return nd::StringOp::create(b, noLoc(), nd::stringType(b.getContext()), n); }
   /// `base.key` with a literal key.
   Value selectLiteral(Pos p, Value base, Name key, Value def = Value()) {
     Name path[1] = {key};
-    return nd::SelectOp::create(b, noLoc(), valTy(), base, mlir::ValueRange{}, def, path, at(p));
+    return nd::SelectOp::create(b, noLoc(), valTy(), base, mlir::ValueRange{}, def, path, llvm::ArrayRef<int64_t>{}, at(p));
   }
   /// Where `name` resolves without a `with`: a lexical binding, else the base environment.  Null when only a `with`, or
   /// nothing, can supply it.
@@ -820,12 +812,13 @@ struct Parser {
     Value base = val(e);
     llvm::SmallVector<Name> comps;
     llvm::SmallVector<Value> dyn;
+    llvm::SmallVector<int64_t> dynAt; // each computed key's place (Nix's getPos of it), for its error
     for (Comp &c : path) {
       comps.push_back(c.name);
-      if (c.computed()) dyn.push_back(val(c.expr));
+      if (c.computed()) dyn.push_back(val(c.expr)), dynAt.push_back(at(c.expr.pos));
     }
     Value dv = def ? val(*def) : Value();
-    return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, dyn, dv, comps, at(p)));
+    return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, dyn, dv, comps, dynAt, at(p)));
   }
   Node hasAttr(Pos p, Node &e, Path &path) {
     if (mode == Mode::Show) {
@@ -837,11 +830,12 @@ struct Parser {
     Value base = val(e);
     llvm::SmallVector<Name> comps;
     llvm::SmallVector<Value> dyn;
+    llvm::SmallVector<int64_t> dynAt;
     for (Comp &c : path) {
       comps.push_back(c.name);
-      if (c.computed()) dyn.push_back(val(c.expr));
+      if (c.computed()) dyn.push_back(val(c.expr)), dynAt.push_back(at(c.expr.pos));
     }
-    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, dyn, comps, at(p)));
+    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, dyn, comps, dynAt, at(p)));
   }
   Node not_(Pos p, Node e) {
     if (mode == Mode::Show) return text(composite::cat("(! ", txt(e), ")"), K_EXPR, p);
@@ -876,9 +870,10 @@ struct Parser {
     }
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     auto vs = llvm::to_vector(parts |α| [&](Node &x) { return positioned(val(x), x.pos); });
+    auto ps = llvm::to_vector(parts |α| [&](Node &x) { return at(x.pos); }); // each part's place for its errors (part_pos)
     if (forceString) // an interpolation: always a string
-      return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), nd::stringType(b.getContext()), vs, at(p)));
-    return mk(K_EXPR, p, nd::ConcatStringsOp::create(b, noLoc(), valTy(), vs, at(p)));
+      return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), nd::stringType(b.getContext()), vs, ps, at(p)));
+    return mk(K_EXPR, p, nd::ConcatStringsOp::create(b, noLoc(), valTy(), vs, ps, at(p)));
   }
   Node intLit(int64_t v, Pos p) {
     if (mode == Mode::Show) return text(composite::str(v), K_EXPR, p);
@@ -1822,9 +1817,10 @@ struct Parser {
     return nullptr;
   }
 
-  Node lowerBin(const BinOp &d, Pos p, Node &l, Node &r) {
-    if (d.bin == kConcat) {
+  Node lowerBin(const BinOp &d, Pos p, Node &l, Node &r, Pos lpos, Pos rpos) {
+    if (d.bin == kConcat) { // Nix records each operand of `+` at its first token
       Node parts[2] = {std::move(l), std::move(r)};
+      parts[0].pos = lpos, parts[1].pos = rpos;
       return concat(p, false, parts);
     }
     if (d.bin != kCall) return bin(Bin(d.bin), p, l, r);
@@ -1863,8 +1859,9 @@ struct Parser {
         Path path = parseAttrPath();
         lhs = hasAttr(opPos, lhs, path);
       } else {
+        Pos rpos = cur().pos;
         Node rhs = parseOp(d->right ? d->prec : d->prec + 1);
-        lhs = lowerBin(*d, opPos, lhs, rhs);
+        lhs = lowerBin(*d, opPos, lhs, rhs, pos, rpos);
       }
       lastNonAssoc = d->non ? d->prec : -1;
     }
@@ -2149,6 +2146,7 @@ extern "C" void nixfe_sp_expr(void *c) {
   Token open = sp(c).p->take();
   Node e = sp(c).p->parseExpr();
   sp(c).p->expectChar('}');
+  e.pos = open.pos; // Nix records an antiquotation at its `${`
   if (sp(c).mode == 1) sp(c).ind.append(composite::Join<Token, Node>{open, std::move(e)});
   else sp(c).parts.push_back(std::move(e));
 }

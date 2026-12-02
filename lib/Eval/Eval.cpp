@@ -1641,16 +1641,18 @@ void EvalState::evalAttrsDynamic(Node *node, Frame *env, Value &out) {
 // throwIntOverflow) stay C++ callbacks; the int add + overflow test, the int->float promotion, the float adds and the
 // window collection (views[nv], total) are MLIR.  The PATH case's concat is a combineAll drained once into the Text;
 // canonPath and mkPath stay here.  ConcatRec / ConcatResult layouts are the .mlir's record / result (asserted below).
-struct ConcatCtx { EvalState *st; Frame *env; Node **parts; NixStringContext *context; cp::Text *scratch; PieceContexts *own; };
+struct ConcatCtx { EvalState *st; Frame *env; Node **parts; NixStringContext *context; cp::Text *scratch; PieceContexts *own; llvm::ArrayRef<int64_t> at; };
 struct ConcatRec { uint8_t ft, kind; int64_t payload; composite::Chars w; };
 struct ConcatResult { int64_t firstType, n; double nf; int64_t nv, total; };
 static_assert(offsetof(ConcatRec, payload) == 8 && offsetof(ConcatRec, w) == 16 && sizeof(ConcatRec) == 32);
 static_assert(offsetof(ConcatResult, nf) == 16 && offsetof(ConcatResult, nv) == 24 && offsetof(ConcatResult, total) == 32 && sizeof(ConcatResult) == 40);
+// a part's place, as Nix's parser recorded it (part_pos: `+`'s operand's first token, an antiquotation's `${`)
+static PosPtr partPos(ConcatCtx *c, int64_t k) { return size_t(k) < c->at.size() ? nd::posOfWord(uint64_t(c->at[k])) : c->parts[k]->pos(); }
 extern "C" {
 void nixev_ts_concat_parts(ConcatCtx *ctx, int64_t np, int64_t forceString, composite::Chars *views, ConcatResult *res);
 int64_t nixev_ts_path_concat(const composite::Chars *pieces, int64_t np, char *into);
 void nixev_cc_part(ConcatCtx *c, int64_t k, int64_t ft, int64_t isFirst, ConcatRec *rec) {
-  Node *pv = c->parts[k]; PosPtr ppos = pv->pos();
+  Node *pv = c->parts[k]; PosPtr ppos = partPos(c, k);
   Value *v = c->st->lookupForced(c->env, pv); c->st->forceValue(*v, ppos);
   VType ftt = isFirst ? v->type : VType(ft); rec->ft = uint8_t(ftt);
   if (ftt == VType::Int || ftt == VType::Float) {
@@ -1665,7 +1667,7 @@ void nixev_cc_part(ConcatCtx *c, int64_t k, int64_t ft, int64_t isFirst, ConcatR
     rec->kind = 0; rec->payload = w.size(); rec->w = w;
   }
 }
-[[noreturn]] void nixev_cc_overflow(ConcatCtx *c, int64_t k, int64_t n, int64_t x) { throwIntOverflow(n, x, c->parts[k]->pos()); }
+[[noreturn]] void nixev_cc_overflow(ConcatCtx *c, int64_t k, int64_t n, int64_t x) { throwIntOverflow(n, x, partPos(c, k)); }
 }
 
 void EvalState::evalConcatStrings(Node *node, Frame *env, Value &out) {
@@ -1680,7 +1682,8 @@ void EvalState::evalConcatStrings(Node *node, Frame *env, Value &out) {
   composite::Chars *views = np <= 16 ? stackViews : static_cast<composite::Chars *>(alloc.Allocate(np * sizeof(composite::Chars), alignof(composite::Chars)));
   cp::Text scratch;
   PieceContexts own; // the string pieces' own contexts: shared as the result's when there is one, merged only when there are several
-  ConcatCtx ctx{this, env, node->operands, &context, &scratch, &own};
+  ConcatCtx ctx{this, env, node->operands, &context, &scratch, &own,
+                forceString ? cast<nd::InterpolateOp>(node->def).getPartPos() : cast<nd::ConcatStringsOp>(node->def).getPartPos()};
   ConcatResult r;
   nixev_ts_concat_parts(&ctx, int64_t(np), int64_t(forceString), views, &r);
   PosPtr pos = node->pos();
@@ -1698,9 +1701,10 @@ void EvalState::evalConcatStrings(Node *node, Frame *env, Value &out) {
 }
 
 Symbol EvalState::pathSymbol(const nixfe::Name &comp, Node *const *dyn, unsigned &nextDyn, Frame *env,
-                             PosPtr pos) {
+                             PosPtr pos, llvm::ArrayRef<int64_t> dynAt) { // a computed key at its own place (dyn_pos), as Nix's getName
   if (!comp.isNull()) return symbolOf(comp);
-  return symbolOfString(forceStringNoCtx(*lookupForced(env, dyn[nextDyn++]), pos, "while evaluating an attribute name"));
+  PosPtr at = nextDyn < dynAt.size() ? nd::posOfWord(uint64_t(dynAt[nextDyn])) : pos;
+  return symbolOfString(forceStringNoCtx(*lookupForced(env, dyn[nextDyn++]), at, "while evaluating an attribute name"));
 }
 
 Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess) {
@@ -1711,13 +1715,7 @@ Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t &gue
   throwAttrMissing(symbols[key], pos);
 }
 
-Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos) {
-  forceValue(base, pos);
-  if (base.type != VType::Attrs)
-    throwTypeError("a set", base, pos, "while selecting an attribute");
-  if (const Attr *attr = base.attrs->get(key)) return attr->value;
-  throwAttrMissing(symbols[key], pos);
-}
+Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos) { uint32_t row = 0; return selectField(base, key, pos, row); }
 
 const Attr *EvalState::getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx) {
   if (const Attr *a = attrs->get(name)) return a;
@@ -1762,8 +1760,9 @@ void evalSelect(EvalState &st, Node *n, Frame *env, Value &out) {
   Value *cur = dynamic ? st.lookup(env, x[0]) : &st.operand(env, x[0], tb);
   unsigned nextDyn = 0;
   bool first = true; // the first name has the node's row guess
-  for (const nixfe::Name &comp : cast<nd::SelectOp>(n->def).getPath()) {
-    Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos);
+  auto sel = cast<nd::SelectOp>(n->def);
+  for (const nixfe::Name &comp : sel.getPath()) {
+    Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos, sel.getDynPos());
     if (!def) {
       cur = first ? st.selectField(*cur, sym, pos, n->rowGuess) : st.selectField(*cur, sym, pos);
       first = false;
@@ -1812,9 +1811,10 @@ void evalHasAttr(EvalState &st, Node *n, Frame *env, Value &out) {
   Value *cur = n->nDyn ? st.lookup(env, x[0]) : &st.operand(env, x[0], tb);
   unsigned nextDyn = 0;
   bool first = true; // the first name has the node's row guess
-  for (const nixfe::Name &comp : cast<nd::HasAttrOp>(n->def).getPath()) {
+  auto has = cast<nd::HasAttrOp>(n->def);
+  for (const nixfe::Name &comp : has.getPath()) {
     st.forceValue(*cur, pos);
-    Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos);
+    Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos, has.getDynPos());
     if (cur->type != VType::Attrs) return st.mkBool(out, false);
     const Attr *a = first ? cur->attrs->getGuess(sym, n->rowGuess) : cur->attrs->get(sym);
     first = false;

@@ -767,7 +767,7 @@ struct EvalState {
   StrSymEntry strSymCache[kStrSymCache];
   /// Symbol of one select/has_attr path component: literal (a name) or the
   /// next computed key (operand), forced to a string.
-  Symbol pathSymbol(const nixfe::Name &comp, Node *const *dyn, unsigned &nextDyn, Frame *env, PosPtr pos);
+  Symbol pathSymbol(const nixfe::Name &comp, Node *const *dyn, unsigned &nextDyn, Frame *env, PosPtr pos, llvm::ArrayRef<int64_t> dynAt);
   Value *lookup(Frame *f, Node *v) { return lookupImpl(f, v, false); }
   /// The same for a consumer that forces the cell next: one it makes is evaluated now, not a thunk (a cell already there is as it is).
   Value *lookupForced(Frame *f, Node *v) { return lookupImpl(f, v, true); }
