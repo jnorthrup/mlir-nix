@@ -4,7 +4,6 @@
 #include "Nix/Prefetch.h"
 #include "Nix/Store.h"
 
-#include "llvm/ADT/ArrayRef.h"
 #if defined(MLNIX_SHA256_OPENSSL)
 #define OPENSSL_SUPPRESS_DEPRECATED // the low-level SHA256_* calls: no provider lookup per hash
 #include <openssl/sha.h>
@@ -17,32 +16,18 @@
 namespace nixstore {
 
 const char nix32Chars[33] = "0123456789abcdfghijklmnpqrsvwxyz";
+static const char *const algoNames[] = {"md5", "sha1", "sha256", "sha512"}; // HashAlgo's order
 
 size_t hashSize(HashAlgo a) {
-  switch (a) {
-  case HashAlgo::MD5: return 16;
-  case HashAlgo::SHA1: return 20;
-  case HashAlgo::SHA256: return 32;
-  case HashAlgo::SHA512: return 64;
-  }
-  return 0;
+  static const uint8_t sizes[] = {16, 20, 32, 64};
+  return sizes[int(a)];
 }
 
-std::string_view algoName(HashAlgo a) {
-  switch (a) {
-  case HashAlgo::MD5: return "md5";
-  case HashAlgo::SHA1: return "sha1";
-  case HashAlgo::SHA256: return "sha256";
-  case HashAlgo::SHA512: return "sha512";
-  }
-  return "?";
-}
+std::string_view algoName(HashAlgo a) { return algoNames[int(a)]; }
 
 composite::Maybe<HashAlgo> parseHashAlgo(std::string_view s) {
-  if (s == "md5") return HashAlgo::MD5;
-  if (s == "sha1") return HashAlgo::SHA1;
-  if (s == "sha256") return HashAlgo::SHA256;
-  if (s == "sha512") return HashAlgo::SHA512;
+  for (int i = 0; i < 4; i++)
+    if (s == algoNames[i]) return HashAlgo(i);
   return nullptr;
 }
 
@@ -85,37 +70,27 @@ static_assert(md5CtxSize <= sizeof(HashSink::impl) && sha1CtxSize <= sizeof(Hash
               "a hash context fits in its sink");
 static_assert(alignof(HashSink) >= 16 && offsetof(HashSink, impl) % 16 == 0, "Sha256.mlir reads the state as two aligned vectors");
 
-HashSink::HashSink(HashAlgo a) : algo(a) {
-  switch (a) {
-  case HashAlgo::MD5: mlnix_md5_init(impl); break;
-  case HashAlgo::SHA1: mlnix_sha1_init(impl); break;
-  case HashAlgo::SHA256: mlnix_sha256_init(impl); break;
-  case HashAlgo::SHA512: mlnix_sha512_init(impl); break;
-  }
-}
+// Each digest's entries, in HashAlgo's order.
+static const struct Digest {
+  void (*init)(void *);
+  void (*update)(void *, const uint8_t *, size_t);
+  void (*final)(void *, uint8_t *);
+} digests[] = {{mlnix_md5_init, mlnix_md5_update, mlnix_md5_final}, {mlnix_sha1_init, mlnix_sha1_update, mlnix_sha1_final},
+               {mlnix_sha256_init, mlnix_sha256_update, mlnix_sha256_final}, {mlnix_sha512_init, mlnix_sha512_update, mlnix_sha512_final}};
+
+HashSink::HashSink(HashAlgo a) : algo(a) { digests[int(a)].init(impl); }
 
 HashSink::~HashSink() = default;
 
 void HashSink::update(std::string_view data) {
   total += data.size();
-  llvm::ArrayRef<uint8_t> a((const uint8_t *)data.data(), data.size());
-  switch (algo) {
-  case HashAlgo::MD5: mlnix_md5_update(impl, a.data(), a.size()); break;
-  case HashAlgo::SHA1: mlnix_sha1_update(impl, a.data(), a.size()); break;
-  case HashAlgo::SHA256: mlnix_sha256_update(impl, a.data(), a.size()); break;
-  case HashAlgo::SHA512: mlnix_sha512_update(impl, a.data(), a.size()); break;
-  }
+  digests[int(algo)].update(impl, (const uint8_t *)data.data(), data.size());
 }
 
 Hash HashSink::finish() {
   Hash h;
   h.algo = algo;
-  switch (algo) {
-  case HashAlgo::MD5: mlnix_md5_final(impl, h.bytes); break;
-  case HashAlgo::SHA1: mlnix_sha1_final(impl, h.bytes); break;
-  case HashAlgo::SHA256: mlnix_sha256_final(impl, h.bytes); break;
-  case HashAlgo::SHA512: mlnix_sha512_final(impl, h.bytes); break;
-  }
+  digests[int(algo)].final(impl, h.bytes);
   return h;
 }
 
@@ -199,16 +174,23 @@ Hash parseHash(std::string_view s, composite::Maybe<HashAlgo> algo) {
   int64_t info[3] = {0, 0, 0};
   int64_t known = !algo ? -1 : int64_t(*algo);
   int64_t code = nixstore_ts_parsehash(s.data(), int64_t(s.size()), known, h.bytes, (uint8_t *)scratch.begin(), info);
-  std::string_view orig = s;
+  // Nix's messages name the digest after its `algo:` or `algo-` prefix, and a digest that does not decode to the
+  // algorithm's size says what it did decode to (info[2], base64's count: 0 when a character is not base64; base-16 and
+  // nix32 none: parseLowLevel drops the decoder's error and reports the empty result)
+  size_t colon = s.find(':'), dash = s.find('-'), want = hashSize(HashAlgo(info[0]));
+  std::string_view rest = s.substr(colon != composite::npos ? colon + 1 : dash != composite::npos && code >= 4 ? dash + 1 : 0);
+  auto invalid = [&](const char *enc, int64_t got) { return Error(composite::cat("invalid ", enc, " hash '", rest, "', length ", got, " != expected length ", want)); };
   switch (code) {
   case 0: h.algo = HashAlgo(info[0]); return h;
   case 1: throw Error(composite::cat("unknown hash algorithm '", s.substr(0, size_t(info[1])), "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"));
-  case 2: throw Error(composite::cat("hash '", orig, "' should have type '", algoName(*algo), "'"));
-  case 3: throw Error(composite::cat("hash '", orig, "' does not include a type, nor is the type otherwise known from context"));
-  case 4: throw Error(composite::cat("hash '", orig, "' has wrong length for hash algorithm '", algoName(HashAlgo(info[0])), "'"));
-  case 5: throw Error(composite::cat("invalid base-16 hash '", orig, "'"));
-  case 6: throw Error(composite::cat("invalid nix32 hash '", orig, "'"));
-  default: throw Error(composite::cat("invalid SRI hash '", orig, "'"));
+  case 2: throw Error(composite::cat("hash '", s, "' should have type '", algoName(*algo), "'"));
+  case 3: throw Error(composite::cat("hash '", s, "' does not include a type, nor is the type otherwise known from context"));
+  case 4:
+    if (rest.size() == (4 * want / 3 + 3) / 4 * 4) throw invalid("Base64", info[2]); // its length is base64's
+    throw Error(composite::cat("hash '", rest, "' has wrong length for hash algorithm '", algoName(HashAlgo(info[0])), "'"));
+  case 5: throw invalid("base16", 0);
+  case 6: throw invalid("nix32", 0);
+  default: throw invalid("SRI", info[2]);
   }
 }
 

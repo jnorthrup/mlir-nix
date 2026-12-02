@@ -1055,11 +1055,7 @@ void registerBuiltins(EvalState &state) {
     }
     st.callFunction(*fn, *args[0], v, pos);
   });
-  S.addPrimOp("__findFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto name = st.forceStringNoCtx(*args[1], pos, "while evaluating the second argument passed to builtins.findFile");
-    composite::Text p = st.findFile(*args[0], name, pos);
-    st.mkPath(v, p);
-  });
+  S.addPrimOp("__findFile", [](EvalState &st, A args, Value &v, PosPtr pos) { st.mkPath(v, st.findFile(*args[0], *args[1], pos)); });
 }
 
 } // namespace nixev

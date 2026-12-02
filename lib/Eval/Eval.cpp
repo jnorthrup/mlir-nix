@@ -1893,9 +1893,10 @@ void evalUpdate(EvalState &st, Node *n, Frame *env, Value &out) {
 void evalConcatLists(EvalState &st, Node *n, Frame *env, Value &out) {
   Value tl, tr;
   PosPtr pos = n->pos();
-  Value *l = &st.operand(env, n->operands[0], tl);
+  Value *l = &st.operand(env, n->operands[0], tl), *r; // Nix's ExprOpConcatLists: both operands evaluated, then each a list
+  st.forceValue(*l, pos);
+  st.forceValue(*(r = &st.operand(env, n->operands[1], tr)), pos);
   st.forceList(*l, pos, "while evaluating one of the elements to concatenate");
-  Value *r = &st.operand(env, n->operands[1], tr);
   st.forceList(*r, pos, "while evaluating one of the elements to concatenate");
   if (l->listSize() == 0) { out = *r; return; }
   if (r->listSize() == 0) { out = *l; return; }
@@ -2741,8 +2742,10 @@ cp::Text EvalState::realisedPath(Value &v, PosPtr pos) {
   return p;
 }
 
-cp::Text EvalState::findFile(Value &searchPath, std::string_view name, PosPtr pos) {
+cp::Text EvalState::findFile(Value &searchPath, Value &nameV, PosPtr pos) {
+  // Nix's prim_findFile: every element forced and its path realised, then the name, then the lookup
   forceList(searchPath, pos, "while evaluating the first argument passed to builtins.findFile");
+  cp::MutableSeries<cp::Join<cp::Text, cp::Text>> elems; // prefix |j| path
   for (Value &e : searchPath.values()) {
     forceAttrs(e, pos, "while evaluating an element of the list passed to builtins.findFile");
     cp::Text prefix;
@@ -2751,6 +2754,10 @@ cp::Text EvalState::findFile(Value &searchPath, std::string_view name, PosPtr po
     NixStringContext ctx;
     cp::Text p = coerceToString(*pa->value, ctx, false, false, pos, "while evaluating the `path` attribute of an element of the list passed to builtins.findFile");
     realiseContext(ctx, pos);
+    elems.append(cp::mv(prefix) |cp::j| cp::mv(p));
+  }
+  std::string_view name = forceStringNoCtx(nameV, pos, "while evaluating the second argument passed to builtins.findFile");
+  for (auto &[prefix, p] : elems) {
     cp::Text rest;
     if (!prefix.empty()) {
       if (name.substr(0, prefix.size()) != prefix) continue;

@@ -355,10 +355,8 @@ composite::Text cwdPath() {
 
 /// Locate the file argument (handles <lookup> and directories).
 composite::Text lookupFileArg(EvalState &st, std::string_view s) {
-  if (s.size() > 2 && s.front() == '<' && s.back() == '>') {
-    Value *np = st.baseEnvValue("__nixPath");
-    return st.findFile(*np, s.substr(1, s.size() - 2), nullptr);
-  }
+  if (s.size() > 2 && s.front() == '<' && s.back() == '>')
+    return st.findFile(*st.baseEnvValue("__nixPath"), *st.newString(s.substr(1, s.size() - 2)), nullptr);
   return absPath(s);
 }
 
@@ -457,6 +455,7 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
       lineToStdout(p);
       return nullptr;
     }
+    if (p.starts_with("/__corepkgs__/")) return st.evalFile(p); // <nix/...>: an embedded corepkg, no file to read
     composite::Text resolved = st.resolveExprPath(st.realisePath(p, nullptr));
     if (resolved.size() > 5 && resolved.substr(resolved.size() - 5) == ".mlir") return st.evalMLIRFile(resolved, "");
     composite::Text text = nixstore::readFile(resolved);
