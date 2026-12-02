@@ -1215,3 +1215,22 @@ What the gap list missed: B25 was written at pass 20 as "a word of every Binding
 Blackhole tag", a memory cost to measure, and so it waited.  The difference was neither: it was which cell a variable
 binding is, and Nix's rule for that is six lines of ExprVar::maybeThunk.  The same lesson as pass 38: a row's proposed
 fix is a hypothesis; the reference's source is read before the row waits on it.
+OrbStack session (gaps/orb-p39, started and stopped for it): the 145 probes 144/145 against Nix 2.35.4 itself; difftest
+74/74; the Linux gate of `be00843` built in 443 s (load ~25), exact 488/488 on both schedules.  (The gate script said
+rc=1: its last line greps the misses and grep exits 1 when there is none; it now exits 0 unless the build fails.)
+
+Re-analysis after pass 39 (the recursion step).  What is still measurably open, by evidence:
+- B55, fromTOML's words: 384 invalid TOML files whose stderr Nix 2.35.4 gave (refs p36toml); toml11 4's parse
+  errors come from 104 sites in parser.hpp with about 60 distinct titles, often two error blocks and carets of a
+  location's width ("^^^^-- inserting this", "reached EOF").  The pass-35 recipe applies (the reference's parser on the
+  error path only, as JsonError.mlir is nlohmann's); it is the largest open row by size.
+- B8, the Graal arm: still 123/147 (eval-okay, unchanged since f2737bf).  Of the 24: 13 refusals of builtins it does not
+  have (derivation 4, derivationStrict, toXML 2, convertHash, fromTOML, scopedImport, parseFlakeRef, flakeRefToString,
+  path, findFile, a path in a string), and 11 wrong answers, the worse kind: positions (attrpos-routes,
+  inherit-attr-pos, getattrpos, getattrpos-functionargs: unsafeGetAttrPos gives null), string context (context,
+  jit-strings, jit-values, substring-context) and print.  A Kotlin pass in graal/.
+- B57 (fromJSON's error path, 2.8x the reader on a 43 MB text), B52 (a throw through selects), B17 (the GC's last line),
+  B40 (download words; the probe must stay on the machine), B56's other argument forms, B29b (the Linux gate's test
+  scope).  p15's 2 left are B40's and a store path of /etc/hosts, whose bytes differ between the Mac and nixref.
+- Stale rows found: B1d and B1f (the language suite's misses) are closed by pass 39's 488/488; B15's doc line waits for
+  a commit that cuts C++.
