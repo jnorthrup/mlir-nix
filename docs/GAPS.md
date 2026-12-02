@@ -923,3 +923,7 @@ Result (Mac): exact 478/488 on both schedules, none lost; mlir 55/0, prims 121/1
 Result (Mac): exact 478 -> 479 on both schedules (eval-fail-recursion), none lost; mlir 55/0, prims 121/121, fixbugs
 27/27, native-check 125/16/0, confix AGREE; the 145 probes 141/145 with and without --show-trace (139 before), the
 other sets unchanged, none lost.  C++ 22,272 -> 22,266 (TableGen +2).
+- Pass 29 follow-up: `//`'s and with's new position properties are read off the op only when an operand is not a set
+  yet (forced there) or on the error path, so an evaluated operand costs what it cost before; `with s; a + b` and
+  `({ y = 1; } // { x = i; }).x` folded 3,000,000 times: 0.26-0.30 s against 0.27 s for pass 28's binary.  Gates as
+  pass 29 (exact 479/488, native-check 125/16/0, the 145 probes 141/145).  C++ 22,266 -> 22,265.
