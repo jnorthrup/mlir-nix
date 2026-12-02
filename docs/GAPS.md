@@ -77,7 +77,8 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B48 | `or` used as an identifier in an application warns, as Nix 2.35.4's parser (the expression shown parenthesized, a link to the pull request) | mlnix's parser accepts it silently | eval-okay-deprecate-cursed-or | open: the parser's decision (U5) |
 | B49 | a syntax error's expected tokens are bison's for that state | mlnix's hand-written parser lists other tokens in 4 cases | parse-fail-undef-var-2, -unexpected-ellipsis, -unexpected-float, -unexpected-int | open: the parser's decision (U5) |
 | B50 | fromJSON's syntax errors in nlohmann's words (the token last read, its column, "while parsing object key") | JsonRead.mlir's codes map to fewer messages | probes 57, 59 of the 145; probes-p28json.txt (28 of nlohmann's messages: the context — value, object key, object separator, array —, the token — "unexpected end of input", "unexpected number literal", "unexpected ']'", "invalid literal", "invalid string: ...", "invalid number: ..." —, the "expected ..." clause, "last read: '...'" with control bytes as <U+000A>, line and column, "column 0" after a newline) | **closed** (pass 35): the words are nlohmann's own lexer and parser re-reading the text on the error path (lowered/nixeval/JsonError.mlir), and the reader refuses what nlohmann refuses, which it had accepted (`1.`, `-`, `01`, `1e`, a surrogate half alone, an ill-formed UTF-8 byte), and takes what it takes, which it had refused (a UTF-8 BOM).  probes-p28json 30/30 against Nix 2.35.4 with and without `--show-trace` (4 before); the 145 probes 144/145 (142); 211 texts against nlohmann 3.12 211/211 (22), and against Nix 2.35.4 itself 211/211 |
-| B55 | fromTOML's syntax errors as toml11 4 words them (Nix 2.35.4): a title ("[error] toml::parse_key: ..."), the excerpt of one or more locations with carets ("^-- expected =", "^^^-- but value already exists"), hints ("Hint: invalid: _42, 1__000, 0123") | mlnix's TomlScan words are toml11 3's ("expected a value (line 1)") | probes-p28toml.txt: 25 expressions, none the same (pass 28) | open |
+| B55 | fromTOML's syntax errors as toml11 4 words them (Nix 2.35.4): a title ("[error] toml::parse_key: ..."), the excerpt of one or more locations with carets ("^-- expected =", "^^^-- but value already exists"), hints ("Hint: invalid: _42, 1__000, 0123") | mlnix's TomlScan words are toml11 3's ("expected a value (line 1)") | probes-p28toml.txt: 25 expressions, none the same (pass 28) | open (the words; what is taken and refused is B59, closed at pass 36) |
+| B59 | fromTOML takes and refuses what Nix 2.35.4's toml11 4 (TOML 1.0.0) takes and refuses | toml-test 1.5.0's TOML 1.0.0 files against a toml11 4.4.0 oracle (scratch b55/toml-oracle.cpp: Nix's fromTOML.cc parse and visit): 56 of the 371 invalid files were values in mlnix (control characters, DEL and lone CRs in comments and strings; ill-formed UTF-8; escapes of surrogates or past U+10FFFF; `03.14`, `.5`, `1.`, `1.e2`, `1e_2`, `1_e2`; a multi-line string as a key; a [header] over a table dotted keys made, dotted keys into a table a header made or implied) | the classes (both values, both errors, mlnix takes, mlnix refuses) over the 553 files; the 160 values compared as builtins.toJSON writes them | **closed** (pass 36): 0 taken, 0 refused; values 159/160, the one left a libc++ artifact of the oracle (toml11 reads a float with an istream: 5e+22 as 4.9999999999999996e+22 on the Mac, where Nix on Linux reads 5e+22 as mlnix does), to be confirmed in a session |
 | B56 | the command line takes its argument forms as nix-instantiate does: `-E` with an expression that begins with '-' is an unrecognised flag to Nix ("error: unrecognised flag '-\"a\"'" and the usage hint), `<x>` file arguments (a corepkg among them), a directory, stdin | mlnix evaluates `-"a"`; `<nix/fetchurl.nix>` failed until pass 28 | probe 113 of the 145; a probe set of argument forms | **partly closed** (pass 34): an argument that begins with '-' is a flag, even after -E (Nix's: probe 113 the same), and a usage error points to the command's own --help (nix-instantiate's, nix-build's).  Left: a probe set of the other forms |
 | B51 | probe references survive the scratch directory | Nix 2.35.4's outputs for the 145 probes, probes-p7, probes-p15 and probes-p16 (saved by OrbStack sessions, compared on the Mac since pass 15) live in scratch, which prunes after 24 h idle | the files' home | **closed** (pass 17): one archive in the workspace skill's assets (probe-refs-nix-2.35.4.tgz, 1,255 files: the lists, the p16 fixture and every saved ref/) |
 | B52 | an error thrown through selects costs what Nix's frames cost, not a rethrow per select | B26's frame is Nix's catch-and-rethrow per ExprSelect; on macOS each rethrow is a fresh two-phase raise: about 19,500 instructions a select (scratch gaps/select-ab.sh THROW: 2,000 tryEval failures through 20 selects, 4.06 -> 4.85 G, +19%; building the frames themselves ~25 M of that, measured by switching them off).  The plain path: +1.2% on a million nested selects (select-ab.sh HOT), the bench workloads unchanged | select-ab.sh, instr-ab.sh | open: B18b's design question (frames recorded by cleanups during one unwind instead of a catch per level) |
@@ -1073,3 +1074,39 @@ reader it replaced, so it certified that reader's leniency 17 million times.  Le
 is the reference, never the code it replaced (B58); a probe set for an error family holds texts on both sides of the
 edge, valid and invalid neighbours; and a difference is classed (value vs error, error vs value, words) before it is
 filed under a row.  New rows: B57 (the error path's two reads), B58.
+
+### Pass 36 (2026-12-02, from `a4dbadf`): fromTOML takes and refuses what toml11 4 does (B59)
+
+The lesson of pass 35 applied to fromTOML before its words (B55): a corpus on both sides of the grammar and the
+reference library as the oracle.  toml-test 1.5.0's TOML 1.0.0 list (182 valid and 371 invalid files; 9 hold a NUL byte,
+out of the domain: readFile refuses them on both sides) and an oracle built on toml11 4.4.0 (scratch b55/toml-oracle.cpp:
+Nix 2.35.4's fromTOML.cc, `toml::parse(stream, "fromTOML", toml::spec::v(1, 0, 0))` and its visit, which refuses dates
+and times and a NUL; the values dumped as Nix's toJSON dumps them).  Its words match Nix's on probe 1 of p28toml.
+Before: 160 both values, 328 both errors, 56 values in mlnix that are errors in Nix, none the reverse.
+- What a comment or a string holds as itself is toml11's: a tab, ' ' to '~' and well-formed UTF-8 of a scalar value
+  (TomlScan.mlir's tm_char: 19 files with control characters, DEL or a lone CR, 6 with ill-formed UTF-8); new codes 33
+  ("control character in string") and 34 ("invalid UTF-8"), 1 for a comment as before.
+- A \u or \U escape is a scalar value (5 files: surrogates, past U+10FFFF).
+- A float is TOML 1.0.0's grammar, checked on the token before strtod reads it (tm_floatok: 16 files: `03.14`, `.5`, `1.`,
+  `1.e2`, `3.e+20`, `1e_23`, `1_e2`, `1.2_e2`, signed forms).
+- A multi-line string is no key (2 files).
+- Tables (TomlTables.mlir, 8 files): a table made by a dotted key is marked (defined 2), so a [header] naming it is
+  refused (31) as one naming a [header]'s table is; and a dotted key enters only a table a dotted key made (toml11's
+  "reopening a table using dotted keys": a table a header defined or implied, an inline table).  Eleven more cases
+  written to probe the rule's edges agree with the oracle (a header may pass through a dotted table and add a new one
+  under it; `a.b = 1` then `[a.c]`; an inline table closed to both).
+- The checks cost: +25.8% instructions on a 4.5 MB TOML benchmark (20,000 tables, scratch gaps/p36/bench.toml) with a
+  call per string byte, +2.2% with a table of the plain bytes (tm_text), and -0.4% once a run of plain bytes is passed
+  (and copied) at once (tm_run): 0.815 -> 0.811 G instructions, 0.070 s both, the values byte-identical.
+- Paid for by tomlFail folded into nixev_tt_fail, its one caller's wrapper (C++ -4).
+
+Result (Mac): toml-test 1.0.0 classes 160 both values, 384 both errors, 0 taken, 0 refused; values 159/160 (the one
+left: the oracle reads `5e+22` through libc++'s istream as 4.9999999999999996e+22, a Mac artifact; Nix on Linux reads it
+with libstdc++, correctly rounded, as mlnix's strtod does: to confirm in the next session); exact 481/488 on both
+schedules, none lost; mlir 55/0; prims 121/121; fixbugs 27/27; native-check 125/16/0; confix AGREE; the 145 probes
+144/145; p28 15/15; p28toml 0/25 (B55, unchanged).  C++ 22,132 -> 22,128.
+
+What the gap list missed: B55 was filed as a wording row and its 25 probes all failed on both sides; the acceptance
+classes had never been measured for fromTOML (pass 35's lesson, applied one pass later).  The oracle needs one more
+caution than nlohmann's: toml11 reads floats and integers through C++ streams, so an oracle on the Mac (libc++) can
+differ from Nix on Linux (libstdc++) in the last bit; a value difference is checked on Linux before it becomes a row.

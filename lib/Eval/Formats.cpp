@@ -265,11 +265,6 @@ extern "C" int32_t nixev_ts_toml_scan(int64_t *rec);
 extern "C" int64_t nixev_ts_toml_msg(int64_t code, int64_t line, const char *w, int64_t wn, char *into, int64_t cap);
 extern "C" Value *nixev_ts_toml_value(void *tt, void *node); // TomlTables.mlir: the set made from a node
 namespace {
-[[noreturn]] void tomlFail(int64_t code, int64_t line, std::string_view w) {
-  if (code == 9 || code == 20) // a key or a string with a NUL: Nix's forceNoNullByte, under toml's error
-    throw EvalError(composite::cat("while parsing TOML: error: ", nixfe::nullByteMessage(w)));
-  throw EvalError(composite::written(200 + w.size(), [&](char *p, size_t n) { return nixev_ts_toml_msg(code, line, w.data(), int64_t(w.size()), p, int64_t(n)); }));
-}
 // toml11's error for an integer out of range (Nix 2.35.4 links toml11 4), "too large" either way, and its excerpt of the
 // line: the caret just after the number, where the scan stopped (`p`).  It ends a HintFmt argument, so its last newline
 // is kept (the ESC: ErrorText.mlir)
@@ -285,7 +280,7 @@ namespace {
 // TomlTables.mlir, so they come first.  A table's rows are composite::TextTable's (key bytes, length, node: 24 bytes).
 struct TomlNode {
   int64_t kind = 0;
-  int64_t defined = 0;                        // named by a [header]
+  int64_t defined = 0;                        // 1 named by a [header], 2 made by a dotted key (TomlTables.mlir)
   Value *leaf = nullptr;
   composite::TextTable<TomlNode *> table;     // by key; no order (the set is sorted when built)
   composite::MutableSeries<TomlNode *> array; // the nodes are the parser's
@@ -315,8 +310,11 @@ int64_t nixev_tt_nkids(TomlNode *n) { return int64_t(n->array.size()); }
 TomlNode **nixev_tt_kids(TomlNode *n) { return n->array.data(); }
 int64_t nixev_tt_nrows(TomlNode *n) { return int64_t(n->table.size()); }
 composite::TextTable<TomlNode *>::Row *nixev_tt_rows(TomlNode *n) { return n->table.begin(); }
+// an error, thrown: the scan's and the tables' codes (TomlScan.mlir's message words); a key or a string with a NUL (9,
+// 20) is Nix's forceNoNullByte under toml's error
 [[noreturn]] void nixev_tt_fail(int64_t code, int64_t line, const char *p, int64_t n) {
-  tomlFail(code, line, std::string_view(p, size_t(n)));
+  if (code == 9 || code == 20) throw EvalError(composite::cat("while parsing TOML: error: ", nixfe::nullByteMessage({p, size_t(n)})));
+  throw EvalError(composite::written(200 + size_t(n), [&](char *q, size_t m) { return nixev_ts_toml_msg(code, line, p, n, q, int64_t(m)); }));
 }
 Value *nixev_tt_value(TomlParser *P, int64_t kind, const char *p, int64_t a) {
   EvalState &st = P->st;
@@ -326,7 +324,7 @@ Value *nixev_tt_value(TomlParser *P, int64_t kind, const char *p, int64_t a) {
   case 3: { Value *v = st.allocValue(); st.mkFloat(*v, __builtin_bit_cast(double, a)); return v; }
   case 4: return a ? &st.vTrue : &st.vFalse;
   default: { // 5: a date or time, as the attribute set { _type = "timestamp"; value = ...; }
-    if (!P->timestamps) tomlFail(32, 0, {});
+    if (!P->timestamps) nixev_tt_fail(32, 0, nullptr, 0);
     Value *v = st.allocValue();
     EvalState::BindingsBuilder bb(st);
     st.mkString(bb.alloc("_type"), "timestamp");
@@ -372,7 +370,7 @@ static void parseTOML(TomlParser &P, std::string_view s, Value &out) {
   int64_t rec[16] = {int64_t(s.data()), int64_t(s.size()), int64_t(tt), int64_t(stack.data()), int64_t(dec.data()), 0, 1};
   if (int32_t code = nixev_ts_toml_scan(rec)) {
     if (code == 18 || code == 19) tomlRange(s, size_t(rec[5]), rec[6]);
-    tomlFail(code, rec[6], std::string_view((const char *)rec[9], size_t(rec[10])));
+    nixev_tt_fail(code, rec[6], (const char *)rec[9], rec[10]);
   }
   out = *nixev_ts_toml_value(tt, &P.root);
 }

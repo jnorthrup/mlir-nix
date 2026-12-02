@@ -9,6 +9,9 @@
 // the bridge finds is still reported before a lexical error later in the text.  The scan stops at its first error and
 // returns its code; nixev_ts_toml_msg composes every message ("while parsing TOML: ... (line N)") as one trikeshed
 // combine drained once, for the scan's codes and the bridge's three (29 cannot redefine, 30 duplicate, 31 table defined).
+// What a comment or a string may hold as itself is toml11 4's (Nix 2.35.4's): a tab, ' ' to '~' and well-formed UTF-8
+// of a scalar value (tm_char; 33 a control character, DEL or a lone CR, 34 an ill-formed byte); a float is TOML 1.0.0's
+// grammar (tm_floatok) before strtod reads it; an escape is a scalar value; a key is no multi-line string.
 //
 // nixev_ts_toml_scan(rec) reads and writes the record the bridge owns (i64 words; ptr fields at 0, 2, 3, 4, 9, 12):
 //   0 src, 1 n, 2 ctx (the bridge's builder, for the callback), 3 stack (u8 per nesting level: 1 array, 2 inline
@@ -37,6 +40,18 @@ llvm.mlir.global internal constant @tm_digit(dense<[0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 llvm.mlir.global internal constant @tm_alnum(dense<[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<256xi8>) {addr_space = 0 : i32} : !llvm.array<256 x i8>
 llvm.mlir.global internal constant @tm_dval(dense<[99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 99, 99, 99, 99, 99, 99, 99, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 99, 99, 99, 99, 99, 99, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]> : tensor<256xi8>) {addr_space = 0 : i32} : !llvm.array<256 x i8>
 llvm.mlir.global internal constant @tm_esc(dense<[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 27, 12, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 13, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<256xi8>) {addr_space = 0 : i32} : !llvm.array<256 x i8>
+// the bytes a comment or a string holds as themselves without a further look: a tab and ' ' to '~' (tm_char reads the
+// rest: non-ASCII, or the error)
+llvm.mlir.global internal constant @tm_text(dense<[
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  ]> : tensor<256xi8>) {addr_space = 0 : i32} : !llvm.array<256 x i8>
 
 func.func private @nixev_toml_ev(!llvm.ptr, i64, !llvm.ptr, i64, i64)
 func.func private @strtod(!llvm.ptr, !llvm.ptr) -> f64
@@ -263,6 +278,174 @@ func.func private @tm_has(%p: !llvm.ptr, %n: i64, %c: i8) -> i1 {
   return %r : i1
 }
 
+// the length of the character at p that TOML 1.0.0 lets a comment or a string hold as itself (toml11 4's rules: a tab,
+// ' ' to '~', or a well-formed UTF-8 sequence of a scalar value: C2-DF; E0 A0-BF; E1-EC, EE, EF; ED 80-9F; F0 90-BF;
+// F1-F3; F4 80-8F, each continued by 80-BF), else 0: another control character, DEL, an ill-formed byte, the end
+func.func private @tm_char(%s: !llvm.ptr) -> i64 attributes {llvm.no_inline} {
+  %k0 = arith.constant 0 : i64
+  %k1 = arith.constant 1 : i64
+  %k2 = arith.constant 2 : i64
+  %k3 = arith.constant 3 : i64
+  %k4 = arith.constant 4 : i64
+  %x09 = arith.constant 9 : i32
+  %x20 = arith.constant 32 : i32
+  %x7e = arith.constant 126 : i32
+  %x80 = arith.constant 128 : i32
+  %x8f = arith.constant 143 : i32
+  %x90 = arith.constant 144 : i32
+  %x9f = arith.constant 159 : i32
+  %xa0 = arith.constant 160 : i32
+  %xbf = arith.constant 191 : i32
+  %xc2 = arith.constant 194 : i32
+  %xdf = arith.constant 223 : i32
+  %xe0 = arith.constant 224 : i32
+  %xed = arith.constant 237 : i32
+  %xef = arith.constant 239 : i32
+  %xf0 = arith.constant 240 : i32
+  %xf4 = arith.constant 244 : i32
+  %b0 = func.call @tm_peek(%s, %k0) : (!llvm.ptr, i64) -> i8
+  %b1 = func.call @tm_peek(%s, %k1) : (!llvm.ptr, i64) -> i8
+  %b2 = func.call @tm_peek(%s, %k2) : (!llvm.ptr, i64) -> i8
+  %b3 = func.call @tm_peek(%s, %k3) : (!llvm.ptr, i64) -> i8
+  %c = arith.extui %b0 : i8 to i32
+  %c1 = arith.extui %b1 : i8 to i32
+  %c2 = arith.extui %b2 : i8 to i32
+  %c3 = arith.extui %b3 : i8 to i32
+  %eof = func.call @tm_eof(%s) : (!llvm.ptr) -> i1
+  %tab = arith.cmpi eq, %c, %x09 : i32
+  %pa = arith.cmpi uge, %c, %x20 : i32
+  %pb = arith.cmpi ule, %c, %x7e : i32
+  %pr = arith.andi %pa, %pb : i1
+  %ascii = arith.ori %tab, %pr : i1
+  %two0 = arith.cmpi uge, %c, %xc2 : i32
+  %two1 = arith.cmpi ule, %c, %xdf : i32
+  %two = arith.andi %two0, %two1 : i1
+  %three0 = arith.cmpi uge, %c, %xe0 : i32
+  %three1 = arith.cmpi ule, %c, %xef : i32
+  %three = arith.andi %three0, %three1 : i1
+  %four0 = arith.cmpi uge, %c, %xf0 : i32
+  %four1 = arith.cmpi ule, %c, %xf4 : i32
+  %four = arith.andi %four0, %four1 : i1
+  %ise0 = arith.cmpi eq, %c, %xe0 : i32
+  %ised = arith.cmpi eq, %c, %xed : i32
+  %isf0 = arith.cmpi eq, %c, %xf0 : i32
+  %isf4 = arith.cmpi eq, %c, %xf4 : i32
+  %lo0 = arith.select %isf0, %x90, %x80 : i32
+  %lo = arith.select %ise0, %xa0, %lo0 : i32
+  %hi0 = arith.select %isf4, %x8f, %xbf : i32
+  %hi = arith.select %ised, %x9f, %hi0 : i32
+  %r1a = arith.cmpi uge, %c1, %lo : i32
+  %r1b = arith.cmpi ule, %c1, %hi : i32
+  %r1 = arith.andi %r1a, %r1b : i1
+  %r2a = arith.cmpi uge, %c2, %x80 : i32
+  %r2b = arith.cmpi ule, %c2, %xbf : i32
+  %r2 = arith.andi %r2a, %r2b : i1
+  %r3a = arith.cmpi uge, %c3, %x80 : i32
+  %r3b = arith.cmpi ule, %c3, %xbf : i32
+  %r3 = arith.andi %r3a, %r3b : i1
+  %ok2 = arith.andi %two, %r1 : i1
+  %r12 = arith.andi %r1, %r2 : i1
+  %ok3 = arith.andi %three, %r12 : i1
+  %r123 = arith.andi %r12, %r3 : i1
+  %ok4 = arith.andi %four, %r123 : i1
+  %n4 = arith.select %ok4, %k4, %k0 : i64
+  %n3 = arith.select %ok3, %k3, %n4 : i64
+  %n2 = arith.select %ok2, %k2, %n3 : i64
+  %n1 = arith.select %ascii, %k1, %n2 : i64
+  %n = arith.select %eof, %k0, %n1 : i64
+  return %n : i64
+}
+// a string's character at p as itself: copied into dec (copy) or only passed; 0, 33 (a control character or DEL),
+// 34 (an ill-formed UTF-8 byte)
+func.func private @tm_strchar(%s: !llvm.ptr, %copy: i1) -> i32 {
+  %k0 = arith.constant 0 : i64
+  %k1 = arith.constant 1 : i64
+  %z = arith.constant 0 : i32
+  %e33 = arith.constant 33 : i32
+  %e34 = arith.constant 34 : i32
+  %x80 = arith.constant -128 : i8
+  %text = llvm.mlir.addressof @tm_text : !llvm.ptr
+  %c0 = func.call @tm_peek(%s, %k0) : (!llvm.ptr, i64) -> i8
+  %plain = func.call @tm_is(%text, %c0) : (!llvm.ptr, i8) -> i1
+  cf.cond_br %plain, ^fast, ^slow
+^fast:
+  scf.if %copy {
+    func.call @tm_put(%s, %c0) : (!llvm.ptr, i8) -> ()
+  }
+  func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
+  return %z : i32
+^slow:
+  %n = func.call @tm_char(%s) : (!llvm.ptr) -> i64
+  %bad = arith.cmpi eq, %n, %k0 : i64
+  cf.cond_br %bad, ^bad, ^ok
+^bad:
+  %c = func.call @tm_peek(%s, %k0) : (!llvm.ptr, i64) -> i8
+  %hi = arith.cmpi uge, %c, %x80 : i8
+  %code = arith.select %hi, %e34, %e33 : i32
+  return %code : i32
+^ok:
+  scf.if %copy {
+    %lo = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %hi2 = arith.index_cast %n : i64 to index
+    scf.for %i = %lo to %hi2 step %one {
+      %i64 = arith.index_cast %i : index to i64
+      %b = func.call @tm_peek(%s, %i64) : (!llvm.ptr, i64) -> i8
+      func.call @tm_put(%s, %b) : (!llvm.ptr, i8) -> ()
+    }
+  }
+  func.call @tm_adv(%s, %n) : (!llvm.ptr, i64) -> ()
+  return %z : i32
+}
+
+// a run of plain bytes from p (tm_text's, but neither stop nor stop2: a string's closer or escape) passed at once, and
+// copied into dec when copy: the characters a comment or string holds as themselves, without a call each
+func.func private @tm_run(%s: !llvm.ptr, %copy: i1, %stop: i8, %stop2: i8) {
+  %k0 = arith.constant 0 : i64
+  %k1 = arith.constant 1 : i64
+  %k4 = arith.constant 4 : i64
+  %k8 = arith.constant 8 : i64
+  %no = arith.constant false
+  %text = llvm.mlir.addressof @tm_text : !llvm.ptr
+  %src = func.call @tm_rp(%s, %k0) : (!llvm.ptr, i64) -> !llvm.ptr
+  %n = func.call @tm_rd(%s, %k1) : (!llvm.ptr, i64) -> i64
+  %p = func.call @tm_p(%s) : (!llvm.ptr) -> i64
+  %end = scf.while (%j = %p) : (i64) -> i64 {
+    %in = arith.cmpi slt, %j, %n : i64
+    %ok = scf.if %in -> (i1) {
+      %c = func.call @tm_ld(%src, %j) : (!llvm.ptr, i64) -> i8
+      %t = func.call @tm_is(%text, %c) : (!llvm.ptr, i8) -> i1
+      %a = arith.cmpi ne, %c, %stop : i8
+      %b = arith.cmpi ne, %c, %stop2 : i8
+      %ab = arith.andi %a, %b : i1
+      %r = arith.andi %t, %ab : i1
+      scf.yield %r : i1
+    } else {
+      scf.yield %no : i1
+    }
+    scf.condition(%ok) %j : i64
+  } do {
+  ^bb0(%j1: i64):
+    %j2 = arith.addi %j1, %k1 : i64
+    scf.yield %j2 : i64
+  }
+  %len = arith.subi %end, %p : i64
+  scf.if %copy {
+    %dec = func.call @tm_rp(%s, %k4) : (!llvm.ptr, i64) -> !llvm.ptr
+    %dp = func.call @tm_rd(%s, %k8) : (!llvm.ptr, i64) -> i64
+    scf.for %i = %k0 to %len step %k1 : i64 {
+      %si = arith.addi %p, %i : i64
+      %di = arith.addi %dp, %i : i64
+      %c = func.call @tm_ld(%src, %si) : (!llvm.ptr, i64) -> i8
+      func.call @tm_st(%dec, %di, %c) : (!llvm.ptr, i64, i8) -> ()
+    }
+    %dq = arith.addi %dp, %len : i64
+    func.call @tm_wr(%s, %k8, %dq) : (!llvm.ptr, i64, i64) -> ()
+  }
+  func.call @tm_setp(%s, %end) : (!llvm.ptr, i64) -> ()
+  return
+}
+
 // ---- whitespace, comments, newlines ----
 func.func private @tm_wsinline(%s: !llvm.ptr) {
   %k0 = arith.constant 0 : i64
@@ -283,46 +466,61 @@ func.func private @tm_wsinline(%s: !llvm.ptr) {
   }
   return
 }
-// a # comment's text up to its newline; 1 on a control character in it
+// a # comment's text up to its newline (LF or CRLF): 0, 1 on a control character, DEL or a lone CR in it, 34 on an
+// ill-formed UTF-8 byte (toml11 4's comment: tabs, ' ' to '~' and well-formed non-ASCII alone)
 func.func private @tm_comment(%s: !llvm.ptr) -> i32 {
   %k0 = arith.constant 0 : i64
   %k1 = arith.constant 1 : i64
   %hash = arith.constant 35 : i8
   %nl = arith.constant 10 : i8
   %cr = arith.constant 13 : i8
-  %tab = arith.constant 9 : i8
-  %sp = arith.constant 32 : i8
   %z = arith.constant 0 : i32
   %e1 = arith.constant 1 : i32
+  %e34 = arith.constant 34 : i32
+  %x80 = arith.constant -128 : i8
   %isc = func.call @tm_pk(%s, %k0, %hash) : (!llvm.ptr, i64, i8) -> i1
-  %r = scf.if %isc -> (i32) {
-    %w = scf.while (%st = %z) : (i32) -> i32 {
-      %c = func.call @tm_peek(%s, %k0) : (!llvm.ptr, i64) -> i8
-      %eof = func.call @tm_eof(%s) : (!llvm.ptr) -> i1
-      %t = arith.constant 1 : i1
-      %ne = arith.xori %eof, %t : i1
-      %notnl = arith.cmpi ne, %c, %nl : i8
-      %more = arith.andi %ne, %notnl : i1
-      %low = arith.cmpi ult, %c, %sp : i8
-      %ntab = arith.cmpi ne, %c, %tab : i8
-      %ncr = arith.cmpi ne, %c, %cr : i8
-      %b1 = arith.andi %low, %ntab : i1
-      %bad = arith.andi %b1, %ncr : i1
-      %stop = arith.andi %more, %bad : i1
-      %res = arith.select %stop, %e1, %z : i32
-      %nb = arith.xori %bad, %t : i1
-      %go = arith.andi %more, %nb : i1
-      scf.condition(%go) %res : i32
-    } do {
-    ^bb0(%y: i32):
-      func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
-      scf.yield %y : i32
-    }
-    scf.yield %w : i32
-  } else {
-    scf.yield %z : i32
-  }
-  return %r : i32
+  cf.cond_br %isc, ^skip, ^ok
+^skip:
+  func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
+  cf.br ^loop
+^loop:
+  %z8r = arith.constant 0 : i8
+  %nor = arith.constant false
+  func.call @tm_run(%s, %nor, %z8r, %z8r) : (!llvm.ptr, i1, i8, i8) -> ()
+  %eof = func.call @tm_eof(%s) : (!llvm.ptr) -> i1
+  cf.cond_br %eof, ^ok, ^l1
+^l1:
+  %c = func.call @tm_peek(%s, %k0) : (!llvm.ptr, i64) -> i8
+  %islf = arith.cmpi eq, %c, %nl : i8
+  cf.cond_br %islf, ^ok, ^l2
+^l2:
+  %iscr = arith.cmpi eq, %c, %cr : i8
+  cf.cond_br %iscr, ^cr, ^l3
+^cr:
+  %crlf = func.call @tm_pk(%s, %k1, %nl) : (!llvm.ptr, i64, i8) -> i1
+  cf.cond_br %crlf, ^ok, ^fail(%e1 : i32)
+^l3:
+  %text3 = llvm.mlir.addressof @tm_text : !llvm.ptr
+  %plain3 = func.call @tm_is(%text3, %c) : (!llvm.ptr, i8) -> i1
+  cf.cond_br %plain3, ^step1, ^l4
+^step1:
+  func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
+  cf.br ^loop
+^l4:
+  %n = func.call @tm_char(%s) : (!llvm.ptr) -> i64
+  %bad = arith.cmpi eq, %n, %k0 : i64
+  cf.cond_br %bad, ^badc, ^step
+^badc:
+  %hi = arith.cmpi uge, %c, %x80 : i8
+  %code = arith.select %hi, %e34, %e1 : i32
+  cf.br ^fail(%code : i32)
+^step:
+  func.call @tm_adv(%s, %n) : (!llvm.ptr, i64) -> ()
+  cf.br ^loop
+^ok:
+  return %z : i32
+^fail(%f: i32):
+  return %f : i32
 }
 // one newline (\r\n or \n), counted
 func.func private @tm_newline(%s: !llvm.ptr) {
@@ -494,7 +692,19 @@ func.func private @tm_escape(%s: !llvm.ptr) -> i32 {
         %i2 = arith.addi %i1, %k1 : i64
         scf.yield %i2, %nx, %hex2 : i64, i32, i1
       }
-      %r3 = scf.if %res#2 -> (i32) {
+      // a scalar value only: up to U+10FFFF and no surrogate (toml11 4's parse_utf8_codepoint)
+      %maxcp = arith.constant 1114111 : i32
+      %sur0 = arith.constant 55296 : i32
+      %sur1 = arith.constant 57343 : i32
+      %inr = arith.cmpi ule, %res#1, %maxcp : i32
+      %sa = arith.cmpi uge, %res#1, %sur0 : i32
+      %sb = arith.cmpi ule, %res#1, %sur1 : i32
+      %sur = arith.andi %sa, %sb : i1
+      %t1 = arith.constant true
+      %nsur = arith.xori %sur, %t1 : i1
+      %sc = arith.andi %inr, %nsur : i1
+      %good = arith.andi %res#2, %sc : i1
+      %r3 = scf.if %good -> (i32) {
         func.call @tm_utf8(%s, %res#1) : (!llvm.ptr, i32) -> ()
         scf.yield %z : i32
       } else {
@@ -553,6 +763,10 @@ func.func private @tm_basic(%s: !llvm.ptr) -> i32 {
   func.call @tm_nl(%s) : (!llvm.ptr) -> ()
   cf.br ^ml_loop
 ^ml_loop:
+  %dq_r = arith.constant 34 : i8
+  %bs_r = arith.constant 92 : i8
+  %yes_r = arith.constant true
+  func.call @tm_run(%s, %yes_r, %dq_r, %bs_r) : (!llvm.ptr, i1, i8, i8) -> ()
   %eof_l = func.call @tm_eof(%s) : (!llvm.ptr) -> i1
   cf.cond_br %eof_l, ^fail(%e4 : i32), ^ml_close
 ^ml_close:
@@ -625,10 +839,23 @@ func.func private @tm_basic(%s: !llvm.ptr) -> i32 {
   cf.cond_br %bad_me, ^fail(%err_me : i32), ^ml_loop
 ^ml_plain:
   %isnl_pl = arith.cmpi eq, %c_ch, %nl : i8
-  cf.cond_br %isnl_pl, ^ml_plnl, ^ml_pl
+  cf.cond_br %isnl_pl, ^ml_plnl, ^ml_notnl
 ^ml_plnl:
   func.call @tm_nl(%s) : (!llvm.ptr) -> ()
   cf.br ^ml_pl
+^ml_notnl:
+  // a CR only before an LF; any other character as tm_strchar takes it
+  %iscr_pl = arith.cmpi eq, %c_ch, %cr : i8
+  cf.cond_br %iscr_pl, ^ml_cr, ^ml_other
+^ml_cr:
+  %crlf_pl = func.call @tm_pk(%s, %k1, %nl) : (!llvm.ptr, i64, i8) -> i1
+  %e33_pl = arith.constant 33 : i32
+  cf.cond_br %crlf_pl, ^ml_pl, ^fail(%e33_pl : i32)
+^ml_other:
+  %yes_pl = arith.constant true
+  %err_ot = func.call @tm_strchar(%s, %yes_pl) : (!llvm.ptr, i1) -> i32
+  %bad_ot = arith.cmpi ne, %err_ot, %z : i32
+  cf.cond_br %bad_ot, ^fail(%err_ot : i32), ^ml_loop
 ^ml_pl:
   func.call @tm_put(%s, %c_ch) : (!llvm.ptr, i8) -> ()
   func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
@@ -637,6 +864,10 @@ func.func private @tm_basic(%s: !llvm.ptr) -> i32 {
   func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
   cf.br ^sl_loop
 ^sl_loop:
+  %dq_s = arith.constant 34 : i8
+  %bs_s = arith.constant 92 : i8
+  %yes_s = arith.constant true
+  func.call @tm_run(%s, %yes_s, %dq_s, %bs_s) : (!llvm.ptr, i1, i8, i8) -> ()
   %eof_sl = func.call @tm_eof(%s) : (!llvm.ptr) -> i1
   %lf_sl = func.call @tm_pk(%s, %k0, %nl) : (!llvm.ptr, i64, i8) -> i1
   %stop_sl = arith.ori %eof_sl, %lf_sl : i1
@@ -656,9 +887,10 @@ func.func private @tm_basic(%s: !llvm.ptr) -> i32 {
   %bad_se = arith.cmpi ne, %err_se, %z : i32
   cf.cond_br %bad_se, ^fail(%err_se : i32), ^sl_loop
 ^sl_pl:
-  func.call @tm_put(%s, %c_sc) : (!llvm.ptr, i8) -> ()
-  func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
-  cf.br ^sl_loop
+  %yes_sp = arith.constant true
+  %err_sp = func.call @tm_strchar(%s, %yes_sp) : (!llvm.ptr, i1) -> i32
+  %bad_sp = arith.cmpi ne, %err_sp, %z : i32
+  cf.cond_br %bad_sp, ^fail(%err_sp : i32), ^sl_loop
 ^done:
   %d1_dn = func.call @tm_rd(%s, %k8) : (!llvm.ptr, i64) -> i64
   %len_dn = arith.subi %d1_dn, %d0 : i64
@@ -704,6 +936,9 @@ func.func private @tm_literal(%s: !llvm.ptr) -> i32 {
   %st_ms = func.call @tm_p(%s) : (!llvm.ptr) -> i64
   cf.br ^ml_loop
 ^ml_loop:
+  %sq_r = arith.constant 39 : i8
+  %no_r = arith.constant false
+  func.call @tm_run(%s, %no_r, %sq_r, %sq_r) : (!llvm.ptr, i1, i8, i8) -> ()
   %eof_l = func.call @tm_eof(%s) : (!llvm.ptr) -> i1
   cf.cond_br %eof_l, ^fail(%e6 : i32), ^ml_close
 ^ml_close:
@@ -728,10 +963,23 @@ func.func private @tm_literal(%s: !llvm.ptr) -> i32 {
   return %z : i32
 ^ml_char:
   %isnl_ch = func.call @tm_pk(%s, %k0, %nl) : (!llvm.ptr, i64, i8) -> i1
-  cf.cond_br %isnl_ch, ^ml_nl, ^ml_step
+  cf.cond_br %isnl_ch, ^ml_nl, ^ml_notnl
 ^ml_nl:
   func.call @tm_nl(%s) : (!llvm.ptr) -> ()
   cf.br ^ml_step
+^ml_notnl:
+  // a CR only before an LF; any other character as tm_strchar takes it
+  %iscr_ch = func.call @tm_pk(%s, %k0, %cr) : (!llvm.ptr, i64, i8) -> i1
+  cf.cond_br %iscr_ch, ^ml_cr, ^ml_other
+^ml_cr:
+  %crlf_ch = func.call @tm_pk(%s, %k1, %nl) : (!llvm.ptr, i64, i8) -> i1
+  %e33_ch = arith.constant 33 : i32
+  cf.cond_br %crlf_ch, ^ml_step, ^fail(%e33_ch : i32)
+^ml_other:
+  %no_ch = arith.constant false
+  %err_ch = func.call @tm_strchar(%s, %no_ch) : (!llvm.ptr, i1) -> i32
+  %bad_ch = arith.cmpi ne, %err_ch, %z : i32
+  cf.cond_br %bad_ch, ^fail(%err_ch : i32), ^ml_loop
 ^ml_step:
   func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
   cf.br ^ml_loop
@@ -740,6 +988,9 @@ func.func private @tm_literal(%s: !llvm.ptr) -> i32 {
   %st_sl = func.call @tm_p(%s) : (!llvm.ptr) -> i64
   cf.br ^sl_loop
 ^sl_loop:
+  %sq_s = arith.constant 39 : i8
+  %no_s = arith.constant false
+  func.call @tm_run(%s, %no_s, %sq_s, %sq_s) : (!llvm.ptr, i1, i8, i8) -> ()
   %eof_sl = func.call @tm_eof(%s) : (!llvm.ptr) -> i1
   %lf_sl = func.call @tm_pk(%s, %k0, %nl) : (!llvm.ptr, i64, i8) -> i1
   %stop_sl = arith.ori %eof_sl, %lf_sl : i1
@@ -755,8 +1006,10 @@ func.func private @tm_literal(%s: !llvm.ptr) -> i32 {
   func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
   return %z : i32
 ^sl_step:
-  func.call @tm_adv(%s, %k1) : (!llvm.ptr, i64) -> ()
-  cf.br ^sl_loop
+  %no_ss = arith.constant false
+  %err_ss = func.call @tm_strchar(%s, %no_ss) : (!llvm.ptr, i1) -> i32
+  %bad_ss = arith.cmpi ne, %err_ss, %z : i32
+  cf.cond_br %bad_ss, ^fail(%err_ss : i32), ^sl_loop
 ^fail(%code: i32):
   return %code : i32
 }
@@ -784,12 +1037,21 @@ func.func private @tm_key(%s: !llvm.ptr) -> i32 {
   %isd_p = arith.cmpi eq, %c_p, %dq : i8
   cf.cond_br %isd_p, ^basic, ^lit_q
 ^basic:
+  // a multi-line string is no key: toml11 4 reads `""` and then wants '='
+  %e27_b = arith.constant 27 : i32
+  %tri_b = func.call @tm_triple(%s, %dq) : (!llvm.ptr, i8) -> i1
+  cf.cond_br %tri_b, ^fail(%e27_b : i32), ^basic1
+^basic1:
   %err_b = func.call @tm_basic(%s) : (!llvm.ptr) -> i32
   cf.br ^got(%err_b : i32)
 ^lit_q:
   %iss_l = arith.cmpi eq, %c_p, %sq : i8
   cf.cond_br %iss_l, ^lit, ^bare
 ^lit:
+  %e27_l = arith.constant 27 : i32
+  %tri_l = func.call @tm_triple(%s, %sq) : (!llvm.ptr, i8) -> i1
+  cf.cond_br %tri_l, ^fail(%e27_l : i32), ^lit1
+^lit1:
   %err_l = func.call @tm_literal(%s) : (!llvm.ptr) -> i32
   cf.br ^got(%err_l : i32)
 ^bare:
@@ -1132,6 +1394,112 @@ func.func private @tm_readint(%x: !llvm.ptr, %n: i64, %base: i64, %signed: i1) -
   %rc = arith.select %none, %k0, %res#0 : i64
   return %rv, %rov, %rc : i64, i1, i64
 }
+// byte j of the token t[0, n), 0 past it
+func.func private @tm_ldn(%t: !llvm.ptr, %n: i64, %j: i64) -> i8 {
+  %in = arith.cmpi slt, %j, %n : i64
+  %c = scf.if %in -> (i8) {
+    %b = func.call @tm_ld(%t, %j) : (!llvm.ptr, i64) -> i8
+    scf.yield %b : i8
+  } else {
+    %z8 = arith.constant 0 : i8
+    scf.yield %z8 : i8
+  }
+  return %c : i8
+}
+// past a run of digits from i, an underscore taken only between two digits (TOML's 1*( DIGIT / underscore DIGIT ))
+func.func private @tm_digrun(%t: !llvm.ptr, %n: i64, %i: i64) -> i64 {
+  %k0 = arith.constant 0 : i64
+  %k1 = arith.constant 1 : i64
+  %k2 = arith.constant 2 : i64
+  %us = arith.constant 95 : i8
+  %dg = llvm.mlir.addressof @tm_digit : !llvm.ptr
+  %r:2 = scf.while (%j = %i, %st = %k0) : (i64, i64) -> (i64, i64) {
+    %j2 = arith.addi %j, %st : i64
+    %c = func.call @tm_ldn(%t, %n, %j2) : (!llvm.ptr, i64, i64) -> i8
+    %j3 = arith.addi %j2, %k1 : i64
+    %c2 = func.call @tm_ldn(%t, %n, %j3) : (!llvm.ptr, i64, i64) -> i8
+    %isd = func.call @tm_is(%dg, %c) : (!llvm.ptr, i8) -> i1
+    %isu = arith.cmpi eq, %c, %us : i8
+    %d2 = func.call @tm_is(%dg, %c2) : (!llvm.ptr, i8) -> i1
+    %u2 = arith.andi %isu, %d2 : i1
+    %s2 = arith.select %u2, %k2, %k0 : i64
+    %step = arith.select %isd, %k1, %s2 : i64
+    %go = arith.cmpi ne, %step, %k0 : i64
+    scf.condition(%go) %j2, %step : i64, i64
+  } do {
+  ^bb0(%a: i64, %b: i64):
+    scf.yield %a, %b : i64, i64
+  }
+  return %r#0 : i64
+}
+// whether the token t[0, n) is TOML 1.0.0's float (inf and nan are read before it): [+-] (0 | 1-9 run) and then
+// (. digit run) and / or ([eE] [+-] digit run), nothing after: `03.14`, `.5`, `1.`, `1.e2`, `1e_2`, `1_e2` are not
+func.func private @tm_floatok(%t: !llvm.ptr, %n: i64) -> i1 {
+  %k0 = arith.constant 0 : i64
+  %k1 = arith.constant 1 : i64
+  %plus = arith.constant 43 : i8
+  %minus = arith.constant 45 : i8
+  %zero = arith.constant 48 : i8
+  %dot = arith.constant 46 : i8
+  %be = arith.constant 101 : i8
+  %bE = arith.constant 69 : i8
+  %no = arith.constant false
+  %yes = arith.constant true
+  %dg = llvm.mlir.addressof @tm_digit : !llvm.ptr
+  %c0 = func.call @tm_ldn(%t, %n, %k0) : (!llvm.ptr, i64, i64) -> i8
+  %p0 = arith.cmpi eq, %c0, %plus : i8
+  %m0 = arith.cmpi eq, %c0, %minus : i8
+  %sg = arith.ori %p0, %m0 : i1
+  %i0 = arith.extui %sg : i1 to i64
+  %ci = func.call @tm_ldn(%t, %n, %i0) : (!llvm.ptr, i64, i64) -> i8
+  %di = func.call @tm_is(%dg, %ci) : (!llvm.ptr, i8) -> i1
+  cf.cond_br %di, ^int, ^fail
+^int:
+  %iz = arith.cmpi eq, %ci, %zero : i8
+  %i1 = arith.addi %i0, %k1 : i64
+  cf.cond_br %iz, ^afterint(%i1 : i64), ^intrun
+^intrun:
+  %ir = func.call @tm_digrun(%t, %n, %i1) : (!llvm.ptr, i64, i64) -> i64
+  cf.br ^afterint(%ir : i64)
+^afterint(%j: i64):
+  %cj = func.call @tm_ldn(%t, %n, %j) : (!llvm.ptr, i64, i64) -> i8
+  %isdot = arith.cmpi eq, %cj, %dot : i8
+  %j1 = arith.addi %j, %k1 : i64
+  cf.cond_br %isdot, ^frac, ^expq(%j, %no : i64, i1)
+^frac:
+  %cf = func.call @tm_ldn(%t, %n, %j1) : (!llvm.ptr, i64, i64) -> i8
+  %df = func.call @tm_is(%dg, %cf) : (!llvm.ptr, i8) -> i1
+  cf.cond_br %df, ^fracrun, ^fail
+^fracrun:
+  %fr = func.call @tm_digrun(%t, %n, %j1) : (!llvm.ptr, i64, i64) -> i64
+  cf.br ^expq(%fr, %yes : i64, i1)
+^expq(%e: i64, %seen: i1):
+  %ce = func.call @tm_ldn(%t, %n, %e) : (!llvm.ptr, i64, i64) -> i8
+  %e1 = arith.cmpi eq, %ce, %be : i8
+  %e2 = arith.cmpi eq, %ce, %bE : i8
+  %ise = arith.ori %e1, %e2 : i1
+  cf.cond_br %ise, ^exp, ^end(%e, %seen : i64, i1)
+^exp:
+  %x = arith.addi %e, %k1 : i64
+  %cx = func.call @tm_ldn(%t, %n, %x) : (!llvm.ptr, i64, i64) -> i8
+  %xp = arith.cmpi eq, %cx, %plus : i8
+  %xm = arith.cmpi eq, %cx, %minus : i8
+  %xs = arith.ori %xp, %xm : i1
+  %xsi = arith.extui %xs : i1 to i64
+  %x1 = arith.addi %x, %xsi : i64
+  %cx1 = func.call @tm_ldn(%t, %n, %x1) : (!llvm.ptr, i64, i64) -> i8
+  %dx = func.call @tm_is(%dg, %cx1) : (!llvm.ptr, i8) -> i1
+  cf.cond_br %dx, ^exprun(%x1 : i64), ^fail
+^exprun(%y: i64):
+  %xr = func.call @tm_digrun(%t, %n, %y) : (!llvm.ptr, i64, i64) -> i64
+  cf.br ^end(%xr, %yes : i64, i1)
+^end(%w: i64, %sn: i1):
+  %all = arith.cmpi eq, %w, %n : i64
+  %ok = arith.andi %all, %sn : i1
+  return %ok : i1
+^fail:
+  return %no : i1
+}
 // a number at p (the run of alnum _ + - .): kind and bits in words 14 / 15; 0 or an error code
 func.func private @tm_number(%s: !llvm.ptr) -> i32 {
   %k0 = arith.constant 0 : i64
@@ -1270,6 +1638,11 @@ func.func private @tm_number(%s: !llvm.ptr) -> i32 {
   %isf_1 = arith.ori %h1_1, %hE_1 : i1
   cf.cond_br %isf_1, ^strtod, ^decint
 ^strtod:
+  // TOML 1.0.0's float, checked on the token as written before strtod reads it: [sign] (0 | 1-9 digits) then a
+  // fraction (. digits) and / or an exponent (e [sign] digits), an underscore only between two digits
+  %fok_t = func.call @tm_floatok(%t, %len) : (!llvm.ptr, i64) -> i1
+  cf.cond_br %fok_t, ^strtod1, ^fail(%e15 : i32)
+^strtod1:
   func.call @tm_st(%scr, %m_d, %nul) : (!llvm.ptr, i64, i8) -> ()
   %one_t = arith.constant 1 : i64
   %slot_t = llvm.alloca %one_t x !llvm.ptr : (i64) -> !llvm.ptr
@@ -1578,17 +1951,17 @@ func.func @nixev_ts_toml_scan(%s: !llvm.ptr) -> i32 {
 // ---- the messages ----
 // "while parsing TOML: " pre w post [" (line " N ")"]: one combine of slices of the word blob, the window and the
 // line's digits, drained once into room the caller reserved (200 + wn); the bytes written
-memref.global "private" constant @tm_mblob : memref<905xi8> = dense<"0x7768696c652070617273696e6720544f4d4c3a2020286c696e652029636f6e74726f6c2063686172616374657220696e20636f6d6d656e74696e76616c696420756e69636f646520657363617065696e76616c6964206573636170652073657175656e636520275c756e7465726d696e61746564206d756c74692d6c696e6520737472696e67756e7465726d696e6174656420737472696e67756e7465726d696e61746564206d756c74692d6c696e65206c69746572616c20737472696e67756e7465726d696e61746564206c69746572616c20737472696e6765787065637465642061206b65796b657920636f6e7461696e732061204e554c2062797465657870656374656420612076616c7565696e76616c696420756e64657273636f726520696e206e756d6265727369676e206e6f7420616c6c6f776564206f6e206e6f6e2d646563696d616c20696e7465676572696e76616c696420696e7465676572746f6f206c6172676520696e7465676572696e76616c696420666c6f617420276c656164696e67207a65726f7320617265206e6f7420616c6c6f776564696e76616c69642076616c756520275b6572726f725d20746f6d6c3a3a70617273655f6465635f696e74656765723a20746f6f20736d616c6c20696e74656765723a2063757272656e74206d696e20646967697473203d202d325e36335b6572726f725d20746f6d6c3a3a70617273655f6465635f696e74656765723a20746f6f206c6172676520696e74656765723a2063757272656e74206d617820646967697473203d20325e3633737472696e6720636f6e7461696e732061204e554c2062797465657870656374656420272c27206f7220275d2720696e206172726179657870656374656420273d2720696e20696e6c696e65207461626c65657870656374656420272c27206f7220277d2720696e20696e6c696e65207461626c65657870656374656420275d5d27657870656374656420275d276578706563746564206e65776c696e65206166746572207461626c6520686561646572657870656374656420273d27206166746572206b65796578706563746564206e65776c696e652061667465722076616c756563616e6e6f74207265646566696e65206b657920276475706c6963617465206b657920277461626c652027446174657320616e642074696d657320617265206e6f7420737570706f72746564272720616c726561647920646566696e6564">
-memref.global "private" constant @tm_moff : memref<38xi32> = dense<[0, 20, 27, 28, 56, 78, 104, 134, 153, 191, 218, 232, 255, 271, 299, 338, 353, 370, 385, 414, 429, 507, 584, 610, 638, 666, 701, 714, 726, 761, 783, 811, 832, 847, 854, 887, 888, 905]>
-memref.global "private" constant @tm_mlen : memref<38xi32> = dense<[20, 7, 1, 28, 22, 26, 30, 19, 38, 27, 14, 23, 16, 28, 39, 15, 17, 15, 29, 15, 78, 77, 26, 28, 28, 35, 13, 12, 35, 22, 28, 21, 15, 7, 33, 1, 17, 0]>
-memref.global "private" constant @tm_mpost : memref<33xi32> = dense<[37, 37, 37, 35, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 35, 37, 35, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 37, 35, 35, 36, 37]>
-memref.global "private" constant @tm_mline : memref<33xi32> = dense<[0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]>
+memref.global "private" constant @tm_mblob : memref<945xi8> = dense<"0x7768696c652070617273696e6720544f4d4c3a2020286c696e652029636f6e74726f6c2063686172616374657220696e20636f6d6d656e74696e76616c696420756e69636f646520657363617065696e76616c6964206573636170652073657175656e636520275c756e7465726d696e61746564206d756c74692d6c696e6520737472696e67756e7465726d696e6174656420737472696e67756e7465726d696e61746564206d756c74692d6c696e65206c69746572616c20737472696e67756e7465726d696e61746564206c69746572616c20737472696e6765787065637465642061206b65796b657920636f6e7461696e732061204e554c2062797465657870656374656420612076616c7565696e76616c696420756e64657273636f726520696e206e756d6265727369676e206e6f7420616c6c6f776564206f6e206e6f6e2d646563696d616c20696e7465676572696e76616c696420696e7465676572746f6f206c6172676520696e7465676572696e76616c696420666c6f617420276c656164696e67207a65726f7320617265206e6f7420616c6c6f776564696e76616c69642076616c756520275b6572726f725d20746f6d6c3a3a70617273655f6465635f696e74656765723a20746f6f20736d616c6c20696e74656765723a2063757272656e74206d696e20646967697473203d202d325e36335b6572726f725d20746f6d6c3a3a70617273655f6465635f696e74656765723a20746f6f206c6172676520696e74656765723a2063757272656e74206d617820646967697473203d20325e3633737472696e6720636f6e7461696e732061204e554c2062797465657870656374656420272c27206f7220275d2720696e206172726179657870656374656420273d2720696e20696e6c696e65207461626c65657870656374656420272c27206f7220277d2720696e20696e6c696e65207461626c65657870656374656420275d5d27657870656374656420275d276578706563746564206e65776c696e65206166746572207461626c6520686561646572657870656374656420273d27206166746572206b65796578706563746564206e65776c696e652061667465722076616c756563616e6e6f74207265646566696e65206b657920276475706c6963617465206b657920277461626c652027446174657320616e642074696d657320617265206e6f7420737570706f72746564636f6e74726f6c2063686172616374657220696e20737472696e67696e76616c6964205554462d38272720616c726561647920646566696e6564">
+memref.global "private" constant @tm_moff : memref<40xi32> = dense<[0, 20, 27, 28, 56, 78, 104, 134, 153, 191, 218, 232, 255, 271, 299, 338, 353, 370, 385, 414, 429, 507, 584, 610, 638, 666, 701, 714, 726, 761, 783, 811, 832, 847, 854, 887, 914, 927, 928, 945]>
+memref.global "private" constant @tm_mlen : memref<40xi32> = dense<[20, 7, 1, 28, 22, 26, 30, 19, 38, 27, 14, 23, 16, 28, 39, 15, 17, 15, 29, 15, 78, 77, 26, 28, 28, 35, 13, 12, 35, 22, 28, 21, 15, 7, 33, 27, 13, 1, 17, 0]>
+memref.global "private" constant @tm_mpost : memref<35xi32> = dense<[39, 39, 39, 37, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 37, 39, 37, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 39, 37, 37, 38, 39, 39, 39]>
+memref.global "private" constant @tm_mline : memref<35xi32> = dense<[0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1]>
 memref.global "private" constant @tm_pow : memref<19xi64> = dense<[1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000]>
 func.func private @tm_bounds(%wid: index) -> (index, index) {
-  %og = memref.get_global @tm_moff : memref<38xi32>
-  %offs = trikeshed.text %og : memref<38xi32> -> !s32
-  %lg = memref.get_global @tm_mlen : memref<38xi32>
-  %lens = trikeshed.text %lg : memref<38xi32> -> !s32
+  %og = memref.get_global @tm_moff : memref<40xi32>
+  %offs = trikeshed.text %og : memref<40xi32> -> !s32
+  %lg = memref.get_global @tm_mlen : memref<40xi32>
+  %lens = trikeshed.text %lg : memref<40xi32> -> !s32
   %o = trikeshed.at %offs[%wid] : !s32, index -> i32
   %l = trikeshed.at %lens[%wid] : !s32, index -> i32
   %oi = arith.index_cast %o : i32 to index
@@ -1617,18 +1990,18 @@ func.func @nixev_ts_toml_msg(%code: i64, %line: i64, %wp: !llvm.ptr, %wn: i64, %
   %wc = llvm.insertvalue %z, %wb[2] : !d
   // the window only for the codes whose message names one (those with a closing word)
   %ci0 = arith.index_cast %code : i64 to index
-  %tg0 = memref.get_global @tm_mpost : memref<33xi32>
-  %posts0 = trikeshed.text %tg0 : memref<33xi32> -> !s32
+  %tg0 = memref.get_global @tm_mpost : memref<35xi32>
+  %posts0 = trikeshed.text %tg0 : memref<35xi32> -> !s32
   %pid0 = trikeshed.at %posts0[%ci0] : !s32, index -> i32
-  %none = arith.constant 37 : i32
+  %none = arith.constant 39 : i32
   %hasw = arith.cmpi ne, %pid0, %none : i32
   %wnn = arith.select %hasw, %wn, %z : i64
   %we = llvm.insertvalue %wnn, %wc[3, 0] : !d
   %wf = llvm.insertvalue %one, %we[4, 0] : !d
   %wm = builtin.unrealized_conversion_cast %wf : !d to !m8
   %w = builtin.unrealized_conversion_cast %wm : !m8 to !text
-  %bg = memref.get_global @tm_mblob : memref<905xi8>
-  %blob = trikeshed.text %bg : memref<905xi8> -> !text
+  %bg = memref.get_global @tm_mblob : memref<945xi8>
+  %blob = trikeshed.text %bg : memref<945xi8> -> !text
   %pg = memref.get_global @tm_pow : memref<19xi64>
   %powers = trikeshed.text %pg : memref<19xi64> -> !s64
   %above = trikeshed.slice %powers[%c1, %c18] : !s64 -> !s64
@@ -1638,14 +2011,14 @@ func.func @nixev_ts_toml_msg(%code: i64, %line: i64, %wp: !llvm.ptr, %wn: i64, %
   %preid = arith.addi %ci, %c2 : index
   %ps, %pl = func.call @tm_bounds(%preid) : (index) -> (index, index)
   %pre = trikeshed.slice %blob[%ps, %pl] : !text -> !text
-  %tg = memref.get_global @tm_mpost : memref<33xi32>
-  %posts = trikeshed.text %tg : memref<33xi32> -> !s32
+  %tg = memref.get_global @tm_mpost : memref<35xi32>
+  %posts = trikeshed.text %tg : memref<35xi32> -> !s32
   %postid32 = trikeshed.at %posts[%ci] : !s32, index -> i32
   %postid = arith.index_cast %postid32 : i32 to index
   %qs, %ql = func.call @tm_bounds(%postid) : (index) -> (index, index)
   %post = trikeshed.slice %blob[%qs, %ql] : !text -> !text
-  %lg = memref.get_global @tm_mline : memref<33xi32>
-  %lines = trikeshed.text %lg : memref<33xi32> -> !s32
+  %lg = memref.get_global @tm_mline : memref<35xi32>
+  %lines = trikeshed.text %lg : memref<35xi32> -> !s32
   %hasl32 = trikeshed.at %lines[%ci] : !s32, index -> i32
   %hasl = arith.cmpi ne, %hasl32, %z32 : i32
   %ls, %ll = func.call @tm_bounds(%c1) : (index) -> (index, index)
