@@ -1382,3 +1382,5 @@ Result (Mac): every probe difference B63 held is gone: probes-p43print lazy 5 ->
 probes-p40prim 21 -> 6 (B55's), probes-p42ops 31 -> 26 (the environment's); p40flake 137/138, the 145 probes 144/145,
 p7 25/25, p15 50/52, p19b 34/34, parse 30/30; exact 488/488 on both schedules; mlir 55/0; prims 121/121; fixbugs
 27/27; native-check 125/16/0; C++ 22,103 -> 22,098.
+OrbStack session (gaps/orb-p45, started and stopped for it): the Linux gate of `ff5f072` built in 102 s, exact 488/488
+on both schedules; probes-p43print (--strict) 104/105 against Nix 2.35.4 itself (the working directory); difftest 74/74.
