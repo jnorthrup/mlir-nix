@@ -79,6 +79,9 @@ struct ParseOptions {
 void showSource(composite::Text &out, Origin *origin, const ParseOptions &opts);
 /// Parse a source and build nothing: its syntax errors, at the cost of the parse alone.  Throws ParseError.
 void skim(Origin *origin, const ParseOptions &opts);
+/// The computed names of the select at `pos` of `origin` (a source it has), each as Nix's show prints its expression, in
+/// order: the source parsed again from there (none when it does not parse).
+composite::MutableSeries<composite::Text> shownNames(Origin *origin, Pos pos, const ParseOptions &opts);
 
 /// A string literal with Nix escaping.
 void printLiteralString(composite::Text &out, std::string_view s);

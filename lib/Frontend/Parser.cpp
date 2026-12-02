@@ -188,11 +188,15 @@ struct Lexer : public lex::Rules {
     }
     return Pos{line, uint32_t(off - lineStart + 1)};
   }
-  /// The offset of the first newline at or after `from`; the size of the input when there is none.
+  /// The offset of the end of the line `from` is on: its '\n', or a '\r' that no '\n' follows, as Nix's LinesIterator ends
+  /// lines ("\r\n" ends one, at its '\n'); the size of the input when there is none.
   size_t newlineFrom(size_t from) const {
     if (from >= src.size()) return src.size();
-    const void *q = memchr(src.data() + from, '\n', src.size() - from);
-    return q ? static_cast<size_t>(static_cast<const char *>(q) - src.data()) : src.size();
+    const char *b = src.data() + from, *e = src.data() + src.size();
+    auto *q = static_cast<const char *>(memchr(b, '\n', size_t(e - b)));
+    if (!q) q = e;
+    auto *r = static_cast<const char *>(memchr(b, '\r', size_t(q - b))); // the first '\r' of the line: "\r\n" only as q's
+    return size_t((r && (q == e || r + 1 != q) ? r : q) - src.data());
   }
 
   [[noreturn]] void error(std::string_view msg, size_t off) { throw ParseError(msg, posAt(off), origin); }
@@ -1519,9 +1523,7 @@ struct Parser {
 
   /// The text `--parse` prints for the expression at `off` (the message of a failed assertion), parsed again.
   composite::Text shown(uint32_t off, Pos pos) {
-    ParseOptions quiet;
-    quiet.pipeOperators = opts.pipeOperators;
-    quiet.home = opts.home;
+    ParseOptions quiet{.pipeOperators = opts.pipeOperators, .home = opts.home}; // nothing linted again
     Parser p(Mode::Show, origin, quiet, nullptr);
     p.jump(off, pos);
     Node e = p.parseExpr();
@@ -2197,6 +2199,23 @@ void skim(Origin *origin, const ParseOptions &po) {
   confix::Bands &bands = scratchBands();
   bands.clear(origin->text->view());
   Parser(Mode::Skip, origin, po, &bands).top();
+}
+
+composite::MutableSeries<composite::Text> shownNames(Origin *origin, Pos pos, const ParseOptions &po) {
+  composite::MutableSeries<composite::Text> names;
+  ParseOptions quiet{.pipeOperators = po.pipeOperators, .home = po.home}; // nothing linted again
+  Parser p(Mode::Show, origin, quiet, nullptr);
+  size_t at = 0, n = origin->text->view().size();
+  for (uint32_t l = 1; l < pos.line && at < n; l++) at = p.lx.newlineFrom(at) + 1; // the line ends posAt counts
+  if (at + pos.col > n) return names;
+  p.jump(uint32_t(at + pos.col - 1), pos);
+  try {
+    p.parseSimple();
+    for (Comp &c : p.atChar('.') ? (p.take(), p.parseAttrPath()) : Path())
+      if (c.computed()) names.append(composite::Text(p.txt(c.expr)));
+  } catch (ParseError &) {
+  }
+  return names;
 }
 
 // lexBands' layering is lowered/nixfe/BandLayers.mlir's: the tokens go in as a word each (kind | ch << 8 | offset << 16),

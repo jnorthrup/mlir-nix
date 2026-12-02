@@ -32,6 +32,18 @@ bool sameEnds(composite::Series<composite::Ptr<const uint32_t>> a, composite::Se
 void verdict(composite::Text &t, bool okScan, size_t scanBands, bool okLex, size_t lexBands) {
   t.put(": scan ").put(okScan ? "accepts " : "rejects ").putUnsigned(scanBands).put(" bands, lexer ").put(okLex ? "accepts " : "rejects ").putUnsigned(lexBands).put('\n');
 }
+
+/// The scan and the lexer over one source, each timed into its total: whether they agree (both reject, or the same bands
+/// and statements), and whether each accepts.
+bool agree(nixfe::Origin *o, const nixfe::ParseOptions &opts, nixfe::confix::Bands &s, nixfe::confix::Bands &l, bool &okScan, bool &okLex,
+           double &scanS, double &lexS) {
+  uint64_t t0 = nixsys::monotonicNs();
+  okScan = nixfe::confix::scan(o->text->view(), s);
+  uint64_t t1 = nixsys::monotonicNs();
+  okLex = nixfe::confix::lexBands(o, opts, l);
+  scanS += seconds(t0, t1), lexS += seconds(t1, nixsys::monotonicNs());
+  return okScan == okLex && (!okScan || s == l);
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -78,6 +90,9 @@ int main(int argc, char **argv) {
     bytes += src->view().size();
     corpus.append(Entry{composite::mv(path), src});
   });
+  nixfe::ParseOptions opts;
+  opts.pipeOperators = true;
+  opts.home = "/home";
   if (scanOnly) {
     size_t bandCount = 0;
     uint64_t t0 = nixsys::monotonicNs();
@@ -100,26 +115,13 @@ int main(int argc, char **argv) {
     // The scan against the lexer's own delimiters: the same table, or both reject, for every file.
     double scanS = 0, lexS = 0;
     size_t agree = 0, bothReject = 0, disagree = 0, bandCount = 0;
-    nixfe::ParseOptions opts;
-    opts.pipeOperators = true;
-    opts.home = "/home";
     for (auto &[name, text] : corpus) {
       nixfe::Origin *origin = originOf(name, text);
       nixfe::confix::Bands viaScan, viaLex;
       viaScan.rows.col<0>().reserve(text->view().size() / 48 + 16); // as the scan would, outside its time
       viaScan.rows.col<1>().reserve(text->view().size() / 48 + 16);
-      uint64_t t0 = nixsys::monotonicNs();
-      bool okScan = nixfe::confix::scan(text->view(), viaScan);
-      uint64_t t1 = nixsys::monotonicNs();
-      bool okLex = nixfe::confix::lexBands(origin, opts, viaLex);
-      uint64_t t2 = nixsys::monotonicNs();
-      scanS += seconds(t0, t1);
-      lexS += seconds(t1, t2);
-      bool same = okScan == okLex;
-      if (same && okScan) {
-        same = viaScan == viaLex; // bands and statements
-        bandCount += viaScan.size();
-      }
+      bool okScan, okLex, same = ::agree(origin, opts, viaScan, viaLex, okScan, okLex, scanS, lexS);
+      if (same && okScan) bandCount += viaScan.size();
       composite::Text line;
       if (verbose) {
         line.put(same ? "ok       " : "DISAGREE ").put(name.data(), uint32_t(name.size()));
@@ -171,14 +173,10 @@ int main(int argc, char **argv) {
           auto src = nixfe::Source::fromString(t.clone());
           nixfe::Origin *origin = originOf(corpus[f].a, src);
           nixfe::confix::Bands viaScan, viaLex;
-          bool okScan = nixfe::confix::scan(src->view(), viaScan);
-          bool okLex = nixfe::confix::lexBands(origin, opts, viaLex);
+          double untimed = 0;
+          bool okScan, okLex, same = ::agree(origin, opts, viaScan, viaLex, okScan, okLex, untimed, untimed);
           mutants++;
-          bool same = okScan == okLex;
-          if (same && okScan) {
-            same = viaScan == viaLex;
-            mBands += viaScan.size();
-          }
+          if (same && okScan) mBands += viaScan.size();
           if (same) {
             (okScan ? mAgree : mBoth)++;
           } else if (++mDis <= 5) {
@@ -202,18 +200,11 @@ int main(int argc, char **argv) {
       disagree += mDis;
     }
     composite::Text line;
+    auto num = [&](double x, const char *after) { nixfe::printFloat(line, x); line.put(after); };
     line.putUnsigned(corpus.size()).put(" files, ").putUnsigned(bytes).put(" bytes, ").putUnsigned(bandCount).put(" bands: ").putUnsigned(agree).put(" agree, ");
     line.putUnsigned(bothReject).put(" rejected by both, ").putUnsigned(disagree).put(" DISAGREE\nscan ");
-    nixfe::printFloat(line, scanS);
-    line.put(" s (");
-    nixfe::printFloat(line, bytes / scanS / 1e6);
-    line.put(" MB/s)   lexer ");
-    nixfe::printFloat(line, lexS);
-    line.put(" s (");
-    nixfe::printFloat(line, bytes / lexS / 1e6);
-    line.put(" MB/s)   the scan is ");
-    nixfe::printFloat(line, lexS / scanS);
-    line.put("x faster\n");
+    num(scanS, " s ("), num(bytes / scanS / 1e6, " MB/s)   lexer "), num(lexS, " s (");
+    num(bytes / lexS / 1e6, " MB/s)   the scan is "), num(lexS / scanS, "x faster\n");
     nixsys::toStdout(line.data(), line.size());
     return disagree ? 1 : 0;
   }
@@ -222,9 +213,6 @@ int main(int argc, char **argv) {
   composite::Text shown; // a file's header and its tree, or its error: written whole
   for (auto &[name, text] : corpus) {
     nixfe::Origin *origin = originOf(name, text);
-    nixfe::ParseOptions opts;
-    opts.pipeOperators = true;
-    opts.home = "/home";
     shown.clear();
     if (!quiet) shown.put("=== ").put(name.data(), uint32_t(name.size())).put('\n');
     try {

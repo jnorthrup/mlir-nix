@@ -601,12 +601,31 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
       %q64 = arith.index_cast %q : index to i64
       trikeshed.yield %q64 : i64
     }
+    // the line ends, as Nix's LinesIterator has them: each '\n', and a '\r' that no '\n' follows ("\r\n" ends one line, at
+    // its '\n'; the '\r' left on the line is chomped below)
     %nls = trikeshed.where %idx : !s64 -> !s64 {
     ^bb0(%j: i64):
       %ji = arith.index_cast %j : i64 to index
       %ch = trikeshed.at %tx[%ji] : !s, index -> i8
       %is = arith.cmpi eq, %ch, %nlc : i8
-      trikeshed.yield %is : i1
+      %cr = arith.constant 13 : i8
+      %isCr = arith.cmpi eq, %ch, %cr : i8
+      %j1 = arith.addi %j, %c1 : i64
+      %more = arith.cmpi ult, %j1, %tnv : i64
+      %crlf = scf.if %more -> (i1) {
+        %j1i = arith.index_cast %j1 : i64 to index
+        %nc = trikeshed.at %tx[%j1i] : !s, index -> i8
+        %isLf = arith.cmpi eq, %nc, %nlc : i8
+        scf.yield %isLf : i1
+      } else {
+        %no = arith.constant false
+        scf.yield %no : i1
+      }
+      %yes = arith.constant true
+      %lone0 = arith.xori %crlf, %yes : i1
+      %lone = arith.andi %isCr, %lone0 : i1
+      %ends = arith.ori %is, %lone : i1
+      trikeshed.yield %ends : i1
     }
     %nnl = trikeshed.size %nls : !s64
     %nnl64 = arith.index_cast %nnl : index to i64

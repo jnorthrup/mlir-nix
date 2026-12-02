@@ -834,3 +834,25 @@ saved output (decoded with replacement by run-lang-tests.py --save) is what diff
 
 Result (Mac): exact 472 -> 474 on both schedules (fetchTree-negative, fetchTree-relative-path), none lost; mlir 55/0,
 prims 121/121, fixbugs 27/27, native-check 125/16/0, confix AGREE; probes unchanged, none lost.  C++ 22,366 -> 22,333.
+
+### Pass 26 (2026-12-02, from `20ba8f7`): a lone CR ends a line; a computed name shown as Nix shows it
+
+- Lines end where Nix 2.35.4's Pos::LinesIterator ends them: at '\n', at "\r\n" (once), and at a '\r' that no '\n'
+  follows.  mlnix counted '\n' alone, so a position after a lone '\r' was a column of the line before
+  (eval-fail-eol-2: 1:7 for Nix's 2:1) and its code line held the '\r'.  Two places: the lexer's posAt
+  (Parser.cpp newlineFrom: one more memchr, over the line just found) and ErrorText.mlir's code lines (a lone '\r' is
+  a line end of its `where`).  mlnix-parse over 40,366 files (nixpkgs and test/): output IDENTICAL to the pass-25
+  build, best of 5 1.56 s before, 1.55 s after.
+- The select frame's computed name: Nix's showAttrSelectionPath evaluates each name and, when that fails, prints the
+  name's expression as its show does (`"${key}"`, `"${(f k)}"`, `"${(k)}"` for a quoted one).  mlnix printed
+  `"${...}"` (the IR keeps no expression text) and did not evaluate a name the failing step had not reached.  Now the
+  frame (a cold path) evaluates the name as getName does, its error dropped, and for one that is no string parses the
+  select's source again from the select's position (nixfe::shownNames, Show mode): no cost on any path that does not
+  fail.  `${toString 2}` before a failing name now prints as "2", as in Nix.
+- Paid for by mlnix-parse's scan/lexer comparison written once (agree), its options made once, and composite::InRow:
+  the reads (at, first, last, count) of the three bodies whose cells lie in a row, which each spelled out.
+
+Result (Mac): exact 474 -> 476 on both schedules (eval-fail-eol-2, eval-fail-attr-name-type), none lost; mlir 55/0,
+prims 121/121, fixbugs 27/27, native-check 125/16/0, confix AGREE; probes unchanged, none lost.  C++ 22,333 -> 22,331.
+The 12 left: B25's three (the recursion's position: an SSA use has no position of its own), B27's two, B35's two
+(toml11's excerpt), B48 and B49's five (the parser's decision, U5).

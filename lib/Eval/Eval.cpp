@@ -1758,16 +1758,23 @@ void evalApply(EvalState &st, Node *n, Frame *env, Value &out) {
 }
 
 // Nix's ExprSelect frame on any error after an attribute was found (its pos2): "while evaluating the attribute 'a.b'", the
-// whole path (a computed name by its value), at the last attribute found; none in derivation-internal.nix
+// whole path (a computed name by its value, or when that is no string by its expression as Nix's show prints it: the
+// select's source parsed again), at the last attribute found; none in derivation-internal.nix
 [[gnu::cold, gnu::noinline]] static void selectFrame(EvalState &st, EvalError &e, nd::SelectOp sel, Node *const *dyn, Frame *env, PosPtr at) {
   if (auto f = nd::decodePos(at); !f || f->file == "«nix-internal»/derivation-internal.nix") return;
   cp::Text path;
+  cp::MutableSeries<cp::Text> shown; // the computed names' expressions, read once if one is needed
   unsigned k = 0, i = 0;
   for (const nixfe::Name &comp : sel.getPath()) {
     Value *v = comp.isNull() ? st.lookup(env, dyn[k++]) : nullptr;
     if (i++) path.put('.');
-    if (v && v->type != VType::String) path.put("\"${...}\""); // Nix shows the expression, which the IR does not keep
-    else nixfe::printIdentifier(path, v ? llvm::StringRef(v->sv()) : comp.str()); // a name as Nix's SymbolStr prints it
+    if (v) try { st.forceValue(*v, at); } catch (EvalError &) {} // Nix's getName: the name evaluated, its error dropped
+    if (v && v->type != VType::String) {
+      auto s = shown.empty() ? nd::decodePos(nd::posOfWord(nd::getPos(sel))) : cp::Maybe<nd::SrcPos>();
+      for (nixfe::Origin *o : st.origins)
+        if (s && o->name == s->file && o->text) shown = nixfe::shownNames(o, nixfe::Pos{s->line, s->col}, st.parseOptions());
+      path.put("\"${").put(k <= shown.size() ? std::string_view(shown.begin()[k - 1]) : "...").put("}\"");
+    } else nixfe::printIdentifier(path, v ? llvm::StringRef(v->sv()) : comp.str()); // a name as Nix's SymbolStr prints it
   }
   e.addTrace(at, cp::cat("while evaluating the attribute '", path, "'"));
 }
