@@ -90,6 +90,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B61 | every pure builtin answers as Nix 2.35.4 does on edge values (the value, or the error and its frames) | not measured as a whole before pass 40: the probe sets were each written for one error family.  probes-p40prim (scratch gaps/p40/gen.sh: each unary primop on 33 values, each binary one on 15 x 15, each ternary one on 6^3, then regex, hashes, versions, strings, numbers, sorting, printing; 11,942 expressions) against Nix 2.35.4: 126 differ (5 a value where Nix errs, 16 a different value or stderr with the same value, 105 the words) | that set's same count, by class (scratch gaps/batch-local.sh) | **closed** (pass 40) but for B62, B63 and B55: showType names a primop ("the built-in function 'add'", "the partially applied built-in function 'add'"), unsafeGetAttrPos of a «string» or «stdin» attribute is null, builtins.warn's text is indented and chomped as Nix's showErrorInfo does (an empty one prints an empty line), convertHash's unknown format is a usage error, the float multiplication's context, flakeRefToString's missing type, appendContext's errors at each attribute; 126 -> 26 |
 | B62 | builtins.parseFlakeRef and flakeRefToString as Nix 2.35.4's (parseFlakeRefWithFragment: a flake id matches [a-zA-Z][a-zA-Z0-9_-]* with an optional /ref-or-rev, else a URL with a scheme, else an absolute path; each input scheme's own checks of its URL and attributes) | probes-p40flake (138 expressions, scratch gaps/p40/gen-flake.sh) against Nix 2.35.4: 67 differ, 52 of them a value where Nix errs (`a.b`, `_a`, `./a`, `a?b=c`, `a#b`, `x:y` are references to mlnix and errors to Nix; `github:a/b?x=1` takes an unknown parameter; flakeRefToString writes `{ type = "github"; }`), 12 other values (`https://h/a` is a tarball to Nix and a file to mlnix; `flake:a?ref=x` drops the ref) | that set's same count | **partly closed** (pass 41): parseFlakeRef is parseFlakeRefWithFragment with no base directory (FlakeRefOps.mlir: the flake-id form with its ref-or-rev, the indirect input's segments, rev and legal ref names (isLegalRefName's rules), a scheme ([a-zA-Z][a-zA-Z0-9+.-]*) and its input, github's query keys and duplicate rev/ref, an absolute path only, `#fragment` refused, Nix's words for each refusal); 67 -> 25 differ, the 25 flakeRefToString's: each scheme's inputFromAttrs (required and allowed attributes, the flake id, narHash's SRI, mercurial absent from Nix 2.35.4's build) and tarball/file URLs written without their `tarball+`/`file+` prefix; and one query (`%zz`, "invalid URI query").  The nix command now passes its working directory to cli.nix, which makes a path installable absolute there, as Nix's CLI gives the parser a base directory |
 | B63 | an unforced lambda literal in a set prints as Nix prints it, «thunk» (Expr::maybeThunk makes a thunk of an ExprLambda) | mlnix makes a lambda literal's cell a Lambda at once, so a trace's printValueForTrace of `{ __toString = s: "ts"; }` shows «lambda __toString @ ...»: 15 of probes-p40prim | those probes | open: a mark on a lambda cell not forced yet (as B27's on an AttrApp), cleared when forced, to be measured on the bench workloads first |
+| B64 | the operators and constructs answer as Nix 2.35.4 does on edge values | probes-p42ops (5,331 expressions, scratch gaps/p42/gen-ops.sh) against Nix 2.35.4: 104 differ (90 words, 14 values: the latter all the working directory or __nixPath) | that set's same count, by class | **closed** (pass 42): a dynamic attribute at its DynamicAttrDef pos, a list's getPos its first element's, the function types one in lessThan; 104 -> 31, the 31 the environment (24, 2) or B63 (5) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1291,3 +1292,28 @@ Result (Mac): probes-p40flake 67 -> 25 differ (all 25 flakeRefToString's inputFr
 query); probes-p40prim 26 -> 21 (15 B63, 6 B55); the 145 probes 144/145, p7 25/25, p15 50/52, p19b 34/34, parse 30/30;
 exact 488/488 on both schedules; mlir 55/0; prims 121/121; fixbugs 27/27; native-check 125/16/0.  C++ 22,117 ->
 22,112.
+
+### Pass 42 (2026-12-02, from `fa97bc9`): the operators and constructs on edge values (B64)
+
+The Linux gate of `fa97bc9` (OrbStack, gaps/orb-p41): built in 157 s, exact 488/488 both schedules, difftest 74/74,
+probes-p40flake 113/138 against Nix itself (the Mac's 25).  Then pass 40's sweep for the language itself:
+probes-p42ops (scratch gaps/p42/gen-ops.sh, 5,331 expressions: each binary operator on 17 x 17 values, each unary
+construct (!, -, select, or-default, has-attr, interpolation, with, if, assert, a call, a pattern call, dynamic
+attributes, inherit, rec) on 33, and 130 targeted ones), references in nixref (22 s).  104 differed (B64).
+- A dynamic attribute's name is forced and refused at the attribute's own place (Nix's DynamicAttrDef pos, where its
+  path begins), not at the name's expression: `positions` of nix.attrs now holds them after the names' (NixOps.td).
+- A list operand's position is its first element's, or none for an empty list (ExprList::getPos): `[ ] // x` and
+  `null // [ ]` print no "at" under the update's context, as Nix.
+- lessThan compares Nix's value types: a lambda and a primop are both nFunction, so comparing them is "values of that
+  type are incomparable", not "cannot compare ... with ..." (CmpOps.mlir folds the three function tags).
+- Paid: the literal re-positioning of an interpolation's parts was dead (each part's errors use part_pos) and went;
+  C++ 22,112 -> 22,108.
+
+Result (Mac): probes-p42ops 104 -> 31 differ, none a semantic difference: 14 values and 10 words name the working
+directory (nixref's /work against the Mac's) or __nixPath, 2 the first unreadable file of `/` (copying the root into the
+store), 5 B63; probes-p40prim 21, p40flake 25, the 145 probes 144/145, p7 25/25, p15 50/52, p19b 34/34, parse 30/30,
+p38lex 217/219 (all unchanged); exact 488/488 on both schedules; mlir 55/0; prims 121/121; fixbugs 27/27;
+native-check 125/16/0; the parse corpus IDENTICAL.
+
+B63 (an unforced lambda literal prints «thunk») is left for a run with a quiet machine: it defers a lambda cell on the
+evaluator's hot path and is measured on the bench workloads first (load ~8-40 all day).

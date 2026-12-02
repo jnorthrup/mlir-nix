@@ -305,6 +305,7 @@ struct Node {
   Value v;              // Gen: a set's and a string's are made when they are first used
   Name text;            // K_STR: the literal's text
   Pos pos;
+  Pos nix{~0u, 0};      // Nix's Expr::getPos() where it is not `pos`: a list's is its first element's, or none (~0u: pos)
   uint32_t set = 0;     // K_SET: the set
   uint32_t shownAt = 0; // Show: its text, a row of the parse's `texts`
   Kind k = K_EXPR;
@@ -594,14 +595,6 @@ struct Parser {
     if (!origin->fileId) origin->fileId = FileTable::get().add(origin->name);
     return static_cast<int64_t>(PackedPos::pack(origin->fileId, p.line, p.col));
   }
-  /// A few consumers report errors at the position of an *operand* (a `with` scope, a computed attribute name, a part of
-  /// an interpolation): a literal operand gets its position back.
-  Value positioned(Value v, Pos p) {
-    if (mlir::Operation *d = v.getDefiningOp())
-      if (mlir::isa<nd::StringOp, nd::IntOp, nd::FloatOp, nd::PathOp, nd::ListOp>(d) && nd::getPos(d) == 0)
-        nd::setPos(d, static_cast<uint64_t>(at(p)));
-    return v;
-  }
   Value placeholder() {
     return mlir::UnrealizedConversionCastOp::create(b, noLoc(), mlir::TypeRange{valTy()}, mlir::ValueRange{}).getResult(0);
   }
@@ -851,8 +844,8 @@ struct Parser {
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     return mk(K_EXPR, p, nd::NotOp::create(b, noLoc(), valTy(), val(e), at(p)));
   }
-  /// Nix's Expr::getPos() of an operand, as far as a node tells it: a literal has none.
-  static Pos nixPos(const Node &e) { return e.k == K_STR || (e.k == K_EXPR && e.v && isa<nd::IntOp, nd::FloatOp, nd::PathOp>(e.v.getDefiningOp())) ? Pos{} : e.pos; }
+  /// Nix's Expr::getPos() of an operand, as far as a node tells it: a literal has none, a list its first element's.
+  static Pos nixPos(const Node &e) { return e.nix.line != ~0u ? e.nix : e.k == K_STR || (e.k == K_EXPR && e.v && isa<nd::IntOp, nd::FloatOp, nd::PathOp>(e.v.getDefiningOp())) ? Pos{} : e.pos; }
   enum Bin { B_EQ, B_NEQ, B_AND, B_OR, B_IMPL, B_UPDATE, B_CONCAT };
   Node bin(Bin k, Pos p, Node &l, Node &r) {
     static const char *const ops[] = {"==", "!=", "&&", "||", "->", "//", "++"};
@@ -880,7 +873,7 @@ struct Parser {
       return text(composite::mv(s), K_EXPR, p);
     }
     if (mode == Mode::Skip) return mk(K_EXPR, p);
-    auto vs = llvm::to_vector(parts |α| [&](Node &x) { return positioned(val(x), x.pos); });
+    auto vs = llvm::to_vector(parts |α| [&](Node &x) { return val(x); });
     auto ps = llvm::to_vector(parts |α| [&](Node &x) { return at(x.pos); }); // each part's place for its errors (part_pos)
     if (forceString) // an interpolation: always a string
       return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), nd::stringType(b.getContext()), vs, ps, at(p)));
@@ -1266,7 +1259,8 @@ struct Parser {
       values.push_back(val(d.val));
     }
     for (Dyn &d : s.dyns) {
-      dynNames.push_back(positioned(val(d.name), d.name.pos));
+      dynNames.push_back(val(d.name));
+      positions.push_back(at(d.pos)); // after the names': where its attribute path begins (Nix's DynamicAttrDef pos)
       dynValues.push_back(val(d.val));
     }
     Value r;
@@ -2065,8 +2059,8 @@ struct Parser {
           return text(composite::mv(s), K_EXPR, pos);
         }
         if (mode == Mode::Skip) return mk(K_EXPR, pos);
-        auto vs = llvm::to_vector(elems |α| [&](Node &e) { return val(e); });
-        return mk(K_EXPR, pos, nd::ListOp::create(b, noLoc(), listTy(), vs));
+        Node l = mk(K_EXPR, pos, nd::ListOp::create(b, noLoc(), listTy(), llvm::to_vector(elems |α| [&](Node &e) { return val(e); })));
+        return l.nix = elems.empty() ? Pos{} : nixPos(elems[0]), l; // ExprList::getPos
       }
       unexpected();
     default:

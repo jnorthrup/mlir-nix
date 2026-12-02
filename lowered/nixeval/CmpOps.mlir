@@ -703,7 +703,11 @@ func.func private @ceq_lt(%st: !llvm.ptr, %v1: !llvm.ptr, %v2: !llvm.ptr, %pos: 
     scf.yield %r1 : i64
   }
   %u2 = arith.cmpi eq, %r2, %cm1 : i64
-  %typediff = arith.cmpi ne, %t1, %t2 : i8
+  // Nix's value types: Lambda, PrimOp and PrimOpApp are one (nFunction), so two of them are "incomparable", not two types
+  %fk = arith.constant 13 : i8
+  %ft1 = arith.minui %t1, %fk : i8
+  %ft2 = arith.minui %t2, %fk : i8
+  %typediff = arith.cmpi ne, %ft1, %ft2 : i8
   %gm = arith.andi %u2, %typediff : i1
   %rm = scf.if %gm -> (!ev) {
     %lft = func.call @ceq_left(%c0, %v1, %v2) : (i64, !llvm.ptr, !llvm.ptr) -> !ev

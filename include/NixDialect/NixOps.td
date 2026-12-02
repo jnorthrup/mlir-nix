@@ -189,7 +189,9 @@ def Nix_AttrsOp : Nix_Op<"attrs", [AttrSizedOperandSegments]> {
   let description = [{
     `names[i]` is bound to `values[i]`.  Dynamic attributes (`${e} = v;`) pair
     `dyn_names[j]` with `dyn_values[j]`; they are inserted in order at
-    evaluation time and a `null` name drops the attribute.
+    evaluation time and a `null` name drops the attribute.  `positions` holds
+    each name's position, then each dynamic attribute's (Nix's DynamicAttrDef
+    pos: where its attribute path begins).
   }];
   let arguments = !con((ins Nix_NamesProp:$names, Variadic<NixAny>:$values,
                        Variadic<NixAny>:$dyn_names, Variadic<NixAny>:$dyn_values,

@@ -1631,7 +1631,8 @@ void EvalState::evalAttrsDynamic(Node *node, Frame *env, Value &out) {
     seen.insert(uint64_t(symbolOf(names[i])) + 1, nullptr);
   for (size_t j = 0; j < nDynNames; j++) {
     Value *nv = lookupForced(env, dynNames[j]); // forced next: a cell made here is made evaluated
-    PosPtr p = dynNames[j]->pos();
+    // Nix's DynamicAttrDef pos (where its attribute path begins), after the names' positions; else the name's own
+    PosPtr p = names.size() + j < positions.size() ? nd::posOfWord(uint64_t(positions[names.size() + j])) : dynNames[j]->pos();
     forceValue(*nv, p);
     if (nv->type == VType::Null) continue;
     auto name = forceStringNoCtx(*nv, p, "while evaluating the name of a dynamic attribute");
