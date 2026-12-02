@@ -1184,3 +1184,5 @@ mlnix-parse against new): nixpkgs' 39,646 files IDENTICAL, 1.83 -> 1.80 s; test/
 What the gap list missed: B48 and B49 were parked as "the parser's decision (U5)" since pass 18, as if matching bison's
 words needed bison.  Each was one rule read in parser.y or lexer.l.  Lesson: a row parked on a design decision is
 re-read against the reference's source before it stays parked; the decision is rarely what the difference needs.
+OrbStack session (gaps/orb-p38b, started and stopped for it): probes-parse 30/30 against Nix 2.35.4 itself; difftest
+74/74; the Linux gate of `0bb2974` built in 126 s, exact 486/488 on both schedules (the same two left: B25).
