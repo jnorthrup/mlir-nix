@@ -386,32 +386,27 @@ bool tomlTimestamps = false;
 //===----------------------------------------------------------------------===//
 
 // The text algebra of both (percent-decoding and -encoding with their keep sets, the query's split and SortedMap order,
-// isHexRev, putFlakeAttr's typing, the reference-type classification and the unparsed text) is
-// lowered/nixeval/FlakeRefOps.mlir.  These bridges keep the forcing, the throws' wording, the values (BindingsBuilder,
-// mkString/mkInt/mkBool) and canonPath against the working directory (a callback); the entries write into room sized here.
+// isHexRev, putFlakeAttr's typing, Nix's classification of a reference with its refusals' words, and the unparsed text) is
+// lowered/nixeval/FlakeRefOps.mlir.  These bridges keep the forcing, the throws, the values (BindingsBuilder,
+// mkString/mkInt/mkBool); the entries write into room sized here.
 extern "C" {
-int64_t nixev_ts_flake_parse(void *ctx, const char *p, int64_t n, char *out, int64_t cap, int64_t *recs);
+int64_t nixev_ts_flake_parse(const char *p, int64_t n, char *out, int64_t cap, int64_t *recs);
 int64_t nixev_ts_flake_unparse(const int64_t *ents, int64_t n, char *into, int64_t cap);
-const char *nixev_flake_canon(composite::Text *t, const char *p, int64_t n, int64_t *len) {
-  *t = nixfe::canonPath(composite::cat(nixsys::cwd(), '/', std::string_view(p, size_t(n))));
-  *len = int64_t(t->size());
-  return t->begin();
-}
 }
 
 // Records of 6 i64 (name offset, length, value offset, length, kind 0 string / 1 int / 2 bool, the int or bool) over
-// the bytes in `out`; the entry asks for more room with -(need) - 2 and reports a bad github-like reference with -1.
+// the bytes in `out`; the entry asks for more room with -(need) - 2 and refuses a reference with -1, its words in `out`.
 static void parseFlakeRef(EvalState &st, std::string_view ref, Value &v, PosPtr pos) {
-  composite::Text out, canon;
+  composite::Text out;
   composite::MutableSeries<int64_t> recs;
   recs.resize((ref.size() + 8) * 6);
   int64_t r, cap = 4 * int64_t(ref.size()) + 128;
   do {
     out.resize(size_t(cap));
-    r = nixev_ts_flake_parse(&canon, ref.data(), int64_t(ref.size()), out.begin(), cap, recs.data());
+    r = nixev_ts_flake_parse(ref.data(), int64_t(ref.size()), out.begin(), cap, recs.data());
     cap = -r - 2;
   } while (r < -1);
-  if (r < 0) throw EvalError(composite::cat("'", ref, "' is not a valid URL"), pos);
+  if (r < 0) throw EvalError(out.substr(0, size_t(recs[0])), pos);
   EvalState::BindingsBuilder bb(st);
   for (const int64_t *x = recs.data(), *end = x + 6 * r; x != end; x += 6) {
     Value &a = bb.alloc(std::string_view(out.begin() + x[0], size_t(x[1])));

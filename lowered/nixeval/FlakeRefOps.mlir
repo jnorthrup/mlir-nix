@@ -38,15 +38,13 @@
 !pm = memref<?xi64>
 !d = !llvm.struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>
 
-memref.global "private" constant @fr_blob : memref<250xi8> = dense<"0x6769746875626769746C6162736F75726365687574706174686769742B68672B74617262616C6C2B66696C652B68747470687474707366696C65666C616B656D657263757269616C74617262616C6C696E646972656374747970656F776E65727265706F75726C69647265767265666469726E617248617368726576436F756E746C6173744D6F6469666965647375626D6F64756C65737368616C6C6F77616C6C526566736578706F727449676E6F72656C6673766572696679436F6D6D697474727565312E7A69702E7461722E74677A2E7461722E677A2E7461722E787A2E7461722E627A322E7461722E7A737468676769743F263D3A2F2B">
-memref.global "private" constant @fr_off : memref<49xi32> = dense<[0, 6, 12, 21, 25, 29, 32, 40, 45, 49, 54, 58, 63, 72, 79, 87, 91, 96, 100, 103, 105, 108, 111, 114, 121, 129, 141, 151, 158, 165, 177, 180, 192, 196, 197, 201, 205, 209, 216, 223, 231, 239, 241, 244, 245, 246, 247, 248, 249]>
-memref.global "private" constant @fr_len : memref<49xi32> = dense<[6, 6, 9, 4, 4, 3, 8, 5, 4, 5, 4, 5, 9, 7, 8, 4, 5, 4, 3, 2, 3, 3, 3, 7, 8, 12, 10, 7, 7, 12, 3, 12, 4, 1, 4, 4, 4, 7, 7, 8, 8, 2, 3, 1, 1, 1, 1, 1, 1]>
+memref.global "private" constant @fr_blob : memref<511xi8> = dense<"0x6769746875626769746C6162736F75726365687574706174686769742B68672B74617262616C6C2B66696C652B68747470687474707366696C65666C616B656D657263757269616C74617262616C6C696E646972656374747970656F776E65727265706F75726C69647265767265666469726E617248617368726576436F756E746C6173744D6F6469666965647375626D6F64756C65737368616C6C6F77616C6C526566736578706F727449676E6F72656C6673766572696679436F6D6D697474727565312E7A69702E7461722E74677A2E7461722E677A2E7461722E787A2E7461722E627A322E7461722E7A737468676769743F263D3A2F2B666C616B65207265666572656E6365202727206973206E6F7420616E206162736F6C7574652070617468756E657870656374656420667261676D656E7420272720696E20666C616B65207265666572656E63652027696E20666C616B652055524C2027666C616B653A272C202727206973206E6F74206120636F6D6D6974206861736827206973206E6F742061206272616E63682F746167206E616D6527206973206E6F74206120636F6D6D69742068617368206F72206272616E63682F746167206E616D654769744875622055524C2027666C616B653A2720697320696E76616C6964696E70757420272720697320756E737570706F7274656427686F73742E6C6F636B">
+memref.global "private" constant @fr_off : memref<66xi32> = dense<[0, 6, 12, 21, 25, 29, 32, 40, 45, 49, 54, 58, 63, 72, 79, 87, 91, 96, 100, 103, 105, 108, 111, 114, 121, 129, 141, 151, 158, 165, 177, 180, 192, 196, 197, 201, 205, 209, 216, 223, 231, 239, 241, 244, 245, 246, 247, 248, 249, 250, 267, 292, 313, 335, 355, 359, 381, 407, 448, 466, 478, 485, 501, 502, 502, 506]>
+memref.global "private" constant @fr_len : memref<66xi32> = dense<[6, 6, 9, 4, 4, 3, 8, 5, 4, 5, 4, 5, 9, 7, 8, 4, 5, 4, 3, 2, 3, 3, 3, 7, 8, 12, 10, 7, 7, 12, 3, 12, 4, 1, 4, 4, 4, 7, 7, 8, 8, 2, 3, 1, 1, 1, 1, 1, 1, 17, 25, 21, 22, 20, 4, 22, 26, 41, 18, 12, 7, 16, 1, 0, 4, 5]>
 memref.global "private" constant @fr_enc : memref<1024xi8> = dense<"0x002530300125303102253032032530330425303405253035062530360725303708253038092530390A2530410B2530420C2530430D2530440E2530450F253046102531301125313112253132132531331425313415253135162531361725313718253138192531391A2531411B2531421C2531431D2531441E2531451F253146202532302125323122253232232532332425323425253235262532362725323728253238292532392A2532412B2532422C2532432D2532442E2532452F253246302533303125333132253332332533333425333435253335362533363725333738253338392533393A2533413B2533423C2533433D2533443E2533453F253346402534304125343142253432432534334425343445253435462534364725343748253438492534394A2534414B2534424C2534434D2534444E2534454F253446502535305125353152253532532535335425353455253535562535365725353758253538592535395A2535415B2535425C2535435D2535445E2535455F253546602536306125363162253632632536336425363465253635662536366725363768253638692536396A2536416B2536426C2536436D2536446E2536456F253646702537307125373172253732732537337425373475253735762537367725373778253738792537397A2537417B2537427C2537437D2537447E2537457F253746802538308125383182253832832538338425383485253835862538368725383788253838892538398A2538418B2538428C2538438D2538448E2538458F253846902539309125393192253932932539339425393495253935962539369725393798253938992539399A2539419B2539429C2539439D2539449E2539459F253946A0254130A1254131A2254132A3254133A4254134A5254135A6254136A7254137A8254138A9254139AA254141AB254142AC254143AD254144AE254145AF254146B0254230B1254231B2254232B3254233B4254234B5254235B6254236B7254237B8254238B9254239BA254241BB254242BC254243BD254244BE254245BF254246C0254330C1254331C2254332C3254333C4254334C5254335C6254336C7254337C8254338C9254339CA254341CB254342CC254343CD254344CE254345CF254346D0254430D1254431D2254432D3254433D4254434D5254435D6254436D7254437D8254438D9254439DA254441DB254442DC254443DD254444DE254445DF254446E0254530E1254531E2254532E3254533E4254534E5254535E6254536E7254537E8254538E9254539EA254541EB254542EC254543ED254544EE254545EF254546F0254630F1254631F2254632F3254633F4254634F5254635F6254636F7254637F8254638F9254639FA254641FB254642FC254643FD254644FE254645FF254646">
 memref.global "private" constant @fr_keep : memref<256xi8> = dense<"0x07000000000000000000000000000000000000000000000000000000000000000001000001000001010101010107070507070707070707070707050100010000010707070707070707070707070707070707070707070707070707000000000700070707070707070707070707070707070707070707070707070700000007000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000">
 memref.global "private" constant @fr_pow : memref<19xi64> = dense<[1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000]>
-
-// canonPath(cwd + '/' + the n bytes at p), kept by the bridge in ctx: its bytes, the count through the i64 slot
-func.func private @nixev_flake_canon(!llvm.ptr, !llvm.ptr, i64, !llvm.ptr) -> !llvm.ptr
+memref.global "private" constant @fr_cls : memref<256xi8> = dense<[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, -64, -64, -128, -64, -64, -64, -64, -64, -64, 64, -24, -64, -22, -24, 72, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, 64, -64, -128, -64, -128, 64, -52, -1, -1, -1, -1, -1, -1, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, 0, 0, -128, 64, -54, -128, -1, -1, -1, -1, -1, -1, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -128, -128, -128, 64, 0, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128]>
 
 // the descriptor of n cells at p (i8 and i64 cells share the struct)
 func.func private @fr_desc(%p: !llvm.ptr, %n: i64) -> !d {
@@ -163,10 +161,10 @@ func.func private @fr_find(%xs: !s, %from: index, %to: index, %c: i8) -> index {
 
 // the (start, length) of word id in the blob
 func.func private @fr_word(%id: index) -> (index, index) {
-  %og = memref.get_global @fr_off : memref<49xi32>
-  %offs = trikeshed.text %og : memref<49xi32> -> !s32
-  %lg = memref.get_global @fr_len : memref<49xi32>
-  %lens = trikeshed.text %lg : memref<49xi32> -> !s32
+  %og = memref.get_global @fr_off : memref<66xi32>
+  %offs = trikeshed.text %og : memref<66xi32> -> !s32
+  %lg = memref.get_global @fr_len : memref<66xi32>
+  %lens = trikeshed.text %lg : memref<66xi32> -> !s32
   %o = trikeshed.at %offs[%id] : !s32, index -> i32
   %l = trikeshed.at %lens[%id] : !s32, index -> i32
   %oi = arith.index_cast %o : i32 to index
@@ -180,8 +178,8 @@ func.func private @fr_is(%xs: !s, %from: index, %len: index, %id: index) -> i1 {
   %w:2 = func.call @fr_word(%id) : (index) -> (index, index)
   %eqlen = arith.cmpi eq, %len, %w#1 : index
   %r = scf.if %eqlen -> (i1) {
-    %g = memref.get_global @fr_blob : memref<250xi8>
-    %b = trikeshed.text %g : memref<250xi8> -> !s
+    %g = memref.get_global @fr_blob : memref<511xi8>
+    %b = trikeshed.text %g : memref<511xi8> -> !s
     %wd = trikeshed.slice %b[%w#0, %w#1] : !s -> !s
     %x = trikeshed.slice %xs[%from, %len] : !s -> !s
     %c = trikeshed.compare %x, %wd unsigned : !s, !s
@@ -354,8 +352,8 @@ func.func private @fr_copy(%xs: !s, %from: index, %len: index, %om: !m, %at: ind
 
 // word id drained at `at` in out; returns the end
 func.func private @fr_putw(%id: index, %om: !m, %at: index) -> index {
-  %g = memref.get_global @fr_blob : memref<250xi8>
-  %b = trikeshed.text %g : memref<250xi8> -> !s
+  %g = memref.get_global @fr_blob : memref<511xi8>
+  %b = trikeshed.text %g : memref<511xi8> -> !s
   %w:2 = func.call @fr_word(%id) : (index) -> (index, index)
   %r = func.call @fr_copy(%b, %w#0, %w#1, %om, %at) : (!s, index, index, !m, index) -> index
   return %r : index
@@ -670,7 +668,8 @@ func.func private @fr_params(%os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: index
 // parseFlakeRef: one function per reference type
 //===----------------------------------------------------------------------===//
 
-// github:/gitlab:/sourcehut:  owner/repo[/rev-or-ref], each part percent-decoded; 2 or 3 parts, else -1
+// github:/gitlab:/sourcehut:  owner/repo[/rev-or-ref], each part percent-decoded; 2 or 3 parts, else -2 (Nix's BadURL);
+// -2 too when the query names the rev or the ref the path did (github.cc: "contains multiple ...")
 func.func private @fr_gh(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: index, %at: index, %si: index, %colon: index, %slen: index) -> i64 {
   %z = arith.constant 0 : index
   %one = arith.constant 1 : index
@@ -683,7 +682,7 @@ func.func private @fr_gh(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: 
   %wref = arith.constant 21 : index
   %slash = arith.constant 47 : i8
   %z64 = arith.constant 0 : i64
-  %m1 = arith.constant -1 : i64
+  %m1 = arith.constant -2 : i64
   %false = arith.constant false
   %rs = arith.addi %colon, %one : index
   %rl = arith.subi %si, %rs : index
@@ -725,7 +724,7 @@ func.func private @fr_gh(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: 
     %v3 = arith.subi %a6, %a5 : index
     %k3 = func.call @fr_rec(%recs, %k2, %a4, %n3, %a5, %v3, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
     %is3 = arith.cmpi eq, %cnt, %three : index
-    %o:2 = scf.if %is3 -> (index, index) {
+    %o:3 = scf.if %is3 -> (index, index, i1) {
       %p2 = trikeshed.at %ps[%two] : !sp, index -> !tp
       %s2 = trikeshed.first %p2 : !tp -> i32
       %l2 = trikeshed.second %p2 : !tp -> i32
@@ -737,116 +736,62 @@ func.func private @fr_gh(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: 
       %v7 = arith.subi %a7, %a6 : index
       %hex = func.call @fr_hexrev(%os, %a6, %v7) : (!s, index, index) -> i1
       %kid = arith.select %hex, %wrev, %wref : index
+      %dup = func.call @fr_haskey(%os, %pm, %np, %kid) : (!s, !pm, index, index) -> i1
       %a8 = func.call @fr_putw(%kid, %om, %a7) : (index, !m, index) -> index
       %n8 = arith.subi %a8, %a7 : index
       %np2 = func.call @fr_padd(%pm, %np, %a7, %n8, %a6, %v7) : (!pm, index, index, index, index, index) -> index
-      scf.yield %np2, %a8 : index, index
+      scf.yield %np2, %a8, %dup : index, index, i1
     } else {
-      scf.yield %np, %a6 : index, index
+      scf.yield %np, %a6, %false : index, index, i1
     }
     %fin:2 = func.call @fr_params(%os, %om, %recs, %pm, %o#0, %k3, %o#1, %false) : (!s, !m, !m64, !pm, index, index, index, i1) -> (index, index)
     %k64 = arith.index_cast %fin#0 : index to i64
-    scf.yield %k64 : i64
+    %kr = arith.select %o#2, %m1, %k64 : i64
+    scf.yield %kr : i64
   }
   return %r : i64
 }
 
-// path:  (or a bare reference starting with '/' or '.'): the path, made absolute against the working directory
-// (canonPath, the bridge's callback) when it is not, then percent-decoded.  -(need) - 2 when out is too small for it.
-func.func private @fr_path(%ctx: !llvm.ptr, %p: !llvm.ptr, %n: i64, %cap: i64, %xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: index, %at: index, %si: index, %colon: index, %slen: index) -> i64 {
+// path:  (or a bare absolute path): the path as written after the scheme, percent-decoded.  builtins.parseFlakeRef gives
+// no base directory, so a relative path is kept as it is under `path:` and refused bare (the caller's test, fr_parse).
+func.func private @fr_path(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: index, %at: index, %si: index, %colon: index, %slen: index) -> i64 {
   %z = arith.constant 0 : index
   %one = arith.constant 1 : index
   %wtype = arith.constant 15 : index
   %wpath = arith.constant 3 : index
-  %slash = arith.constant 47 : i8
   %z64 = arith.constant 0 : i64
-  %one64 = arith.constant 1 : i64
-  %two64 = arith.constant 2 : i64
-  %four64 = arith.constant 4 : i64
-  %c128 = arith.constant 128 : i64
   %false = arith.constant false
   %bare = arith.cmpi eq, %slen, %z : index
   %after = arith.addi %colon, %one : index
   %pst = arith.select %bare, %z, %after : index
-  %pl = arith.subi %si, %pst : index
   %a1 = func.call @fr_putw(%wtype, %om, %at) : (index, !m, index) -> index
   %a2 = func.call @fr_putw(%wpath, %om, %a1) : (index, !m, index) -> index
   %n1 = arith.subi %a1, %at : index
   %v1 = arith.subi %a2, %a1 : index
   %k1 = func.call @fr_rec(%recs, %z, %at, %n1, %a1, %v1, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
   %a3 = func.call @fr_putw(%wpath, %om, %a2) : (index, !m, index) -> index
-  %nonempty = arith.cmpi ugt, %pl, %z : index
-  %rel = scf.if %nonempty -> (i1) {
-    %c = trikeshed.at %xs[%pst] : !s, index -> i8
-    %ns = arith.cmpi ne, %c, %slash : i8
-    scf.yield %ns : i1
-  } else {
-    scf.yield %false : i1
-  }
-  %dec:2 = scf.if %rel -> (i64, index) {
-    %slot = llvm.alloca %one64 x i64 : (i64) -> !llvm.ptr
-    %pst64 = arith.index_cast %pst : index to i64
-    %pl64 = arith.index_cast %pl : index to i64
-    %pp = llvm.getelementptr %p[%pst64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-    %cp = func.call @nixev_flake_canon(%ctx, %pp, %pl64, %slot) : (!llvm.ptr, !llvm.ptr, i64, !llvm.ptr) -> !llvm.ptr
-    %cl = llvm.load %slot : !llvm.ptr -> i64
-    %n4 = arith.muli %n, %four64 : i64
-    %n4b = arith.addi %n4, %c128 : i64
-    %need = arith.addi %n4b, %cl : i64
-    %short = arith.cmpi slt, %cap, %need : i64
-    %res:2 = scf.if %short -> (i64, index) {
-      %neg = arith.subi %z64, %need : i64
-      %st = arith.subi %neg, %two64 : i64
-      scf.yield %st, %a3 : i64, index
-    } else {
-      %cd = func.call @fr_desc(%cp, %cl) : (!llvm.ptr, i64) -> !d
-      %cm = builtin.unrealized_conversion_cast %cd : !d to !m
-      %cs = builtin.unrealized_conversion_cast %cm : !m to !s
-      %cli = arith.index_cast %cl : i64 to index
-      %a4 = func.call @fr_decode(%cs, %z, %cli, %om, %a3) : (!s, index, index, !m, index) -> index
-      scf.yield %z64, %a4 : i64, index
-    }
-    scf.yield %res#0, %res#1 : i64, index
-  } else {
-    %a5 = func.call @fr_decode(%xs, %pst, %si, %om, %a3) : (!s, index, index, !m, index) -> index
-    scf.yield %z64, %a5 : i64, index
-  }
-  %failed = arith.cmpi slt, %dec#0, %z64 : i64
-  %r = scf.if %failed -> (i64) {
-    scf.yield %dec#0 : i64
-  } else {
-    %n2 = arith.subi %a3, %a2 : index
-    %v2 = arith.subi %dec#1, %a3 : index
-    %k2 = func.call @fr_rec(%recs, %k1, %a2, %n2, %a3, %v2, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
-    %fin:2 = func.call @fr_params(%os, %om, %recs, %pm, %np, %k2, %dec#1, %false) : (!s, !m, !m64, !pm, index, index, index, i1) -> (index, index)
-    %k64 = arith.index_cast %fin#0 : index to i64
-    scf.yield %k64 : i64
-  }
-  return %r : i64
+  %a4 = func.call @fr_decode(%xs, %pst, %si, %om, %a3) : (!s, index, index, !m, index) -> index
+  %n2 = arith.subi %a3, %a2 : index
+  %v2 = arith.subi %a4, %a3 : index
+  %k2 = func.call @fr_rec(%recs, %k1, %a2, %n2, %a3, %v2, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
+  %fin:2 = func.call @fr_params(%os, %om, %recs, %pm, %np, %k2, %a4, %false) : (!s, !m, !m64, !pm, index, index, index, i1) -> (index, index)
+  %k64 = arith.index_cast %fin#0 : index to i64
+  return %k64 : i64
 }
 
-// git+ / hg+ / tarball+ / file+:  the type before '+' (hg is mercurial), the fetcher's attributes from the query, the
+// git+ / hg+ / tarball+ / file+:  the type before '+', the fetcher's attributes from the query, the
 // url after '+' with the other parameters put back ("?k=v&k=v", decoded, in key order).  The url record is last.
 func.func private @fr_git(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: index, %at: index, %si: index, %slen: index) -> i64 {
   %z = arith.constant 0 : index
   %one = arith.constant 1 : index
   %wtype = arith.constant 15 : index
-  %wmerc = arith.constant 12 : index
-  %whg = arith.constant 41 : index
   %wurl = arith.constant 18 : index
   %plusc = arith.constant 43 : i8
   %z64 = arith.constant 0 : i64
   %true = arith.constant true
   %plus = func.call @fr_find(%xs, %z, %slen, %plusc) : (!s, index, index, i8) -> index
-  %hg = func.call @fr_is(%xs, %z, %plus, %whg) : (!s, index, index, index) -> i1
   %a1 = func.call @fr_putw(%wtype, %om, %at) : (index, !m, index) -> index
-  %a2 = scf.if %hg -> (index) {
-    %b = func.call @fr_putw(%wmerc, %om, %a1) : (index, !m, index) -> index
-    scf.yield %b : index
-  } else {
-    %c = func.call @fr_copy(%xs, %z, %plus, %om, %a1) : (!s, index, index, !m, index) -> index
-    scf.yield %c : index
-  }
+  %a2 = func.call @fr_copy(%xs, %z, %plus, %om, %a1) : (!s, index, index, !m, index) -> index
   %n1 = arith.subi %a1, %at : index
   %v1 = arith.subi %a2, %a1 : index
   %k1 = func.call @fr_rec(%recs, %z, %at, %n1, %a1, %v1, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
@@ -862,26 +807,16 @@ func.func private @fr_git(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np:
   return %r : i64
 }
 
-// http: / https: / file:  tarball when the reference (before '?' and '#') ends in an archive suffix, else file; the
-// url is that reference with the raw query put back
+// http: / https: / file:  a tarball (Nix's tarball input takes any such URL; file+ names the file input), the url the
+// reference with the raw query put back
 func.func private @fr_http(%xs: !s, %om: !m, %recs: !m64, %at: index, %si: index, %qs: index, %ni: index) -> i64 {
   %z = arith.constant 0 : index
   %one = arith.constant 1 : index
   %wtype = arith.constant 15 : index
-  %wtar = arith.constant 13 : index
-  %wfile = arith.constant 10 : index
+  %tid = arith.constant 13 : index
   %wurl = arith.constant 18 : index
   %wq = arith.constant 43 : index
-  %w34 = arith.constant 34 : index
-  %w41 = arith.constant 41 : index
   %z64 = arith.constant 0 : i64
-  %false = arith.constant false
-  %tar = scf.for %id = %w34 to %w41 step %one iter_args(%acc = %false) -> (i1) {
-    %e = func.call @fr_suffix(%xs, %z, %si, %id) : (!s, index, index, index) -> i1
-    %a = arith.ori %acc, %e : i1
-    scf.yield %a : i1
-  }
-  %tid = arith.select %tar, %wtar, %wfile : index
   %a1 = func.call @fr_putw(%wtype, %om, %at) : (index, !m, index) -> index
   %a2 = func.call @fr_putw(%tid, %om, %a1) : (index, !m, index) -> index
   %n1 = arith.subi %a1, %at : index
@@ -905,55 +840,458 @@ func.func private @fr_http(%xs: !s, %om: !m, %recs: !m64, %at: index, %si: index
   return %r : i64
 }
 
-// indirect:  [flake:]id[/ref-or-rev], raw (not decoded)
-func.func private @fr_ind(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: index, %at: index, %si: index, %colon: index, %slen: index) -> i64 {
+// the class bits of byte c (fr_cls)
+func.func private @fr_cl(%c: i8) -> i8 {
+  %g = memref.get_global @fr_cls : memref<256xi8>
+  %u = arith.extui %c : i8 to i64
+  %i = arith.index_cast %u : i64 to index
+  %v = memref.load %g[%i] : memref<256xi8>
+  return %v : i8
+}
+
+// the first index in [from, to) whose byte has none of the class bits m, else to
+func.func private @fr_span(%xs: !s, %from: index, %to: index, %m: i8) -> index {
+  %one = arith.constant 1 : index
+  %z8 = arith.constant 0 : i8
+  %false = arith.constant false
+  %r = scf.while (%i = %from) : (index) -> index {
+    %in = arith.cmpi ult, %i, %to : index
+    %go = scf.if %in -> (i1) {
+      %c = trikeshed.at %xs[%i] : !s, index -> i8
+      %v = func.call @fr_cl(%c) : (i8) -> i8
+      %b = arith.andi %v, %m : i8
+      %ok = arith.cmpi ne, %b, %z8 : i8
+      scf.yield %ok : i1
+    } else {
+      scf.yield %false : i1
+    }
+    scf.condition(%go) %i : index
+  } do {
+  ^bb0(%i: index):
+    %i1 = arith.addi %i, %one : index
+    scf.yield %i1 : index
+  }
+  return %r : index
+}
+
+// whether byte i of xs has the class bits m
+func.func private @fr_has(%xs: !s, %i: index, %m: i8) -> i1 {
+  %z8 = arith.constant 0 : i8
+  %c = trikeshed.at %xs[%i] : !s, index -> i8
+  %v = func.call @fr_cl(%c) : (i8) -> i8
+  %b = arith.andi %v, %m : i8
+  %ok = arith.cmpi ne, %b, %z8 : i8
+  return %ok : i1
+}
+
+// whether xs[from, to) is a URL fragment as url-parts.hh's fragmentRegex has it (pchar, '/', '?', ' ', '"', '^'; a '%'
+// before two hex digits)
+func.func private @fr_frag(%xs: !s, %from: index, %to: index) -> i1 {
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %m64 = arith.constant 64 : i8
+  %m16 = arith.constant 16 : i8
+  %pct = arith.constant 37 : i8
+  %true = arith.constant true
+  %false = arith.constant false
+  %r = scf.for %i = %from to %to step %one iter_args(%acc = %true) -> (i1) {
+    %ok = func.call @fr_has(%xs, %i, %m64) : (!s, index, i8) -> i1
+    %c = trikeshed.at %xs[%i] : !s, index -> i8
+    %isp = arith.cmpi eq, %c, %pct : i8
+    %i2 = arith.addi %i, %two : index
+    %room = arith.cmpi ult, %i2, %to : index
+    %need = arith.andi %isp, %room : i1
+    %hx = scf.if %need -> (i1) {
+      %i1 = arith.addi %i, %one : index
+      %h1 = func.call @fr_has(%xs, %i1, %m16) : (!s, index, i8) -> i1
+      %h2 = func.call @fr_has(%xs, %i2, %m16) : (!s, index, i8) -> i1
+      %h = arith.andi %h1, %h2 : i1
+      scf.yield %h : i1
+    } else {
+      %nop = arith.xori %isp, %true : i1
+      scf.yield %nop : i1
+    }
+    %a1 = arith.andi %acc, %ok : i1
+    %a2 = arith.andi %a1, %hx : i1
+    scf.yield %a2 : i1
+  }
+  return %r : i1
+}
+
+// whether the reference is parseFlakeIdRef's: xs[0, hi) is a flake id [a-zA-Z][a-zA-Z0-9_-]* with an optional
+// "/" ref-or-rev ([a-zA-Z0-9@][a-zA-Z0-9_.\/@+-]*, of which a 40-hex rev is one), and xs[hi + 1, n) a fragment when
+// hi < n (hi: the first '#')
+func.func private @fr_idform(%xs: !s, %hi: index, %ni: index) -> i1 {
   %z = arith.constant 0 : index
   %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %m1 = arith.constant 1 : i8
+  %m2 = arith.constant 2 : i8
+  %m4 = arith.constant 4 : i8
+  %m8 = arith.constant 8 : i8
+  %slash = arith.constant 47 : i8
+  %false = arith.constant false
+  %true = arith.constant true
+  %some = arith.cmpi ugt, %hi, %z : index
+  %body = scf.if %some -> (i1) {
+    %lead = func.call @fr_has(%xs, %z, %m1) : (!s, index, i8) -> i1
+    %e1 = func.call @fr_span(%xs, %one, %hi, %m2) : (!s, index, index, i8) -> index
+    %idonly = arith.cmpi eq, %e1, %hi : index
+    %r1 = scf.if %idonly -> (i1) {
+      scf.yield %true : i1
+    } else {
+      %c = trikeshed.at %xs[%e1] : !s, index -> i8
+      %sl = arith.cmpi eq, %c, %slash : i8
+      %j = arith.addi %e1, %one : index
+      %jin = arith.cmpi ult, %j, %hi : index
+      %go = arith.andi %sl, %jin : i1
+      %r2 = scf.if %go -> (i1) {
+        %st = func.call @fr_has(%xs, %j, %m4) : (!s, index, i8) -> i1
+        %j1 = arith.addi %j, %one : index
+        %e2 = func.call @fr_span(%xs, %j1, %hi, %m8) : (!s, index, index, i8) -> index
+        %all = arith.cmpi eq, %e2, %hi : index
+        %ok = arith.andi %st, %all : i1
+        scf.yield %ok : i1
+      } else {
+        scf.yield %false : i1
+      }
+      scf.yield %r2 : i1
+    }
+    %b = arith.andi %lead, %r1 : i1
+    scf.yield %b : i1
+  } else {
+    scf.yield %false : i1
+  }
+  %hasf = arith.cmpi ult, %hi, %ni : index
+  %fok = scf.if %hasf -> (i1) {
+    %fs = arith.addi %hi, %one : index
+    %f = func.call @fr_frag(%xs, %fs, %ni) : (!s, index, index) -> i1
+    scf.yield %f : i1
+  } else {
+    scf.yield %true : i1
+  }
+  %r = arith.andi %body, %fok : i1
+  return %r : i1
+}
+
+// whether the l bytes at s are a legal git ref name (isLegalRefName, libgit2's rules for a one-level name): not "@",
+// no control byte, space, DEL or ~^:?*[\ (fr_cls's sign bit), no "..", not starting or ending with '.', not ending
+// with ".lock"
+func.func private @fr_legal(%xs: !s, %s: index, %l: index) -> i1 {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %dot = arith.constant 46 : i8
+  %at = arith.constant 64 : i8
+  %sign = arith.constant -128 : i8
+  %wlock = arith.constant 65 : index
+  %false = arith.constant false
+  %true = arith.constant true
+  %e = arith.addi %s, %l : index
+  %sp = func.call @fr_span(%xs, %s, %e, %sign) : (!s, index, index, i8) -> index
+  %g = arith.cmpi eq, %sp, %e : index
+  %ne = arith.cmpi ugt, %l, %z : index
+  %ok0 = arith.andi %g, %ne : i1
+  %r = scf.if %ok0 -> (i1) {
+    %c0 = trikeshed.at %xs[%s] : !s, index -> i8
+    %el = arith.subi %e, %one : index
+    %cl = trikeshed.at %xs[%el] : !s, index -> i8
+    %d0 = arith.cmpi eq, %c0, %dot : i8
+    %dl = arith.cmpi eq, %cl, %dot : i8
+    %is1 = arith.cmpi eq, %l, %one : index
+    %isat = arith.cmpi eq, %c0, %at : i8
+    %lone = arith.andi %is1, %isat : i1
+    %lock = func.call @fr_suffix(%xs, %s, %l, %wlock) : (!s, index, index, index) -> i1
+    %dd = scf.for %i = %s to %el step %one iter_args(%acc = %false) -> (i1) {
+      %a = trikeshed.at %xs[%i] : !s, index -> i8
+      %i1 = arith.addi %i, %one : index
+      %b = trikeshed.at %xs[%i1] : !s, index -> i8
+      %da = arith.cmpi eq, %a, %dot : i8
+      %db = arith.cmpi eq, %b, %dot : i8
+      %both = arith.andi %da, %db : i1
+      %o = arith.ori %acc, %both : i1
+      scf.yield %o : i1
+    }
+    %b1 = arith.ori %d0, %dl : i1
+    %b2 = arith.ori %b1, %lone : i1
+    %b3 = arith.ori %b2, %lock : i1
+    %b4 = arith.ori %b3, %dd : i1
+    %good = arith.xori %b4, %true : i1
+    scf.yield %good : i1
+  } else {
+    scf.yield %false : i1
+  }
+  return %r : i1
+}
+
+// the first three non-empty parts of xs[rs, re) at '/' (absolute starts and lengths) and how many non-empty parts
+// there are (Nix's pathSegments(skipEmpty))
+func.func private @fr_segs(%xs: !s, %rs: index, %re: index) -> (index, index, index, index, index, index, index) {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %slash = arith.constant 47 : i8
+  %rl = arith.subi %re, %rs : index
+  %rest = trikeshed.slice %xs[%rs, %rl] : !s -> !s
+  %ps = trikeshed.parts %rest, %slash : !s, i8 -> !sp
+  %cnt = trikeshed.size %ps : !sp
+  %r:7 = scf.for %i = %z to %cnt step %one iter_args(%ne = %z, %s0 = %z, %l0 = %z, %s1 = %z, %l1 = %z, %s2 = %z, %l2 = %z) -> (index, index, index, index, index, index, index) {
+    %p = trikeshed.at %ps[%i] : !sp, index -> !tp
+    %ps32 = trikeshed.first %p : !tp -> i32
+    %pl32 = trikeshed.second %p : !tp -> i32
+    %psi = arith.index_cast %ps32 : i32 to index
+    %pli = arith.index_cast %pl32 : i32 to index
+    %st = arith.addi %rs, %psi : index
+    %has = arith.cmpi ugt, %pli, %z : index
+    %is0 = arith.cmpi eq, %ne, %z : index
+    %is1 = arith.cmpi eq, %ne, %one : index
+    %is2 = arith.cmpi eq, %ne, %two : index
+    %t0 = arith.andi %has, %is0 : i1
+    %t1 = arith.andi %has, %is1 : i1
+    %t2 = arith.andi %has, %is2 : i1
+    %n0 = arith.select %t0, %st, %s0 : index
+    %m0 = arith.select %t0, %pli, %l0 : index
+    %n1 = arith.select %t1, %st, %s1 : index
+    %m1 = arith.select %t1, %pli, %l1 : index
+    %n2 = arith.select %t2, %st, %s2 : index
+    %m2 = arith.select %t2, %pli, %l2 : index
+    %inc = arith.select %has, %one, %z : index
+    %ne2 = arith.addi %ne, %inc : index
+    scf.yield %ne2, %n0, %m0, %n1, %m1, %n2, %m2 : index, index, index, index, index, index, index
+  }
+  return %r#0, %r#1, %r#2, %r#3, %r#4, %r#5, %r#6 : index, index, index, index, index, index, index
+}
+
+// whether a query key (parameter rows of pm) is word w
+func.func private @fr_haskey(%os: !s, %pm: !pm, %np: index, %w: index) -> i1 {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %false = arith.constant false
+  %r = scf.for %e = %z to %np step %one iter_args(%acc = %false) -> (i1) {
+    %k:2 = func.call @fr_pkey(%pm, %e) : (!pm, index) -> (index, index)
+    %is = func.call @fr_is(%os, %k#0, %k#1, %w) : (!s, index, index, index) -> i1
+    %o = arith.ori %acc, %is : i1
+    scf.yield %o : i1
+  }
+  return %r : i1
+}
+
+// whether every query key is one github.cc's inputFromURL takes (rev, ref, host, narHash) or `dir` (fromParsedURL's)
+func.func private @fr_ghkeys(%os: !s, %pm: !pm, %np: index) -> i1 {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %w20 = arith.constant 20 : index
+  %w23 = arith.constant 23 : index
+  %whost = arith.constant 64 : index
+  %true = arith.constant true
+  %r = scf.for %e = %z to %np step %one iter_args(%acc = %true) -> (i1) {
+    %k:2 = func.call @fr_pkey(%pm, %e) : (!pm, index) -> (index, index)
+    %a = func.call @fr_in(%os, %k#0, %k#1, %w20, %w23) : (!s, index, index, index, index) -> i1
+    %b = func.call @fr_is(%os, %k#0, %k#1, %whost) : (!s, index, index, index) -> i1
+    %ok = arith.ori %a, %b : i1
+    %o = arith.andi %acc, %ok : i1
+    scf.yield %o : i1
+  }
+  return %r : i1
+}
+
+// the parameter rows whose key is word w moved to the front, in order; returns how many
+func.func private @fr_only(%os: !s, %pm: !pm, %np: index, %w: index) -> index {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %four = arith.constant 4 : index
+  %r = scf.for %e = %z to %np step %one iter_args(%j = %z) -> (index) {
+    %k:2 = func.call @fr_pkey(%pm, %e) : (!pm, index) -> (index, index)
+    %is = func.call @fr_is(%os, %k#0, %k#1, %w) : (!s, index, index, index) -> i1
+    %j2 = scf.if %is -> (index) {
+      %src = arith.muli %e, %four : index
+      %dst = arith.muli %j, %four : index
+      scf.for %q = %z to %four step %one {
+        %si = arith.addi %src, %q : index
+        %di = arith.addi %dst, %q : index
+        %v = memref.load %pm[%si] : !pm
+        memref.store %v, %pm[%di] : !pm
+      }
+      %jn = arith.addi %j, %one : index
+      scf.yield %jn : index
+    } else {
+      scf.yield %j : index
+    }
+    scf.yield %j2 : index
+  }
+  return %r : index
+}
+
+// a message written at the start of out: word a, the l1 bytes of xs at s1 (percent-decoded when dec), word b, the l2
+// bytes at s2, word c (63 is the empty word).  Its length goes to recs[0]; the result is -1, which the bridge throws.
+func.func private @fr_err(%xs: !s, %om: !m, %recs: !m64, %a: index, %s1: index, %l1: index, %dec: i1, %b: index, %s2: index, %l2: index, %c: index) -> i64 {
+  %z = arith.constant 0 : index
+  %m1 = arith.constant -1 : i64
+  %w1 = func.call @fr_putw(%a, %om, %z) : (index, !m, index) -> index
+  %e1 = arith.addi %s1, %l1 : index
+  %w2 = scf.if %dec -> (index) {
+    %d = func.call @fr_decode(%xs, %s1, %e1, %om, %w1) : (!s, index, index, !m, index) -> index
+    scf.yield %d : index
+  } else {
+    %d = func.call @fr_copy(%xs, %s1, %l1, %om, %w1) : (!s, index, index, !m, index) -> index
+    scf.yield %d : index
+  }
+  %w3 = func.call @fr_putw(%b, %om, %w2) : (index, !m, index) -> index
+  %w4 = func.call @fr_copy(%xs, %s2, %l2, %om, %w3) : (!s, index, index, !m, index) -> index
+  %w5 = func.call @fr_putw(%c, %om, %w4) : (index, !m, index) -> index
+  %len = arith.index_cast %w5 : index to i64
+  memref.store %len, %recs[%z] : !m64
+  return %m1 : i64
+}
+
+// indirect: a flake id with an optional ref and / or rev, from the path's non-empty segments as Nix's indirect input
+// reads them: 1 the id, 2 a rev (40 hex digits) or a legal ref name, 3 a ref and a rev, else "GitHub URL ... is
+// invalid"; then the id must be [a-zA-Z][a-zA-Z0-9_-]*.  A failure is Nix's BadURL: its message for a bare reference
+// (parseFlakeIdRef lets it through), -2 for a `flake:` URL (parseURLFlakeRef catches it: the reference is then a path
+// that is not absolute).  A URL's query keeps `dir` alone (the indirect input ignores the rest).
+func.func private @fr_ind(%xs: !s, %os: !s, %om: !m, %recs: !m64, %pm: !pm, %np: index, %at: index, %rs: index, %re: index, %url: i1) -> i64 {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %three = arith.constant 3 : index
   %wtype = arith.constant 15 : index
   %wind = arith.constant 14 : index
-  %wflake = arith.constant 11 : index
   %wid = arith.constant 19 : index
   %wrev = arith.constant 20 : index
   %wref = arith.constant 21 : index
-  %slash = arith.constant 47 : i8
+  %wdir = arith.constant 22 : index
+  %w53 = arith.constant 53 : index
+  %w54 = arith.constant 54 : index
+  %w55 = arith.constant 55 : index
+  %w56 = arith.constant 56 : index
+  %w57 = arith.constant 57 : index
+  %w58 = arith.constant 58 : index
+  %w59 = arith.constant 59 : index
+  %w63 = arith.constant 63 : index
+  %c1 = arith.constant 1 : i8
+  %c2 = arith.constant 2 : i8
   %z64 = arith.constant 0 : i64
+  %m2 = arith.constant -2 : i64
   %false = arith.constant false
-  %isfl = func.call @fr_is(%xs, %z, %slen, %wflake) : (!s, index, index, index) -> i1
-  %after = arith.addi %colon, %one : index
-  %rs = arith.select %isfl, %after, %z : index
-  %sl = func.call @fr_find(%xs, %rs, %si, %slash) : (!s, index, index, i8) -> index
-  %a1 = func.call @fr_putw(%wtype, %om, %at) : (index, !m, index) -> index
-  %a2 = func.call @fr_putw(%wind, %om, %a1) : (index, !m, index) -> index
-  %n1 = arith.subi %a1, %at : index
-  %v1 = arith.subi %a2, %a1 : index
-  %k1 = func.call @fr_rec(%recs, %z, %at, %n1, %a1, %v1, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
-  %a3 = func.call @fr_putw(%wid, %om, %a2) : (index, !m, index) -> index
-  %il = arith.subi %sl, %rs : index
-  %a4 = func.call @fr_copy(%xs, %rs, %il, %om, %a3) : (!s, index, index, !m, index) -> index
-  %n2 = arith.subi %a3, %a2 : index
-  %k2 = func.call @fr_rec(%recs, %k1, %a2, %n2, %a3, %il, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
-  %has = arith.cmpi ult, %sl, %si : index
-  %o:2 = scf.if %has -> (index, index) {
-    %r0 = arith.addi %sl, %one : index
-    %rl = arith.subi %si, %r0 : index
-    %a5 = func.call @fr_copy(%xs, %r0, %rl, %om, %a4) : (!s, index, index, !m, index) -> index
-    %hex = func.call @fr_hexrev(%xs, %r0, %rl) : (!s, index, index) -> i1
-    %kid = arith.select %hex, %wrev, %wref : index
-    %a6 = func.call @fr_putw(%kid, %om, %a5) : (index, !m, index) -> index
-    %n6 = arith.subi %a6, %a5 : index
-    %np2 = func.call @fr_padd(%pm, %np, %a5, %n6, %a4, %rl) : (!pm, index, index, index, index, index) -> index
-    scf.yield %np2, %a6 : index, index
+  %true = arith.constant true
+  %sg:7 = func.call @fr_segs(%xs, %rs, %re) : (!s, index, index) -> (index, index, index, index, index, index, index)
+  %bl = arith.subi %re, %rs : index
+  %e0 = arith.addi %sg#1, %sg#2 : index
+  %e1 = arith.addi %sg#3, %sg#4 : index
+  %e2 = arith.addi %sg#5, %sg#6 : index
+  %is2 = arith.cmpi eq, %sg#0, %two : index
+  %is3 = arith.cmpi eq, %sg#0, %three : index
+  %many = arith.cmpi ugt, %sg#0, %three : index
+  %none = arith.cmpi eq, %sg#0, %z : index
+  %badn = arith.ori %many, %none : i1
+  %hex1 = func.call @fr_hexrev(%xs, %sg#3, %sg#4) : (!s, index, index) -> i1
+  %leg1 = func.call @fr_legal(%xs, %sg#3, %sg#4) : (!s, index, index) -> i1
+  %hex2 = func.call @fr_hexrev(%xs, %sg#5, %sg#6) : (!s, index, index) -> i1
+  %nl1 = arith.xori %leg1, %true : i1
+  %nh1 = arith.xori %hex1, %true : i1
+  %nh2 = arith.xori %hex2, %true : i1
+  %b2a = arith.andi %is2, %nh1 : i1
+  %bad2 = arith.andi %b2a, %nl1 : i1
+  %bad3 = arith.andi %is3, %nl1 : i1
+  %b4a = arith.andi %is3, %leg1 : i1
+  %bad4 = arith.andi %b4a, %nh2 : i1
+  %has0 = arith.xori %none, %true : i1
+  %idok = scf.if %has0 -> (i1) {
+    %lead = func.call @fr_has(%xs, %sg#1, %c1) : (!s, index, i8) -> i1
+    %s1 = arith.addi %sg#1, %one : index
+    %sp = func.call @fr_span(%xs, %s1, %e0, %c2) : (!s, index, index, i8) -> index
+    %all = arith.cmpi eq, %sp, %e0 : index
+    %ok = arith.andi %lead, %all : i1
+    scf.yield %ok : i1
   } else {
-    scf.yield %np, %a4 : index, index
+    scf.yield %false : i1
   }
-  %fin:2 = func.call @fr_params(%os, %om, %recs, %pm, %o#0, %k2, %o#1, %false) : (!s, !m, !m64, !pm, index, index, index, i1) -> (index, index)
-  %r = arith.index_cast %fin#0 : index to i64
+  %badid = arith.xori %idok, %true : i1
+  %f1 = arith.ori %badn, %bad2 : i1
+  %f2 = arith.ori %f1, %bad3 : i1
+  %f3 = arith.ori %f2, %bad4 : i1
+  %fail = arith.ori %f3, %badid : i1
+  %asurl = arith.andi %fail, %url : i1
+  %r = scf.if %asurl -> (i64) {
+    scf.yield %m2 : i64
+  } else {
+    %r1 = scf.if %badn -> (i64) {
+      %x = func.call @fr_err(%xs, %om, %recs, %w58, %rs, %bl, %false, %w59, %z, %z, %w63) : (!s, !m, !m64, index, index, index, i1, index, index, index, index) -> i64
+      scf.yield %x : i64
+    } else {
+      %bs = arith.ori %bad2, %bad3 : i1
+      %r2 = scf.if %bs -> (i64) {
+        %wc = arith.select %bad2, %w57, %w56 : index
+        %x = func.call @fr_err(%xs, %om, %recs, %w53, %rs, %bl, %false, %w54, %sg#3, %sg#4, %wc) : (!s, !m, !m64, index, index, index, i1, index, index, index, index) -> i64
+        scf.yield %x : i64
+      } else {
+        %r3 = scf.if %bad4 -> (i64) {
+          %x = func.call @fr_err(%xs, %om, %recs, %w53, %rs, %bl, %false, %w54, %sg#5, %sg#6, %w55) : (!s, !m, !m64, index, index, index, i1, index, index, index, index) -> i64
+          scf.yield %x : i64
+        } else {
+          %r4 = scf.if %badid -> (i64) {
+            scf.yield %m2 : i64
+          } else {
+            %a1 = func.call @fr_putw(%wtype, %om, %at) : (index, !m, index) -> index
+            %a2 = func.call @fr_putw(%wind, %om, %a1) : (index, !m, index) -> index
+            %n1 = arith.subi %a1, %at : index
+            %v1 = arith.subi %a2, %a1 : index
+            %k1 = func.call @fr_rec(%recs, %z, %at, %n1, %a1, %v1, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
+            %a3 = func.call @fr_putw(%wid, %om, %a2) : (index, !m, index) -> index
+            %a4 = func.call @fr_decode(%xs, %sg#1, %e0, %om, %a3) : (!s, index, index, !m, index) -> index
+            %n2 = arith.subi %a3, %a2 : index
+            %v2 = arith.subi %a4, %a3 : index
+            %k2 = func.call @fr_rec(%recs, %k1, %a2, %n2, %a3, %v2, %z64, %z64) : (!m64, index, index, index, index, index, i64, i64) -> index
+            %npd = scf.if %url -> (index) {
+              %q = func.call @fr_only(%os, %pm, %np, %wdir) : (!s, !pm, index, index) -> index
+              scf.yield %q : index
+            } else {
+              scf.yield %z : index
+            }
+            %has1 = arith.cmpi uge, %sg#0, %two : index
+            %o1:2 = scf.if %has1 -> (index, index) {
+              %a5 = func.call @fr_decode(%xs, %sg#3, %e1, %om, %a4) : (!s, index, index, !m, index) -> index
+              %k1rev = arith.andi %is2, %hex1 : i1
+              %kid = arith.select %k1rev, %wrev, %wref : index
+              %a6 = func.call @fr_putw(%kid, %om, %a5) : (index, !m, index) -> index
+              %kl = arith.subi %a6, %a5 : index
+              %vl = arith.subi %a5, %a4 : index
+              %np2 = func.call @fr_padd(%pm, %npd, %a5, %kl, %a4, %vl) : (!pm, index, index, index, index, index) -> index
+              scf.yield %np2, %a6 : index, index
+            } else {
+              scf.yield %npd, %a4 : index, index
+            }
+            %o2:2 = scf.if %is3 -> (index, index) {
+              %a7 = func.call @fr_decode(%xs, %sg#5, %e2, %om, %o1#1) : (!s, index, index, !m, index) -> index
+              %a8 = func.call @fr_putw(%wrev, %om, %a7) : (index, !m, index) -> index
+              %kl = arith.subi %a8, %a7 : index
+              %vl = arith.subi %a7, %o1#1 : index
+              %np3 = func.call @fr_padd(%pm, %o1#0, %a7, %kl, %o1#1, %vl) : (!pm, index, index, index, index, index) -> index
+              scf.yield %np3, %a8 : index, index
+            } else {
+              scf.yield %o1#0, %o1#1 : index, index
+            }
+            %fin:2 = func.call @fr_params(%os, %om, %recs, %pm, %o2#0, %k2, %o2#1, %false) : (!s, !m, !m64, !pm, index, index, index, i1) -> (index, index)
+            %k64 = arith.index_cast %fin#0 : index to i64
+            scf.yield %k64 : i64
+          }
+          scf.yield %r4 : i64
+        }
+        scf.yield %r3 : i64
+      }
+      scf.yield %r2 : i64
+    }
+    scf.yield %r1 : i64
+  }
   return %r : i64
 }
 
-// the reference's frame: the query after the first '?', the reference before it and before the first '#', the
-// parameters, the scheme before the first ':'; then the type's function.
-func.func private @fr_parse(%ctx: !llvm.ptr, %p: !llvm.ptr, %n: i64, %out: !llvm.ptr, %cap: i64, %recs: !llvm.ptr) -> i64 {
+// parseFlakeRef as Nix's parseFlakeRefWithFragment with no base directory: the reference splits at its first '#' (the
+// fragment) and the first '?' before it (the query).  A bare flake id form (fr_idform) is an indirect input; else a
+// scheme ([a-zA-Z][a-zA-Z0-9+.-]* ':') chooses the input (github, gitlab, sourcehut, path, git+ / hg+ / tarball+ /
+// file+, http / https / file, flake; any other is "input '...' is unsupported"); else an absolute path is a path
+// input.  A URL whose input refuses it (Nix's BadURL, -2 here) and anything else end as "flake reference '...' is not
+// an absolute path"; a fragment left after a reference that parsed is "unexpected fragment".
+func.func private @fr_parse(%p: !llvm.ptr, %n: i64, %out: !llvm.ptr, %cap: i64, %recs: !llvm.ptr) -> i64 {
   %z = arith.constant 0 : index
   %one = arith.constant 1 : index
   %two = arith.constant 2 : index
@@ -962,17 +1300,29 @@ func.func private @fr_parse(%ctx: !llvm.ptr, %p: !llvm.ptr, %n: i64, %out: !llvm
   %hc = arith.constant 35 : i8
   %cc = arith.constant 58 : i8
   %slashc = arith.constant 47 : i8
-  %dotc = arith.constant 46 : i8
+  %c1 = arith.constant 1 : i8
+  %c32 = arith.constant 32 : i8
   %w0 = arith.constant 0 : index
   %w2 = arith.constant 2 : index
   %w3 = arith.constant 3 : index
   %w4 = arith.constant 4 : index
-  %w7 = arith.constant 7 : index
   %w8 = arith.constant 8 : index
   %w10 = arith.constant 10 : index
+  %w11 = arith.constant 11 : index
+  %w49 = arith.constant 49 : index
+  %w50 = arith.constant 50 : index
+  %w51 = arith.constant 51 : index
+  %w52 = arith.constant 52 : index
+  %w60 = arith.constant 60 : index
+  %w61 = arith.constant 61 : index
+  %w62 = arith.constant 62 : index
+  %w63 = arith.constant 63 : index
   %false = arith.constant false
+  %true = arith.constant true
   %eight64 = arith.constant 8 : i64
   %six64 = arith.constant 6 : i64
+  %z64 = arith.constant 0 : i64
+  %m2 = arith.constant -2 : i64
   %xd = func.call @fr_desc(%p, %n) : (!llvm.ptr, i64) -> !d
   %xm = builtin.unrealized_conversion_cast %xd : !d to !m
   %xs = builtin.unrealized_conversion_cast %xm : !m to !s
@@ -984,72 +1334,137 @@ func.func private @fr_parse(%ctx: !llvm.ptr, %p: !llvm.ptr, %n: i64, %out: !llvm
   %rd = func.call @fr_desc(%recs, %nr) : (!llvm.ptr, i64) -> !d
   %rm = builtin.unrealized_conversion_cast %rd : !d to !m64
   %ni = arith.index_cast %n : i64 to index
-  %qi = func.call @fr_find(%xs, %z, %ni, %qc) : (!s, index, index, i8) -> index
-  %hasq = arith.cmpi ult, %qi, %ni : index
+  %hi = func.call @fr_find(%xs, %z, %ni, %hc) : (!s, index, index, i8) -> index
+  %qi = func.call @fr_find(%xs, %z, %hi, %qc) : (!s, index, index, i8) -> index
+  %hasq = arith.cmpi ult, %qi, %hi : index
   %qi1 = arith.addi %qi, %one : index
-  %qs = arith.select %hasq, %qi1, %ni : index
-  %si = func.call @fr_find(%xs, %z, %qi, %hc) : (!s, index, index, i8) -> index
-  %ql = arith.subi %ni, %qs : index
+  %qs = arith.select %hasq, %qi1, %hi : index
+  %si = arith.addi %qi, %z : index
+  %ql = arith.subi %hi, %qs : index
   %ql2 = arith.addi %ql, %two : index
   %pms = arith.muli %ql2, %four : index
   %pm = memref.alloc(%pms) : !pm
-  %q:2 = func.call @fr_query(%xs, %qs, %ni, %om, %pm, %z) : (!s, index, index, !m, !pm, index) -> (index, index)
-  %colon = func.call @fr_find(%xs, %z, %si, %cc) : (!s, index, index, i8) -> index
-  %hasc = arith.cmpi ult, %colon, %si : index
-  %slen = arith.select %hasc, %colon, %z : index
-  %g0 = func.call @fr_in(%xs, %z, %slen, %w0, %w2) : (!s, index, index, index, index) -> i1
-  %r = scf.if %g0 -> (i64) {
-    %x = func.call @fr_gh(%xs, %os, %om, %rm, %pm, %q#0, %q#1, %si, %colon, %slen) : (!s, !s, !m, !m64, !pm, index, index, index, index, index) -> i64
+  %q:2 = func.call @fr_query(%xs, %qs, %hi, %om, %pm, %z) : (!s, index, index, !m, !pm, index) -> (index, index)
+  %idm = func.call @fr_idform(%xs, %hi, %ni) : (!s, index, index) -> i1
+  %r = scf.if %idm -> (i64) {
+    %x = func.call @fr_ind(%xs, %os, %om, %rm, %pm, %z, %q#1, %z, %hi, %false) : (!s, !s, !m, !m64, !pm, index, index, index, index, i1) -> i64
     scf.yield %x : i64
   } else {
-    %ispath = func.call @fr_is(%xs, %z, %slen, %w3) : (!s, index, index, index) -> i1
-    %noscheme = arith.cmpi eq, %slen, %z : index
+    // a scheme: a letter, then [a-zA-Z0-9+.-], then ':'
     %some = arith.cmpi ugt, %si, %z : index
-    %lead = arith.andi %noscheme, %some : i1
-    %bare = scf.if %lead -> (i1) {
-      %c0 = trikeshed.at %xs[%z] : !s, index -> i8
-      %isl = arith.cmpi eq, %c0, %slashc : i8
-      %isd = arith.cmpi eq, %c0, %dotc : i8
-      %b = arith.ori %isl, %isd : i1
-      scf.yield %b : i1
-    } else {
-      scf.yield %false : i1
-    }
-    %c2 = arith.ori %ispath, %bare : i1
-    %r2 = scf.if %c2 -> (i64) {
-      %x2 = func.call @fr_path(%ctx, %p, %n, %cap, %xs, %os, %om, %rm, %pm, %q#0, %q#1, %si, %colon, %slen) : (!llvm.ptr, !llvm.ptr, i64, i64, !s, !s, !m, !m64, !pm, index, index, index, index, index) -> i64
-      scf.yield %x2 : i64
-    } else {
-      %c3 = scf.for %id = %w4 to %w8 step %one iter_args(%acc = %false) -> (i1) {
-        %e = func.call @fr_prefix(%xs, %z, %slen, %id) : (!s, index, index, index) -> i1
-        %a = arith.ori %acc, %e : i1
-        scf.yield %a : i1
-      }
-      %r3 = scf.if %c3 -> (i64) {
-        %x3 = func.call @fr_git(%xs, %os, %om, %rm, %pm, %q#0, %q#1, %si, %slen) : (!s, !s, !m, !m64, !pm, index, index, index, index) -> i64
-        scf.yield %x3 : i64
+    %colon = scf.if %some -> (index) {
+      %lead = func.call @fr_has(%xs, %z, %c1) : (!s, index, i8) -> i1
+      %e = func.call @fr_span(%xs, %one, %si, %c32) : (!s, index, index, i8) -> index
+      %in = arith.cmpi ult, %e, %si : index
+      %isc = scf.if %in -> (i1) {
+        %c = trikeshed.at %xs[%e] : !s, index -> i8
+        %ok = arith.cmpi eq, %c, %cc : i8
+        scf.yield %ok : i1
       } else {
-        %c4 = func.call @fr_in(%xs, %z, %slen, %w8, %w10) : (!s, index, index, index, index) -> i1
-        %r4 = scf.if %c4 -> (i64) {
-          %x4 = func.call @fr_http(%xs, %om, %rm, %q#1, %si, %qs, %ni) : (!s, !m, !m64, index, index, index, index) -> i64
-          scf.yield %x4 : i64
+        scf.yield %false : i1
+      }
+      %valid = arith.andi %lead, %isc : i1
+      %cl = arith.select %valid, %e, %z : index
+      scf.yield %cl : index
+    } else {
+      scf.yield %z : index
+    }
+    %schemed = arith.cmpi ugt, %colon, %z : index
+    %slen = arith.addi %colon, %z : index
+    %r1 = scf.if %schemed -> (i64) {
+      %gh = func.call @fr_in(%xs, %z, %slen, %w0, %w2) : (!s, index, index, index, index) -> i1
+      %r2 = scf.if %gh -> (i64) {
+        %keys = func.call @fr_ghkeys(%os, %pm, %q#0) : (!s, !pm, index) -> i1
+        %r3 = scf.if %keys -> (i64) {
+          %x = func.call @fr_gh(%xs, %os, %om, %rm, %pm, %q#0, %q#1, %si, %colon, %slen) : (!s, !s, !m, !m64, !pm, index, index, index, index, index) -> i64
+          scf.yield %x : i64
         } else {
-          %x5 = func.call @fr_ind(%xs, %os, %om, %rm, %pm, %q#0, %q#1, %si, %colon, %slen) : (!s, !s, !m, !m64, !pm, index, index, index, index, index) -> i64
-          scf.yield %x5 : i64
+          scf.yield %m2 : i64
+        }
+        scf.yield %r3 : i64
+      } else {
+        %ispath = func.call @fr_is(%xs, %z, %slen, %w3) : (!s, index, index, index) -> i1
+        %r4 = scf.if %ispath -> (i64) {
+          %x = func.call @fr_path(%xs, %os, %om, %rm, %pm, %q#0, %q#1, %si, %colon, %slen) : (!s, !s, !m, !m64, !pm, index, index, index, index, index) -> i64
+          scf.yield %x : i64
+        } else {
+          %c3 = scf.for %id = %w4 to %w8 step %one iter_args(%acc = %false) -> (i1) {
+            %e = func.call @fr_prefix(%xs, %z, %slen, %id) : (!s, index, index, index) -> i1
+            %a = arith.ori %acc, %e : i1
+            scf.yield %a : i1
+          }
+          %r5 = scf.if %c3 -> (i64) {
+            %x = func.call @fr_git(%xs, %os, %om, %rm, %pm, %q#0, %q#1, %si, %slen) : (!s, !s, !m, !m64, !pm, index, index, index, index) -> i64
+            scf.yield %x : i64
+          } else {
+            %c4 = func.call @fr_in(%xs, %z, %slen, %w8, %w10) : (!s, index, index, index, index) -> i1
+            %r6 = scf.if %c4 -> (i64) {
+              %x = func.call @fr_http(%xs, %om, %rm, %q#1, %si, %qs, %hi) : (!s, !m, !m64, index, index, index, index) -> i64
+              scf.yield %x : i64
+            } else {
+              %fl = func.call @fr_is(%xs, %z, %slen, %w11) : (!s, index, index, index) -> i1
+              %r7 = scf.if %fl -> (i64) {
+                %rs = arith.addi %colon, %one : index
+                %x = func.call @fr_ind(%xs, %os, %om, %rm, %pm, %q#0, %q#1, %rs, %si, %true) : (!s, !s, !m, !m64, !pm, index, index, index, index, i1) -> i64
+                scf.yield %x : i64
+              } else {
+                %x = func.call @fr_err(%xs, %om, %rm, %w60, %z, %ni, %false, %w61, %z, %z, %w63) : (!s, !m, !m64, index, index, index, i1, index, index, index, index) -> i64
+                scf.yield %x : i64
+              }
+              scf.yield %r7 : i64
+            }
+            scf.yield %r6 : i64
+          }
+          scf.yield %r5 : i64
         }
         scf.yield %r4 : i64
       }
-      scf.yield %r3 : i64
+      scf.yield %r2 : i64
+    } else {
+      // no scheme: an absolute path, or not a reference
+      %abs = scf.if %some -> (i1) {
+        %c = trikeshed.at %xs[%z] : !s, index -> i8
+        %ok = arith.cmpi eq, %c, %slashc : i8
+        scf.yield %ok : i1
+      } else {
+        scf.yield %false : i1
+      }
+      %r8 = scf.if %abs -> (i64) {
+        %x = func.call @fr_path(%xs, %os, %om, %rm, %pm, %q#0, %q#1, %si, %z, %z) : (!s, !s, !m, !m64, !pm, index, index, index, index, index) -> i64
+        scf.yield %x : i64
+      } else {
+        scf.yield %m2 : i64
+      }
+      scf.yield %r8 : i64
     }
-    scf.yield %r2 : i64
+    scf.yield %r1 : i64
   }
-  return %r : i64
+  // a BadURL is the path's error; a fragment after a reference that parsed is refused (parseFlakeRef)
+  %isbad = arith.cmpi eq, %r, %m2 : i64
+  %fs = arith.addi %hi, %one : index
+  %hasf = arith.cmpi ult, %fs, %ni : index
+  %good = arith.cmpi sge, %r, %z64 : i64
+  %frag = arith.andi %good, %hasf : i1
+  %r9 = scf.if %isbad -> (i64) {
+    %x = func.call @fr_err(%xs, %om, %rm, %w49, %z, %ni, %false, %w50, %z, %z, %w63) : (!s, !m, !m64, index, index, index, i1, index, index, index, index) -> i64
+    scf.yield %x : i64
+  } else {
+    %r10 = scf.if %frag -> (i64) {
+      %fl = arith.subi %ni, %fs : index
+      %x = func.call @fr_err(%xs, %om, %rm, %w51, %fs, %fl, %true, %w52, %z, %ni, %w62) : (!s, !m, !m64, index, index, index, i1, index, index, index, index) -> i64
+      scf.yield %x : i64
+    } else {
+      scf.yield %r : i64
+    }
+    scf.yield %r10 : i64
+  }
+  return %r9 : i64
 }
 
 // parseFlakeRef's whole text algebra.  The n bytes at p become records (6 i64 each at recs, room for n + 8) naming
-// bytes written to out (cap bytes): returns the record count, -1 when a github-like reference has not 2 or 3 parts
-// (the bridge throws "'REF' is not a valid URL"), or -(need) - 2 when out must hold `need` bytes (the bridge retries).
-func.func @nixev_ts_flake_parse(%ctx: !llvm.ptr, %p: !llvm.ptr, %n: i64, %out: !llvm.ptr, %cap: i64, %recs: !llvm.ptr) -> i64 {
+// bytes written to out (cap bytes): returns the record count; -1 when Nix refuses the reference, its message then at
+// the start of out and its length in recs[0]; or -(need) - 2 when out must hold `need` bytes (the bridge retries).
+func.func @nixev_ts_flake_parse(%p: !llvm.ptr, %n: i64, %out: !llvm.ptr, %cap: i64, %recs: !llvm.ptr) -> i64 {
   %z64 = arith.constant 0 : i64
   %two64 = arith.constant 2 : i64
   %four64 = arith.constant 4 : i64
@@ -1062,7 +1477,7 @@ func.func @nixev_ts_flake_parse(%ctx: !llvm.ptr, %p: !llvm.ptr, %n: i64, %out: !
     %st = arith.subi %neg, %two64 : i64
     scf.yield %st : i64
   } else {
-    %x = func.call @fr_parse(%ctx, %p, %n, %out, %cap, %recs) : (!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr) -> i64
+    %x = func.call @fr_parse(%p, %n, %out, %cap, %recs) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr) -> i64
     scf.yield %x : i64
   }
   return %r : i64
@@ -1109,8 +1524,8 @@ func.func private @fr_digits(%x: i64, %dst: !llvm.ptr) -> i64 {
 
 // the address of word id in the blob, and its length
 func.func private @fr_wptr(%id: index) -> (i64, i64) {
-  %g = memref.get_global @fr_blob : memref<250xi8>
-  %base = memref.extract_aligned_pointer_as_index %g : memref<250xi8> -> index
+  %g = memref.get_global @fr_blob : memref<511xi8>
+  %base = memref.extract_aligned_pointer_as_index %g : memref<511xi8> -> index
   %w:2 = func.call @fr_word(%id) : (index) -> (index, index)
   %at = arith.addi %base, %w#0 : index
   %at64 = arith.index_cast %at : index to i64
@@ -1285,8 +1700,8 @@ func.func private @fr_compose(%em: !m64, %vw: !pm, %n: index, %into: !llvm.ptr, 
     scf.yield %cnt2 : i64
   }
   // the tables
-  %bg = memref.get_global @fr_blob : memref<250xi8>
-  %blob = trikeshed.text %bg : memref<250xi8> -> !s
+  %bg = memref.get_global @fr_blob : memref<511xi8>
+  %blob = trikeshed.text %bg : memref<511xi8> -> !s
   %eg = memref.get_global @fr_enc : memref<1024xi8>
   %enc = trikeshed.text %eg : memref<1024xi8> -> !s
   %kg = memref.get_global @fr_keep : memref<256xi8>
