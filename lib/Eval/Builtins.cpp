@@ -345,7 +345,7 @@ Value *nixev_gr_run(EvalState *st, Value *f, int64_t zip, int64_t name, int64_t 
   Value *list = st->allocValue();
   st->mkList(*list, size_t(n));
   *elems = list->list.elems;
-  return zip ? st->mkAttrAppValue(f, Symbol(name), list) : list; // zipAttrsWith's `f name values`, one cell
+  return zip ? st->mkAttrAppValue(f, Symbol(name), list, true) : list; // zipAttrsWith's `f name values`, one cell; f forced
 }
 Value *nixev_gr_app(EvalState *st, Value *f, int64_t name, Value *x) { return st->mkAttrAppValue(f, Symbol(name), x); }
 Bindings *nixev_gr_set(EvalState *st, Value *v, int64_t m, int64_t room, Bindings *pre) { // BindingsBuilder::finish's set of m rows

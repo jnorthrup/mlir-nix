@@ -508,11 +508,13 @@ struct EvalState {
   void mkAttrs(Value &v, Bindings *b) { v.type = VType::Attrs; v.attrs = b; }
   void mkApp(Value &v, Value *f, Value *x) { v.type = VType::App; v.app.left = f; v.app.right = x; }
   Value *mkAppValue(Value *f, Value *x) { Value *v = allocValue(); mkApp(*v, f, x); return v; }
-  /// `f name x`, applied when forced (VType::AttrApp).
-  Value *mkAttrAppValue(Value *f, Symbol name, Value *x) {
+  /// `f name x`, applied when forced (VType::AttrApp).  `forced`: f was forced by its builtin (zipAttrsWith's, where Nix's
+  /// mapAttrs leaves its own a thunk), so the cell has f's position (determinePos); the high bit of aux, kForcedFn.
+  static constexpr uint32_t kForcedFn = 0x80000000u;
+  Value *mkAttrAppValue(Value *f, Symbol name, Value *x, bool forced = false) {
     Value *v = allocValue();
     v->type = VType::AttrApp;
-    v->aux = name;
+    v->aux = name | (forced ? kForcedFn : 0);
     v->app.left = f;
     v->app.right = x;
     return v;
@@ -591,8 +593,9 @@ struct EvalState {
   [[noreturn]] void rethrowFailed(const Value &v);
   void forceValueDeep(Value &v);
   PosPtr determinePos(const Value &v, PosPtr pos) const { // Nix's Value::determinePos, of what mlnix keeps (a set keeps none;
-    // an AttrApp is Nix's App of an App, whose inner App has no position of its own, so it gives `pos`)
-    return v.type == VType::Lambda ? v.thunk.node->pos() : v.type == VType::App ? determinePos(*v.app.left, pos) : pos;
+    // an AttrApp is Nix's App of an App: f's position when its builtin forced f, else the inner App's, which is none)
+    return v.type == VType::Lambda ? v.thunk.node->pos()
+         : v.type == VType::App || (v.type == VType::AttrApp && v.aux & kForcedFn) ? determinePos(*v.app.left, pos) : pos;
   }
   /// forceValue, and as Nix's forces do, the context `c` (when given) on any error the forcing throws.
   void forceIn(Value &v, PosPtr pos, std::string_view c);

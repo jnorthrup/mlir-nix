@@ -1002,28 +1002,22 @@ void EvalState::forceCell(Value &v, PosPtr pos) {
       throw;
     }
   } else if (v.type == VType::App) {
-    Value *l = v.app.left, *r = v.app.right;
+    Value saved = v, *r = v.app.right; // put back whole when the call throws
     v.type = VType::Blackhole;
     try {
-      callFunction(*l, 1, &r, v, pos);
+      callFunction(*saved.app.left, 1, &r, v, pos);
     } catch (...) {
-      v.type = VType::App;
-      v.app.left = l;
-      v.app.right = r;
+      v = saved;
       throw;
     }
   } else if (v.type == VType::AttrApp) {
-    Value *f = v.app.left, *x = v.app.right;
-    Symbol name = Symbol(v.aux);
+    Value saved = v; // f (app.left), the name (aux), x (app.right): put back whole when the call throws
     v.type = VType::Blackhole;
     try {
-      Value *args[2] = {newStringWindow(symbols[name]), x}; // the name's own bytes, in the symbol table
-      callFunction(*f, 2, args, v, pos);
+      Value *args[2] = {newStringWindow(symbols[Symbol(saved.aux & ~kForcedFn)]), saved.app.right}; // the name's own bytes, in the symbol table
+      callFunction(*saved.app.left, 2, args, v, pos);
     } catch (...) {
-      v.type = VType::AttrApp;
-      v.aux = name;
-      v.app.left = f;
-      v.app.right = x;
+      v = saved;
       throw;
     }
   } else if (v.type == VType::Failed) {
