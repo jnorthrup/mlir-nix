@@ -23,6 +23,7 @@ namespace nixfe {
 struct Pos {
   uint32_t line = 0, col = 0;
   bool valid() const { return line != 0; }
+  bool operator<(Pos o) const { return line < o.line || (line == o.line && col < o.col); }
 };
 
 /// The immutable bytes of one input.  A file is mapped read-only; anything else is owned.  Nothing

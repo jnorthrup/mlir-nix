@@ -605,17 +605,23 @@ struct Parser {
   Value placeholder() {
     return mlir::UnrealizedConversionCastOp::create(b, noLoc(), mlir::TypeRange{valTy()}, mlir::ValueRange{}).getResult(0);
   }
-  /// Replace the placeholders of a binding group by their final values.  A member that is an alias of another
-  /// (`let a = b; b = a;`) gets an identity node, so that a cycle is a real SSA cycle.
+  /// Replace the placeholders of a binding group by their final values, as Nix's ExprVar::maybeThunk binds a member that
+  /// is a sibling's variable: a sibling defined before it (the order of Nix's symbols, approximated by the source) is
+  /// shared; one defined after it, or itself, gets an identity node at the reference (a thunk of the variable), so that a
+  /// cycle is a real SSA cycle and a black hole is met where Nix meets it.  poses: where each member is defined; refs: its value.
   llvm::SmallVector<Value> finalizeGroup(llvm::ArrayRef<Value> phs, llvm::ArrayRef<Value> values, llvm::ArrayRef<Pos> poses,
-                                         llvm::ArrayRef<llvm::SmallVectorImpl<Value> *> remap = {}) {
-    llvm::SmallVector<Value> finals;
-    for (auto [v, p] : composite::joins(values, poses))
-      finals.push_back(v.getDefiningOp<mlir::UnrealizedConversionCastOp>() ? identity(v, p) : v);
+                                         llvm::ArrayRef<Pos> refs, llvm::ArrayRef<llvm::SmallVectorImpl<Value> *> remap = {}) {
+    auto before = [&](size_t a, size_t b) { return poses[a] < poses[b]; };
+    auto bySource = llvm::to_vector(llvm::seq<size_t>(0, values.size()));
+    composite::sortRows(bySource.data(), bySource.size(), before);
+    llvm::SmallVector<Value> finals(values.size());
+    for (size_t i : bySource) {
+      size_t j = llvm::find(phs, values[i]) - phs.begin();
+      finals[i] = j < phs.size() && before(j, i) ? finals[j] : values[i].getDefiningOp<mlir::UnrealizedConversionCastOp>() ? identity(values[i], refs[i]) : values[i];
+    }
     for (auto *vec : remap) // other lists that may hold placeholders, before the placeholders are erased
       for (Value &v : *vec)
-        for (size_t i = 0; i < phs.size(); i++)
-          if (v == phs[i]) v = finals[i];
+        if (size_t i = llvm::find(phs, v) - phs.begin(); i < phs.size()) v = finals[i];
     for (auto [ph, fin] : composite::joins(phs, finals)) {
       ph.replaceAllUsesWith(fin);
       ph.getDefiningOp()->erase();
@@ -1268,11 +1274,11 @@ struct Parser {
       r = nd::AttrsOp::create(b, noLoc(), attrsTy(), names, values, dynNames, dynValues, positions, at(s.pos));
     } else {
       llvm::SmallVector<Value> phv;
-      llvm::SmallVector<Pos> poses;
+      llvm::SmallVector<Pos> poses, refs;
       int ov = -1;
       for (size_t i = 0; i < s.defs.size(); i++) {
         phv.push_back(member(*s.scope, s.defs[i].name));
-        poses.push_back(s.defs[i].pos);
+        poses.push_back(s.defs[i].pos), refs.push_back(s.defs[i].val.pos);
         if (s.defs[i].name.str() == "__overrides") ov = int(i);
       }
       orphansOf(*s.scope, s);
@@ -1280,7 +1286,7 @@ struct Parser {
       if (ov >= 0)
         for (size_t i = 0; i < s.defs.size(); i++)
           if (int(i) != ov) values[i] = selectLiteral(s.defs[i].pos, values[ov], names[i], values[i]);
-      auto finals = finalizeGroup(phv, values, poses, {&dynNames, &dynValues});
+      auto finals = finalizeGroup(phv, values, poses, refs, {&dynNames, &dynValues});
       r = nd::AttrsOp::create(b, noLoc(), attrsTy(), names, finals, dynNames, dynValues, positions, at(s.pos));
       if (ov >= 0) // its frame is the attribute's, not `//`'s (nix.overrides: the evaluator's Node::kOverrides)
         (r = nd::UpdateOp::create(b, noLoc(), attrsTy(), r, finals[ov], 0, 0, at(s.pos))).getDefiningOp()->setAttr("nix.overrides", b.getUnitAttr());
@@ -1491,15 +1497,15 @@ struct Parser {
         Set &s = sets[si];
         order(s);
         llvm::SmallVector<Value> phv, values;
-        llvm::SmallVector<Pos> poses;
+        llvm::SmallVector<Pos> poses, refs;
         for (Def &d : s.defs) {
           phv.push_back(member(ns, d.name));
           if (mode == Mode::Gen) values.push_back(val(d.val));
-          poses.push_back(d.pos);
+          poses.push_back(d.pos), refs.push_back(d.val.pos);
         }
         orphansOf(ns, s);
         if (mode == Mode::Gen) {
-          auto finals = finalizeGroup(phv, values, poses);
+          auto finals = finalizeGroup(phv, values, poses, refs);
           for (size_t i = 0; i < s.defs.size(); i++) bindTo(ns, s.defs[i].name, finals[i]);
         }
         release(si);
@@ -1707,7 +1713,7 @@ struct Parser {
     validate(h, pos);
     if (mode == Mode::Gen) { // the formals' ops, ordered by name, then their placeholders replaced
       auto fvs = llvm::to_vector(h.fs |α| [&](Formal &f) -> Value {
-        return nd::FormalOp::create(b, noLoc(), valTy(), arg, f.name, f.hasDef ? val(f.def) : Value(), at(f.pos)); });
+        return nd::FormalOp::create(b, noLoc(), valTy(), arg, f.name, f.hasDef ? val(f.def) : Value(), at(f.hasDef && f.def.k == K_VAR ? f.def.pos : f.pos)); });
       for (size_t i = 0; i < h.fs.size(); i++) {
         Value ph = member(ns, h.fs[i].name);
         ph.replaceAllUsesWith(fvs[i]);
@@ -1723,16 +1729,12 @@ struct Parser {
   void validate(Hdr &h, Pos pos) {
     auto &fs = h.fs;
     composite::sortRows(fs.data(), fs.size(), [](const Formal &a, const Formal &b) { return composite::lessChars(a.name.chars(), b.name.chars()); });
-    const Formal *dup = nullptr;
+    const Formal *dup = nullptr; // of the names given twice, the one met first
     for (size_t i = 0; i + 1 < fs.size(); i++)
-      if (fs[i].name == fs[i + 1].name) {
-        const Formal *d = &fs[i + 1];
-        if (!dup || d->pos.line < dup->pos.line || (d->pos.line == dup->pos.line && d->pos.col < dup->pos.col)) dup = d;
-      }
+      if (fs[i].name == fs[i + 1].name && (!dup || fs[i + 1].pos < dup->pos)) dup = &fs[i + 1];
     if (dup) error(composite::cat("duplicate formal function argument '", dup->name.str(), "'"), dup->pos);
-    if (!h.arg.isNull())
-      for (auto &f : fs)
-        if (f.name == h.arg) error(composite::cat("duplicate formal function argument '", h.arg.str(), "'"), pos);
+    for (auto &f : fs)
+      if (!h.arg.isNull() && f.name == h.arg) error(composite::cat("duplicate formal function argument '", h.arg.str(), "'"), pos);
   }
 
   //===--------------------------------------------------------------------===//

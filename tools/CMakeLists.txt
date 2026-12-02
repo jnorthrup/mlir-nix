@@ -8,6 +8,11 @@ llvm_update_compile_flags(mlnix-opt)
 add_executable(mlnix mlnix.cpp)
 target_link_libraries(mlnix PRIVATE NixEval NixFrontend NixStore MLIRNix MLIRIR MLIRParser MLIRPass MLIRSupport)
 llvm_update_compile_flags(mlnix)
+# The system it is when neither --system nor NIX_SYSTEM says (builtins.currentSystem): Nix's SYSTEM, fixed when it is configured
+string(REGEX REPLACE "^(arm64|ARM64)$" "aarch64" MLNIX_CPU "${CMAKE_SYSTEM_PROCESSOR}")
+string(REGEX REPLACE "^(AMD64|amd64)$" "x86_64" MLNIX_CPU "${MLNIX_CPU}")
+string(TOLOWER "${CMAKE_SYSTEM_NAME}" MLNIX_OS)
+target_compile_definitions(mlnix PRIVATE MLNIX_SYSTEM="${MLNIX_CPU}-${MLNIX_OS}")
 # The tool-scale fill-drain of mlnix.cpp (parseNixPath, printHelp, the nix argv-list escaping, the
 # eval/parse/emit-mlir/run-mlir argv splice, cmdStore --print-env) lowered into the executable.  mlower is defined in
 # lib/CMakeLists.txt; its find_program vars are cache-global, but these two are lib-directory-scoped, so mirror them

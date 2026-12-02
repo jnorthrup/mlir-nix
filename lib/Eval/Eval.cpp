@@ -566,6 +566,17 @@ void EvalState::throwTypeError(const char *expected, Value &v, PosPtr pos, std::
 
 static Node::How howOf(Operation *op);
 static EvalFn evalFnOf(NodeKind k);
+/// Whether a formal's default is a variable bound before the formals are (an outer value, the @-argument, a sibling
+/// formal named before it: Nix's order of symbols, approximated by the source), whose cell Nix's ExprVar::maybeThunk
+/// shares with the formal when the argument lacks it (makeCell).  The default's own expression is not.
+static uint8_t sharedDefault(nd::FormalOp f) {
+  mlir::Value d = f.getDefaultValue();
+  if (!d || !d.getDefiningOp() || d.getParentRegion() != f->getParentRegion()) return d ? 1 : 0;
+  auto sib = d.getDefiningOp<nd::FormalOp>();
+  nd::LambdaOp lam = f->getParentOfType<nd::LambdaOp>(); // the names' positions, in the formals' order
+  auto at = [&](nd::FormalOp x) { auto fs = *lam.getFormals(); return (*lam.getFormalLocs())[llvm::find_if(fs, [&](Attribute a) { return cast<StringAttr>(a).getValue() == x.getName().str(); }) - fs.begin()]; };
+  return sib && lam.getFormalLocs() && at(sib) < at(f);
+}
 /// What evaluating `op` is, read once from the op: its kind, and what its operand segments say.
 static void describe(Node *n, Operation *op, const nd::NixDialect *core) {
   n->how = howOf(op);
@@ -592,7 +603,7 @@ static void describe(Node *n, Operation *op, const nd::NixDialect *core) {
       .Case<nd::OrOp>([](auto) { return NodeKind::Or; })
       .Case<nd::UpdateOp>([&](auto u) { n->flags = u->hasAttr("nix.overrides"); return NodeKind::Update; })
       .Case<nd::NotOp>([](auto) { return NodeKind::Not; })
-      .Case<nd::FormalOp>([](auto) { return NodeKind::Formal; })
+      .Case<nd::FormalOp>([&](nd::FormalOp f) { n->flags = sharedDefault(f); return NodeKind::Formal; })
       .Case<nd::NeqOp>([](auto) { return NodeKind::Neq; })
       .Case<nd::ConcatListsOp>([](auto) { return NodeKind::ConcatLists; })
       .Case<nd::ConcatStringsOp>([&](auto) { n->flags = 0; return NodeKind::ConcatStrings; })
@@ -921,6 +932,11 @@ Value *EvalState::makeCell(Frame *f, Node *s, bool forced) {
   if (slot) return slot;
   if (s->kind == NodeKind::Arg) throw EvalError("internal error: unbound block argument");
   if (s->how == Node::Const || s->how == Node::Builtin) return slot = makeFixed(s);
+  if (s->kind == NodeKind::Formal) // Nix binds a formal to the argument's attribute, or to its default variable's cell (sharedDefault)
+    if (Value *arg = lookupImpl(f, s->operands[0], false); arg->type == VType::Attrs) {
+      if (const Attr *a = arg->attrs->getGuess(symbolOf(cast<nd::FormalOp>(s->def).getName()), s->rowGuess)) return slot = a->value;
+      if (s->flags) return slot = lookupImpl(f, s->operands[1], false);
+    }
   Value *nv = allocValue();
   bool eager = forced && s->how == Node::Thunk && (idx != kNoSlot || s->promo == Promotion::Once || s->promo == Promotion::InPlace);
   if (eager) {

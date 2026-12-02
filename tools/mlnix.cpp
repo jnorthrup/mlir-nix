@@ -49,22 +49,6 @@ const char *usageOf = "mlnix"; // whose --help a usage error points to: the Nix 
   exit(1);
 }
 
-composite::Text defaultSystem() {
-#if defined(__APPLE__)
-#if defined(__aarch64__)
-  return "aarch64-darwin";
-#else
-  return "x86_64-darwin";
-#endif
-#else
-#if defined(__aarch64__)
-  return "aarch64-linux";
-#else
-  return "x86_64-linux";
-#endif
-#endif
-}
-
 composite::Text absPath(std::string_view p) {
   if (!p.empty() && p[0] == '/') return nixfe::canonPath(p);
   char buf[PATH_MAX];
@@ -199,7 +183,7 @@ template <class F> void eachArg(Options &o, int argc, char **argv, int start, F 
 void finishOptions(Options &o) {
   if (o.eval.currentSystem.empty()) {
     const char *sys = getenv("NIX_SYSTEM");
-    o.eval.currentSystem = sys ? composite::Text(sys) : defaultSystem();
+    o.eval.currentSystem = sys ? composite::Text(sys) : composite::Text(MLNIX_SYSTEM); // tools/CMakeLists.txt's, as Nix's SYSTEM
   }
   // NIX_PATH and -I.
   for (const composite::Text &inc : o.includes) {
