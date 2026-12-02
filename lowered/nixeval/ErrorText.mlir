@@ -8,6 +8,7 @@
 //   kind 3, a parse error:        label ": " msg [pos]
 //   kind 4, the start of a trace list: "error:", when a trace prints
 //   kind 5, the note that traces were cut: "\n       " msg "\n", when one was
+//   kind 6, a line after the error (Nix's "Did you mean ...?"): "\n       " msg
 // Which traces print is Nix's showErrorInfo's rule (error.cc): a trace with no text never does; without --show-trace
 // (the first record's flags are 0), once the count (one for each trace printed, one for its position) has passed 3,
 // only a trace whose flags are 1 (addErrorContext's, Nix's TracePrint::Always) does.  A trace equal to one taken before
@@ -466,14 +467,18 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
     %notDup = arith.xori %isDup, %true : i1
     %p0 = arith.select %k0, %shownT, %true : i1
     %p4 = arith.select %k4, %any, %p0 : i1
-    // a note (kind 5) leads and ends as a trace does, with no "… " and no position
+    // a note (kind 5) leads and ends as a trace does, with no "… " and no position; a line after the error (kind 6, Nix's
+    // "Did you mean ...?") leads as a note does and ends with nothing
     %k5 = arith.cmpi eq, %kind, %c5 : i64
     %k05 = arith.ori %k0, %k5 : i1
+    %c6k = arith.constant 6 : i64
+    %k6 = arith.cmpi eq, %kind, %c6k : i64
+    %k056 = arith.ori %k05, %k6 : i1
     %prints = arith.select %k5, %wasCut, %p4 : i1
-    // the lead: "\n       " "… " (0), "error: " (1), "\n       error: " (2), label ": " (3), "error:" (4), "\n       " (5)
-    %as01 = arith.select %k05, %z, %eight : index
+    // the lead: "\n       " "… " (0), "error: " (1), "\n       error: " (2), label ": " (3), "error:" (4), "\n       " (5, 6)
+    %as01 = arith.select %k056, %z, %eight : index
     %as = arith.select %k2, %z, %as01 : index
-    %al0 = arith.select %k05, %eight, %six : index
+    %al0 = arith.select %k056, %eight, %six : index
     %al1 = arith.select %k1, %seven, %al0 : index
     %al = arith.select %k2, %i15, %al1 : index
     %leadBlob = trikeshed.slice %blob[%as, %al] : !s -> !s

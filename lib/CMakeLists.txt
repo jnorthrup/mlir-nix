@@ -413,6 +413,9 @@ mlnix_lower_trikeshed(NixEval lowered/nixeval/XmlOps.mlir XmlOps)
 mlnix_lower_trikeshed(NixEval lowered/nixeval/XmlWalk.mlir XmlWalk)
 # fromTOML's array close: the open array's elems drained once into the list's cells.
 mlnix_lower_trikeshed(NixEval lowered/nixeval/FmtCompOps.mlir FmtCompOps)
+# Nix's Suggestions for "Did you mean ...?" (EvalState::didYouMean): the Levenshtein distances, the five nearest within
+# two edits in Nix's order, and their line, sized then written.
+mlnix_lower_trikeshed(NixEval lowered/nixeval/Suggest.mlir Suggest)
 # builtins.fromTOML's scan (lib/Eval/Formats.cpp's TomlParser lexing/syntax is gone; the bridge builds the tables from
 # its events in order and keeps the duplicate/redefinition checks).  A cf state machine over the input bytes with an
 # explicit nesting stack, lifted to scf first; the messages are one trikeshed combine drained once.

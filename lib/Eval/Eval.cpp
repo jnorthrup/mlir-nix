@@ -1188,9 +1188,9 @@ RegionInfo *EvalState::infoOfSlow(nd::LambdaOp lam) {
 //===----------------------------------------------------------------------===//
 
 /// A call's argument that the formals refuse: at the lambda, as Nix has it, the call site its frame.
-[[noreturn]] static void throwArgError(nd::LambdaOp lam, const char *what, llvm::StringRef name, PosPtr pos) {
+[[noreturn]] static void throwArgError(nd::LambdaOp lam, const char *what, llvm::StringRef name, PosPtr pos, cp::Text hint = {}) {
   auto n = lam.getName();
-  throw EvalError(cp::cat("function '", n ? *n : llvm::StringRef("anonymous lambda"), what, name, "'"), nd::posOfOp(lam)).addTrace(pos, "from call site");
+  throw EvalError(cp::cat("function '", n ? *n : llvm::StringRef("anonymous lambda"), what, name, "'"), nd::posOfOp(lam), cp::mv(hint)).addTrace(pos, "from call site");
 }
 [[noreturn]] static void throwUndefinedVariable(const nixfe::Name &n, PosPtr pos) { throw EvalError(cp::cat("undefined variable '", n.str(), "'"), pos); }
 [[noreturn]] static void throwMissingFormal(const nixfe::Name &n, PosPtr pos) { throw EvalError(cp::cat("missing formal argument '", n.str(), "'"), pos); }
@@ -1208,7 +1208,6 @@ RegionInfo *EvalState::infoOfSlow(nd::LambdaOp lam) {
 [[noreturn]] static void throwCannotAdd(const char *type, const char *to, PosPtr pos) {
   throw EvalError(cp::cat("cannot add ", type, " to ", to), pos);
 }
-[[noreturn]] static void throwAttrMissing(llvm::StringRef name, PosPtr pos) { throw EvalError(cp::cat("attribute '", name, "' missing"), pos); }
 
 void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out, PosPtr pos) {
   auto lam = cast<nd::LambdaOp>(fun.thunk.node->def);
@@ -1238,7 +1237,7 @@ void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out,
     if (!ri->ellipsis && nFound != arg->attrs->size())
       for (auto &a : *arg->attrs) // the first argument that is none of the formals
         if (!cp::fold(cp::series(formalSyms, ri->nFormals), false, [&](bool, Symbol s) { return s == a.name; }, [](bool k) { return k; }))
-          throwArgError(lam, "' called with unexpected argument '", symbols[a.name], pos);
+          throwArgError(lam, "' called with unexpected argument '", symbols[a.name], pos, didYouMean(symbols[a.name], formalSyms, sizeof(Symbol), ri->nFormals));
   }
   DepthGuard g(callDepth);
   auto interpret = [&]() __attribute__((always_inline)) { // both paths below inline it: a frame a call would cost every call
@@ -1714,8 +1713,16 @@ const Attr *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t
     throwTypeError("a set", base, pos, "while selecting an attribute");
   }
   const Attr *attr = base.attrs->getGuess(key, guess);
-  if (!attr && must) throwAttrMissing(symbols[key], pos);
+  if (!attr && must)
+    throw EvalError(cp::cat("attribute '", symbols[key], "' missing"), pos, didYouMean(symbols[key], base.attrs->begin(), sizeof(Attr), base.attrs->size()));
   return attr;
+}
+
+extern "C" int64_t nixev_ts_suggest(const char *q, int64_t qn, const void *syms, int64_t stride, int64_t n, const llvm::StringRef *names, char *into, int64_t cap);
+cp::Text EvalState::didYouMean(llvm::StringRef q, const void *syms, size_t stride, size_t n) {
+  cp::Text s; // measured, then written (lowered/nixeval/Suggest.mlir writes only into room that holds it)
+  for (int k = 0; k < 2; k++) s.resize(size_t(nixev_ts_suggest(q.data(), int64_t(q.size()), syms, int64_t(stride), int64_t(n), symbols.names.data(), s.begin(), int64_t(s.size()))));
+  return s;
 }
 
 const Attr *EvalState::getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx) {
@@ -2817,6 +2824,7 @@ cp::Text formatError(EvalState *state, const EvalError &e) {
     rs.append(ErrRec{t ? 0u : k == nt ? 5u : 2u, m.data(), m.size(), nullptr, 0, f.has_value(), f ? f->file.data() : nullptr,
                      f ? f->file.size() : 0, f ? f->line : 0, f ? f->col : 0, 7, !src.empty(), src.data(), src.size(), t && t->always});
   }
+  if (!e.hint.empty()) rs.append(ErrRec{.kind = 6, .msg = e.hint.data(), .mn = e.hint.size()});
   return errorText(rs);
 }
 

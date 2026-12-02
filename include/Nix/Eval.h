@@ -360,7 +360,8 @@ struct EvalError : std::exception {
   composite::Text msg;
   PosPtr pos = nullptr;
   composite::MutableSeries<Trace> traces;
-  EvalError(composite::Text m, PosPtr p = nullptr) : msg(std::move(m)), pos(p) {}
+  composite::Text hint; // a line after the error's position: Nix's "Did you mean ...?" (EvalState::didYouMean)
+  EvalError(composite::Text m, PosPtr p = nullptr, composite::Text h = {}) : msg(composite::mv(m)), pos(p), hint(composite::mv(h)) {}
   /// A message that is a view of bytes: copied.
   template <class V> requires(composite::ByteView<V> && !composite::same<V, composite::Text>) EvalError(const V &m, PosPtr p = nullptr) : msg(m), pos(p) {}
   const char *what() const noexcept override { return msg.c_str(); }
@@ -607,6 +608,9 @@ struct EvalState {
   /// Force/check a selection base and return its row for `key` (the row guess of the select: Bindings::getGuess), or null
   /// when `must` is false and it is not a set or lacks the key; the caller forces the row's value.
   const Attr *selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess, bool must = true);
+  /// Nix's "Did you mean ...?" for `q` among n names (symbols `stride` bytes apart: a set's rows, a lambda's formals),
+  /// Suggestions::bestMatches(...).trim() as one line; empty when none is within 2 edits.
+  composite::Text didYouMean(llvm::StringRef q, const void *syms, size_t stride, size_t n);
   /// Nix's getAttr: the row, or "attribute 'x' missing" with the context as its frame and no position.
   const Attr *getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx);
   void copyContext(const Value &v, NixStringContext &ctx);

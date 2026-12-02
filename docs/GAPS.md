@@ -72,7 +72,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B43 | a builtin's path argument is taken as Nix's EvalState::realisePath takes it (import, scopedImport, readFile, readDir, readFileType, hashFile, pathExists): coerced "while realising the context of a path", any error realising its context framed "while realising the context of path '...'" | mlnix coerced each under its own "while evaluating the first argument passed to builtins.X" (Nix 2.35.4 has none of those), realised the context unframed, and pathExists answered false when the context could not be realised, where Nix throws (it catches a restricted path alone) | probes 93, 128, 129, 137 of the 145; probe 5 and 20-38 of probes-p16 | **closed** on the Mac (pass 16): one `EvalState::realisedPath` for the seven; probes 20-38 wait for an OrbStack session |
 | B44 | an error's position where Nix uses an operand's own: Nix's Expr::getPos() (a literal, a `let` and an empty list have none, a variable its use, a list its first element's) for `!` and each side of `//`, the dynamic key of a select (getName), the `with` keyword for a with's scope, and the parser's recorded place of each part of `+` and of a string (the operand's first token, the `${`) | mlnix's ops carry one position, and an operand is an SSA value whose position is its definition's: `//`'s frames are at the operator, a with's at its scope expression, an interpolation's at the interpolated expression or where its variable was bound | eval-fail-bad-string-interpolation-1, -3, -4, -nested-list-items, -using-set-as-attr-name; probes 116, 117, 118, 119 of the 145 | **partly closed** (pass 18): concat_strings and interpolate carry `part_pos` (`+`'s operand's first token, an antiquotation's `${`), select and has_attr `dyn_pos` (a computed key's use), set by the parser and read on the error paths: the 5 tests and probes 118, 119.  Left: each side of `//` at its own getPos() (probe 116), a with's scope at the `with` keyword (probe 117) |
 | B45 | the rest of pass 16's probe differences that are one argument away from Nix | listToAttrs' name forced at the call (Nix: at the `name` attribute); toJSON of a function with no position (Nix: the function's, determinePos); scopedImport forced its scope before its path; unsafeDiscardStringContext and unsafeDiscardOutputDependency coerced with no context; addDrvOutputDependencies forced a string where Nix coerces; `!` of a literal at the literal's position (Nix's ExprInt has none) | eval-fail-listToAttrs-4; probes 55, 100, 114, 130, 140, 141 of the 145 | **closed** (pass 17) |
-| B46 | "Did you mean ...?" after an error, as Nix's Suggestions (Levenshtein distance at most 2, at most 5, by distance then name) for a missing attribute of a select and an unexpected argument | mlnix makes no suggestions | eval-fail-undeclared-arg, -undeclared-arg-import; probes 105, 106 | open: the distance and the trim belong in the MLIR beside ErrorText.mlir, the line after the error's position |
+| B46 | "Did you mean ...?" after an error, as Nix's Suggestions (Levenshtein distance at most 2, at most 5, by distance then name) for a missing attribute of a select and an unexpected argument | mlnix makes no suggestions | eval-fail-undeclared-arg, -undeclared-arg-import; probes 105, 106 | **closed** (pass 21): lowered/nixeval/Suggest.mlir (distances, order, the line), ErrorText.mlir's record kind 6; the two tests and eval-fail-remove exact, probes 105, 106 and p19b's 7 identical |
 | B47 | the deprecated hash format "base32" warns, as Nix's parseHashFormatOpt: `warning: "base32" is a deprecated alias for hash format "nix32".` | mlnix accepts it silently | eval-okay-convertHash (108 warnings) | open |
 | B48 | `or` used as an identifier in an application warns, as Nix 2.35.4's parser (the expression shown parenthesized, a link to the pull request) | mlnix's parser accepts it silently | eval-okay-deprecate-cursed-or | open: the parser's decision (U5) |
 | B49 | a syntax error's expected tokens are bison's for that state | mlnix's hand-written parser lists other tokens in 4 cases | parse-fail-undef-var-2, -unexpected-ellipsis, -unexpected-float, -unexpected-int | open: the parser's decision (U5) |
@@ -708,3 +708,36 @@ Paid for by one `nixfe::newOrigin(path, baseDir)` for the three places that made
 Result (Mac): exact 461 on both schedules, none lost; mlir 55/0, prims 121/121, fixbugs 27/27, native-check 125/16/0,
 confix AGREE; the 145 probes 135, probes-p7 21, probes-p15 43, probes-p16 19, none lost; probes-p19b 27 -> 32 of 34.
 C++ 22,396 -> 22,395.
+
+### Pass 21 (2026-12-01, from `312dbce`): "Did you mean ...?" as Nix's Suggestions
+
+Re-analysis: of the 25 misses left after pass 20, B46 is the one design that reaches the most: 3 tests (remove,
+undeclared-arg, undeclared-arg-import), probes 105 and 106 of the 145, and probe 7 of p19b; every missing attribute a
+user mistypes gets it in Nix.
+
+- lowered/nixeval/Suggest.mlir is Nix's Suggestions::bestMatches(...).trim() and its line in showErrorInfo: the
+  Levenshtein distance of the name asked for to each candidate (two rows, Nix's levenshteinDistance), the five least
+  (distance, name) pairs within 2 edits in std::set<Suggestion>'s order (names as std::string compares them: bytes
+  unsigned, a prefix first), and "Did you mean " + one name or "one of a, b or c" + "?", measured then written.  The
+  candidates are symbols a stride apart, so a set's rows and a lambda's formals are read where they lie.
+- ErrorText.mlir lays the line out as a record of its own (kind 6: the note's lead, no position, no trailer), after
+  the error's position, as Nix's showErrorInfo; EvalError carries it (`hint`), set where Nix sets it: a select that
+  misses an attribute (the set's names) and a call with an argument the formals refuse (the formals' names).
+- Tested apart from the evaluator: scratch gaps/suggest-test.c links the build's lowered Suggest.o and checks 9 cases
+  (one name, two, five of seven, none near, an empty name, no candidates, byte order across UTF-8): 9/9.  Two of its
+  first expectations were mine and wrong (`fo` is one edit from `fox`; `e` sorts before `é`); the module was right.
+- Paid for by: the parser's two `<|` chains made one (pipeFrom: behaviour checked on four pipe expressions against
+  pass 19's binary), trikeshed.series' and alpha's lowerings made one fill (fillSeries; all 60 lowered modules of the
+  build byte-identical before and after), the one-use thrower inlined and the hint in EvalError's constructor.
+
+Result (Mac): exact 461 -> 464 on both schedules (remove, undeclared-arg, undeclared-arg-import), none lost, semantic
+488/488; mlir 55/0, prims 121/121, fixbugs 27/27, native-check 125/16/0, confix AGREE.  The 145 probes 135 -> 137 (105,
+106), probes-p19b 32 -> 33 (7), the others unchanged, none lost.  C++ 22,395 -> 22,389.  Cost: only error paths change,
+and a missing attribute or a refused argument is not caught by tryEval (Nix catches throw and assert alone), so a
+suggestion is made at most once per failed evaluation (scratch gaps/miss-ab.sh: 2,000 tryEval'd misses stop at the
+first in both binaries, 240 M instructions each); the bench workloads (instr-ab.sh against pass 19): nixos-toplevel
+19.61 -> 19.48 G, nixpkgs-73 16.27 -> 16.36 G, inside the spread, outputs identical.
+
+Analysis of the analysis: the cost measurement planned for this pass assumed a missing attribute could be caught, which
+Nix's tryEval does not do; the measurement that settled the cost was reading what tryEval catches.  A benchmark is
+designed from the semantics it measures, not from the code that changed.

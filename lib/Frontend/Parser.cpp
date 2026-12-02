@@ -1767,18 +1767,14 @@ struct Parser {
       if (cur().t == T_PIPE_FROM) unexpected();
       return lhs;
     }
-    if (cur().t == T_PIPE_FROM) {
-      Pos p = take().pos;
-      Node rhs = parseIfPipeFromRhs();
-      return call(p, lhs, llvm::MutableArrayRef<Node>(rhs));
-    }
-    return lhs;
+    return pipeFrom(composite::mv(lhs));
   }
-  Node parseIfPipeFromRhs() {
-    Node lhs = parseOp(0);
+  /// The rest of a `<|` chain after `lhs` (right-associative: `f <| g <| x` is `f (g x)`); a `|>` after an operand of it is
+  /// an error, as Nix's grammar has no production for the mix.
+  Node pipeFrom(Node lhs) {
     if (cur().t == T_PIPE_FROM) {
       Pos p = take().pos;
-      Node rhs = parseIfPipeFromRhs();
+      Node rhs = pipeFrom(parseOp(0));
       return call(p, lhs, llvm::MutableArrayRef<Node>(rhs));
     }
     if (cur().t == T_PIPE_INTO) unexpected();
