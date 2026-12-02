@@ -1715,7 +1715,7 @@ const Attr *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t
   }
   const Attr *attr = base.attrs->getGuess(key, guess);
   if (!attr && must)
-    throw EvalError(cp::cat("attribute '", symbols[key], "' missing"), pos, didYouMean(symbols[key], base.attrs->begin(), sizeof(Attr), base.attrs->size()));
+    throw EvalError(cp::cat("attribute '", nixfe::identifier(symbols[key]), "' missing"), pos, didYouMean(symbols[key], base.attrs->begin(), sizeof(Attr), base.attrs->size()));
   return attr;
 }
 
@@ -1726,7 +1726,7 @@ cp::Text EvalState::didYouMean(llvm::StringRef q, const void *syms, size_t strid
 
 const Attr *EvalState::getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx) {
   if (const Attr *a = attrs->get(name)) return a;
-  throw EvalError(cp::cat("attribute '", symbols[name], "' missing")).addTrace(nullptr, cp::Text(errorCtx));
+  throw EvalError(cp::cat("attribute '", nixfe::identifier(symbols[name]), "' missing")).addTrace(nullptr, cp::Text(errorCtx));
 }
 
 void EvalState::statEval(Node *n, Frame *env) {

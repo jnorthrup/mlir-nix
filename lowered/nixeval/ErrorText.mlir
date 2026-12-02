@@ -492,8 +492,10 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
     %bl0 = arith.select %k0nd, %four, %z : index
     %bl = arith.select %k3, %two, %bl0 : index
     %leadB = trikeshed.slice %blob[%bs, %bl] : !s -> !s
-    // the message, each line after its first under the lead's width (the record's indent: Nix's indent() of its whole text,
-    // which chomps every line, so a line left empty stays empty)
+    // the message as Nix prints it, indent(chomp(text)): its trailing blanks dropped, each line after its first under the
+    // lead's width, every line chomped (one left empty gets no indent).  A message that ends in ESC ends inside an argument
+    // HintFmt colored, whose reset Nix filters out only after chomping: the ESC does not print, nothing before it is
+    // chomped, and its last line keeps the indent even when empty
     %mpp = llvm.inttoptr %mp : i64 to !llvm.ptr
     %msgd = func.call @et_desc(%mpp, %mn) : (!llvm.ptr, i64) -> !d
     %msgm = builtin.unrealized_conversion_cast %msgd : !d to !m
@@ -505,12 +507,37 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
       %q64 = arith.index_cast %q : index to i64
       trikeshed.yield %q64 : i64
     }
+    %hasMsg = arith.cmpi ugt, %mn, %c0 : i64
+    %lastAt = arith.select %hasMsg, %mn, %c1 : i64
+    %lastAt1 = arith.subi %lastAt, %c1 : i64
+    %lastI = arith.index_cast %lastAt1 : i64 to index
+    %lastCh = scf.if %hasMsg -> (i8) {
+      %lc = trikeshed.at %msg[%lastI] : !s, index -> i8
+      scf.yield %lc : i8
+    } else {
+      %nul = arith.constant 0 : i8
+      scf.yield %nul : i8
+    }
+    %escc = arith.constant 27 : i8
+    %keepEnd = arith.cmpi eq, %lastCh, %escc : i8
+    %chompEnd = trikeshed.fold %midx, %c0 : !s64, i64 -> i64 {
+    ^bb0(%acc: i64, %j: i64):
+      %ji = arith.index_cast %j : i64 to index
+      %ch = trikeshed.at %msg[%ji] : !s, index -> i8
+      %blank = func.call @et_blank(%ch) : (i8) -> i1
+      %j1 = arith.addi %j, %c1 : i64
+      %nacc = arith.select %blank, %acc, %j1 : i64
+      trikeshed.yield %nacc : i64
+    }
+    %mend = arith.select %keepEnd, %lastAt1, %chompEnd : i64
     %mnls = trikeshed.where %midx : !s64 -> !s64 {
     ^bb0(%j: i64):
       %ji = arith.index_cast %j : i64 to index
       %ch = trikeshed.at %msg[%ji] : !s, index -> i8
       %is = arith.cmpi eq, %ch, %nlc : i8
-      trikeshed.yield %is : i1
+      %in = arith.cmpi ult, %j, %mend : i64
+      %inLine = arith.andi %is, %in : i1
+      trikeshed.yield %inLine : i1
     }
     %mnnl = trikeshed.size %mnls : !s64
     %msegs = arith.addi %mnnl, %one : index
@@ -528,34 +555,83 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
       %ended = arith.cmpi ult, %k, %mnnl : index
       %stop = scf.if %ended -> (i64) {
         %nx = trikeshed.at %mnls[%k] : !s64, index -> i64
-        %nx1 = arith.addi %nx, %c1 : i64
-        scf.yield %nx1 : i64
+        scf.yield %nx : i64
       } else {
-        scf.yield %mn : i64
+        scf.yield %mend : i64
       }
       %len = arith.subi %stop, %start : i64
       %starti = arith.index_cast %start : i64 to index
       %leni = arith.index_cast %len : i64 to index
       %seg = trikeshed.slice %msg[%starti, %leni] : !s -> !s
-      %more = arith.cmpi ult, %stop, %mn : i64
-      %nextEmpty = scf.if %more -> (i1) {
-        %stopi = arith.index_cast %stop : i64 to index
-        %nc = trikeshed.at %msg[%stopi] : !s, index -> i8
-        %nl2 = arith.cmpi eq, %nc, %nlc : i8
-        scf.yield %nl2 : i1
-      } else {
-        %t = arith.constant true
-        scf.yield %t : i1
+      // chomped: up to its last byte that is not blank, unless it is the colored argument's last line
+      %sidx = trikeshed.series %leni : !s64 {
+      ^bb0(%q: index):
+        %q64 = arith.index_cast %q : index to i64
+        trikeshed.yield %q64 : i64
       }
-      %indn0 = arith.select %ended, %step, %z : index
-      %indn = arith.select %nextEmpty, %z, %indn0 : index
+      %clen = trikeshed.fold %sidx, %c0 : !s64, i64 -> i64 {
+      ^bb0(%acc: i64, %j: i64):
+        %ji = arith.index_cast %j : i64 to index
+        %ch = trikeshed.at %seg[%ji] : !s, index -> i8
+        %blank = func.call @et_blank(%ch) : (i8) -> i1
+        %j1 = arith.addi %j, %c1 : i64
+        %nacc = arith.select %blank, %acc, %j1 : i64
+        trikeshed.yield %nacc : i64
+      }
+      %isLast = arith.xori %ended, %true : i1
+      %keep = arith.andi %isLast, %keepEnd : i1
+      %kl = arith.select %keep, %len, %clen : i64
+      %kli = arith.index_cast %kl : i64 to index
+      %shown = trikeshed.slice %seg[%z, %kli] : !s -> !s
+      %some0 = arith.cmpi ugt, %kl, %c0 : i64
+      %some = arith.ori %some0, %keep : i1
+      %notFirst = arith.xori %first, %true : i1
+      %nln = arith.select %notFirst, %one, %z : index
+      %nlp = trikeshed.slice %nlw[%z, %nln] : !s -> !s
+      %indOn = arith.andi %notFirst, %some : i1
+      %indn = arith.select %indOn, %step, %z : index
       %tail = trikeshed.series %indn : !s {
       ^bb0(%q: index):
         trikeshed.yield %spc : i8
       }
-      %part = trikeshed.combine %seg, %tail : !s, !s -> !s
+      %part = trikeshed.combine %nlp, %tail, %shown : !s, !s, !s -> !s
       trikeshed.yield %part : !s
     }
+    // a first line left empty: Nix chomps the lead's space with it ("error:", "…")
+    %anyNl = arith.cmpi ugt, %mnnl, %z : index
+    %fstop = scf.if %anyNl -> (i64) {
+      %f0 = trikeshed.at %mnls[%z] : !s64, index -> i64
+      scf.yield %f0 : i64
+    } else {
+      scf.yield %mend : i64
+    }
+    %flen = trikeshed.fold %midx, %c0 : !s64, i64 -> i64 {
+    ^bb0(%acc: i64, %j: i64):
+      %ji = arith.index_cast %j : i64 to index
+      %ch = trikeshed.at %msg[%ji] : !s, index -> i8
+      %blank = func.call @et_blank(%ch) : (i8) -> i1
+      %inF = arith.cmpi ult, %j, %fstop : i64
+      %solid = arith.xori %blank, %true : i1
+      %counts = arith.andi %solid, %inF : i1
+      %j1 = arith.addi %j, %c1 : i64
+      %nacc = arith.select %counts, %j1, %acc : i64
+      trikeshed.yield %nacc : i64
+    }
+    %fe0 = arith.cmpi eq, %flen, %c0 : i64
+    %oneLine = arith.xori %anyNl, %true : i1
+    %fkept = arith.andi %keepEnd, %oneLine : i1
+    %fkept1 = arith.xori %fkept, %true : i1
+    %fempty = arith.andi %fe0, %fkept1 : i1
+    %k12 = arith.ori %k1, %k2 : i1
+    %trimA = arith.andi %fempty, %k12 : i1
+    %tA = arith.select %trimA, %one, %z : index
+    %al2 = arith.subi %al, %tA : index
+    %leadBlob2 = trikeshed.slice %blob[%as, %al2] : !s -> !s
+    %leadA2 = arith.select %k3, %label, %leadBlob2 : !s
+    %trimB = arith.andi %fempty, %k0nd : i1
+    %tB = arith.select %trimB, %one, %z : index
+    %bl2 = arith.subi %bl, %tB : index
+    %leadB2 = trikeshed.slice %blob[%bs, %bl2] : !s -> !s
     // [pos]: "\n" indent "at " file ":" line ":" col ":", then the code lines (none for a run's line)
     %has0 = arith.cmpi ne, %hasPos, %c0 : i64
     %has = arith.andi %has0, %notDup : i1
@@ -741,7 +817,7 @@ func.func @nixev_et_error(%recs: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64
     }
     %dqText = trikeshed.combine %dqOpen, %dqdig, %dqRest : !s, !s, !s -> !s
     %body2 = arith.select %isDup, %dqText, %body : !s
-    %rec0 = trikeshed.combine %leadA, %leadB, %body2, %head, %lines, %trailer : !s, !s, !s, !s, !s, !s -> !s
+    %rec0 = trikeshed.combine %leadA2, %leadB2, %body2, %head, %lines, %trailer : !s, !s, !s, !s, !s, !s -> !s
     %rec = arith.select %prints, %rec0, %empty : !s
     trikeshed.yield %rec : !s
   }

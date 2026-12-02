@@ -52,110 +52,64 @@ struct Rules {
 
   char at(size_t i) const { return i < src.size() ? src[i] : '\0'; }
   bool eof(size_t i) const { return i >= src.size(); }
+  /// Past the bytes from j that `is` accepts.
+  template <class P> size_t run(size_t j, P is) const {
+    while (!eof(j) && is(src[j])) j++;
+    return j;
+  }
+  /// Past (\/{PATH_CHAR}+)+\/? from j: after the last segment and a '/' that follows it; 0 when there is no segment.
+  size_t segments(size_t j) const {
+    size_t end = 0;
+    while (at(j) == '/' && isPathChar(at(j + 1))) end = j = run(j + 1, isPathChar);
+    return end && at(end) == '/' ? end + 1 : end;
+  }
 
-  size_t mId(size_t i) const {
-    if (!isIdStart(at(i)) || eof(i)) return 0;
-    size_t j = i + 1;
-    while (!eof(j) && isIdChar(src[j])) j++;
-    return j - i;
-  }
-  size_t mInt(size_t i) const {
-    size_t j = i;
-    while (!eof(j) && isDigit(src[j])) j++;
-    return j - i;
-  }
+  size_t mId(size_t i) const { return isIdStart(at(i)) && !eof(i) ? run(i + 1, isIdChar) - i : 0; }
+  size_t mInt(size_t i) const { return run(i, isDigit) - i; }
   size_t mFloat(size_t i) const {
     // (([1-9][0-9]*\.[0-9]*)|(0?\.[0-9]+))([Ee][+-]?[0-9]+)?
     size_t best = 0;
-    auto exp = [&](size_t j) {
-      if (at(j) == 'e' || at(j) == 'E') {
-        size_t k = j + 1;
-        if (at(k) == '+' || at(k) == '-') k++;
-        size_t d = k;
-        while (!eof(k) && isDigit(src[k])) k++;
-        if (k > d) return k;
-      }
-      return j;
+    auto exp = [&](size_t j) { // past [Ee][+-]?[0-9]+ at j, else j
+      if (at(j) != 'e' && at(j) != 'E') return j;
+      size_t d = j + 1 + (at(j + 1) == '+' || at(j + 1) == '-'), k = run(d, isDigit);
+      return k > d ? k : j;
     };
-    if (at(i) >= '1' && at(i) <= '9') {
-      size_t j = i + 1;
-      while (!eof(j) && isDigit(src[j])) j++;
-      if (at(j) == '.') {
-        j++;
-        while (!eof(j) && isDigit(src[j])) j++;
-        if (size_t e = exp(j) - i; e > best) best = e;
-      }
-    }
-    {
-      size_t j = i;
-      if (at(j) == '0') j++;
-      if (at(j) == '.' && isDigit(at(j + 1))) {
-        j++;
-        while (!eof(j) && isDigit(src[j])) j++;
-        if (size_t e = exp(j) - i; e > best) best = e;
-      }
-    }
+    if (at(i) >= '1' && at(i) <= '9')
+      if (size_t j = run(i + 1, isDigit); at(j) == '.') best = exp(run(j + 1, isDigit)) - i;
+    size_t j = i + (at(i) == '0');
+    if (at(j) == '.' && isDigit(at(j + 1)))
+      if (size_t e = exp(run(j + 1, isDigit)) - i; e > best) best = e;
     return best;
   }
   // {PATH_CHAR}*(\/{PATH_CHAR}+)+\/?
   size_t mPath(size_t i) const {
-    size_t j = i;
-    while (!eof(j) && isPathChar(src[j])) j++;
-    size_t segs = 0, end = 0;
-    while (at(j) == '/' && isPathChar(at(j + 1))) {
-      j++;
-      while (!eof(j) && isPathChar(src[j])) j++;
-      segs++;
-      end = j;
-    }
-    if (!segs) return 0;
-    if (at(end) == '/') end++;
-    return end - i;
+    size_t e = segments(run(i, isPathChar));
+    return e ? e - i : 0;
   }
   // {PATH_CHAR}*\/
   size_t mPathSeg(size_t i) const {
-    size_t j = i;
-    while (!eof(j) && isPathChar(src[j])) j++;
+    size_t j = run(i, isPathChar);
     return at(j) == '/' ? j + 1 - i : 0;
   }
   // \~(\/{PATH_CHAR}+)+\/?
   size_t mHPath(size_t i) const {
-    if (at(i) != '~') return 0;
-    size_t j = i + 1, segs = 0, end = 0;
-    while (at(j) == '/' && isPathChar(at(j + 1))) {
-      j++;
-      while (!eof(j) && isPathChar(src[j])) j++;
-      segs++;
-      end = j;
-    }
-    if (!segs) return 0;
-    if (at(end) == '/') end++;
-    return end - i;
+    size_t e = at(i) == '~' ? segments(i + 1) : 0;
+    return e ? e - i : 0;
   }
   // \<{PATH_CHAR}+(\/{PATH_CHAR}+)*\>
   size_t mSPath(size_t i) const {
-    if (at(i) != '<') return 0;
-    size_t j = i + 1;
-    if (!isPathChar(at(j))) return 0;
-    while (!eof(j) && isPathChar(src[j])) j++;
-    while (at(j) == '/' && isPathChar(at(j + 1))) {
-      j++;
-      while (!eof(j) && isPathChar(src[j])) j++;
-    }
+    if (at(i) != '<' || !isPathChar(at(i + 1))) return 0;
+    size_t j = run(i + 1, isPathChar);
+    while (at(j) == '/' && isPathChar(at(j + 1))) j = run(j + 1, isPathChar);
     return at(j) == '>' ? j + 1 - i : 0;
   }
   // [a-zA-Z][a-zA-Z0-9\+\-\.]*\:[uri chars]+
   size_t mUri(size_t i) const {
     if (!isAlpha(at(i))) return 0;
-    size_t j = i + 1;
-    while (!eof(j) && (isAlpha(src[j]) || isDigit(src[j]) || src[j] == '+' ||
-                       src[j] == '-' || src[j] == '.'))
-      j++;
+    size_t j = run(i + 1, [](char c) { return isAlpha(c) || isDigit(c) || c == '+' || c == '-' || c == '.'; });
     if (at(j) != ':') return 0;
-    j++;
-    size_t s = j;
-    while (!eof(j) && isUriChar(src[j])) j++;
-    return j > s ? j - i : 0;
+    size_t k = run(j + 1, isUriChar);
+    return k > j + 1 ? k - i : 0;
   }
   // \/\*([^*]|\*+[^*/])*\*+\/
   size_t mLongComment(size_t i) const {

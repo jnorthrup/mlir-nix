@@ -796,7 +796,7 @@ void registerBuiltins(EvalState &state) {
     auto name = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.getAttr");
     st.forceAttrs(*args[1], pos, "while evaluating the second argument passed to builtins.getAttr");
     if (!nixev_ts_getAttr(&st, args[1]->attrs, st.symbolOfString(name), &v, pos))
-      throw EvalError(composite::cat("attribute '", name, "' missing")).addTrace(nullptr, "in the attribute set under consideration");
+      throw EvalError(composite::cat("attribute '", nixfe::identifier(name), "' missing")).addTrace(nullptr, "in the attribute set under consideration");
   });
   S.addPrimOp("__unsafeGetAttrPos", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto name = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.unsafeGetAttrPos");

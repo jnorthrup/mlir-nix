@@ -61,7 +61,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B32 | `a ++ b` as Nix's ExprOpConcatLists: both operands evaluated, then each checked as a list | mlnix evaluates and checks the left before it evaluates the right: `8 ++ (throw "b")` is the type error of 8 in mlnix, "b" in Nix (read off eval.cc; no test) | a probe against Nix 2.35.4 | open: two forces on the hot path of `++`, to be measured |
 | B33 | builtins.findFile (and `<x>`) as Nix's prim_findFile: every element of the search path forced and its path coerced and realised, then the name forced, then the lookup | mlnix forces the name first and stops at the first element that matches: an element after the match that throws is an error in Nix only (read off primops.cc; no test) | a probe against Nix 2.35.4 | open |
 | B34 | a NUL byte in a TOML key or string says Nix's forceNoNullByte message ("while parsing TOML: error: input string 'a␀b' cannot be represented as Nix string because it contains null bytes") | TomlScan.mlir's own words ("key contains a NUL byte (line 1)") | eval-fail-fromTOML-keyWithNullByte, -valueWithNullByte | **closed** (pass 24): the scan hands over the key's or string's window; one `nixfe::nullByteMessage` for the lexer, fromJSON and fromTOML |
-| B35 | fromTOML's integer range errors as toml11's (Nix 2.35.4 links toml11): the excerpt " --> fromTOML" with the line and "^-- must be < 2^63", and for underflow toml11's own "too large integer: current max digits = 2^63" | mlnix prints the first line alone, and "too small integer: current min digits = -2^63" for underflow | eval-fail-fromTOML-overflow, -underflow | open |
+| B35 | fromTOML's integer range errors as toml11's (Nix 2.35.4 links toml11): the excerpt " --> fromTOML" with the line and "^-- must be < 2^63", and for underflow toml11's own "too large integer: current max digits = 2^63" | mlnix prints the first line alone, and "too small integer: current min digits = -2^63" for underflow | eval-fail-fromTOML-overflow, -underflow | **closed** (pass 27): the excerpt composed after the scan's message; the message ends inside HintFmt's colored argument (ErrorText keeps its last line) |
 | B36 | an unknown hash algorithm (hashString, hashFile, convertHash's hashAlgo) is Nix's usage error: parseHashAlgo throws UsageError, and the command line adds "Try 'nix-instantiate --help' for more information." after it | mlnix's is an evaluation error and prints no such line | eval-fail-hashString-2 | **closed** (pass 23): `UsageError` (an EvalError kind, kept through a failed value's rethrow), thrown by hashAlgo; the command prints the line after it |
 | B37 | `rec { __overrides = 1; }` fails as Nix's ExprAttrs does: "… while evaluating the `__overrides` attribute", no position | mlnix's parser lowers `__overrides` to a `//`, so the frame is the update's right operand, at the set | eval-fail-set-override | **closed** (pass 22): the update is marked nix.overrides and forced as the attribute |
 | B38 | builtins.lessThan of two lists says "… while comparing two list elements" for each level of list it went down, as Nix's CompareValues | the comparison's Left (CmpOps.mlir) carries the two values and no depth | eval-fail-lessThan-3 | **closed** (pass 22): the Left's code counts the levels |
@@ -856,3 +856,28 @@ Result (Mac): exact 474 -> 476 on both schedules (eval-fail-eol-2, eval-fail-att
 prims 121/121, fixbugs 27/27, native-check 125/16/0, confix AGREE; probes unchanged, none lost.  C++ 22,333 -> 22,331.
 The 12 left: B25's three (the recursion's position: an SSA use has no position of its own), B27's two, B35's two
 (toml11's excerpt), B48 and B49's five (the parser's decision, U5).
+
+### Pass 27 (2026-12-02, from `4abd7c5`): an error's text chomped as Nix's; toml11's range error (B35); a Symbol quoted
+
+- Nix prints an error as indent(chomp(text)): the whole text's trailing blanks dropped, every line chomped, and a line
+  left empty gets no indent; the lead's own space goes with an empty first line ("error:", "…").  mlnix printed a
+  message's trailing newline and blanks as they were (`throw "x\n"` printed an empty line after "error: x", as a
+  `throw ''...''` message does) and kept "error: " before an empty message.  ErrorText.mlir now composes the message
+  that way.  One exception, Nix's: an argument HintFmt colors ends with ANSI_NORMAL, which Nix filters out only after
+  chomping, so a message that ends inside one keeps its tail and its last line's indent even when empty (fromTOML's
+  "while parsing TOML: %s" over toml11's text, which ends in a newline).  mlnix marks such a message with a final ESC,
+  which does not print.
+- B35: toml11 4's error for an integer out of range, as Nix 2.35.4 prints it: "too large integer: current max digits =
+  2^63" both ways, then its excerpt (" --> fromTOML", the line, a caret after the number "^-- must be < 2^63").
+- A Symbol in a message is printed as Nix's SymbolStr prints one (printIdentifier: quoted when it is no identifier):
+  `attribute '"2"' missing` (select, getAttr, the evaluator's getAttr).
+- Paid for by LexRules.h's matchers over one `run` (the bytes a class accepts) and `segments` (a path's slashes and
+  segments): mlnix-parse over 40,366 files IDENTICAL to the pass-25 build, best of 5 1.82 s before, 1.79 s after.
+
+Probes against Nix 2.35.4 (nixref, one OrbStack session started and stopped for it): probes-p27.txt, 22 expressions
+(chomping, empty messages, toml11's excerpt at lines 1, 4 and 10, computed names shown and evaluated, fetchTree's
+checks, a NUL in a TOML key): 22/22 the same as Nix with and without --show-trace (19/22 before the empty-message
+lead and the quoted Symbol were done).
+
+Result (Mac): exact 476 -> 478 on both schedules (fromTOML-overflow, -underflow), none lost; mlir 55/0, prims 121/121,
+fixbugs 27/27, native-check 125/16/0, confix AGREE; the older probe sets unchanged, none lost.  C++ 22,331 -> 22,294.

@@ -87,6 +87,8 @@ composite::MutableSeries<composite::Text> shownNames(Origin *origin, Pos pos, co
 void printLiteralString(composite::Text &out, std::string_view s);
 /// An identifier, quoted if necessary.
 void printIdentifier(composite::Text &out, std::string_view s);
+/// The same as a text of its own: a Symbol as Nix's SymbolStr prints it in a message.
+inline composite::Text identifier(std::string_view s) { composite::Text t; printIdentifier(t, s); return t; }
 /// Nix's forceNoNullByte message for a string that holds a NUL: the string shown with each NUL as U+2400.
 composite::Text nullByteMessage(std::string_view s);
 /// A float as a C++ stream writes one by default (%g: six significant digits), which is what Nix writes.

@@ -270,6 +270,16 @@ namespace {
     throw EvalError(composite::cat("while parsing TOML: error: ", nixfe::nullByteMessage(w)));
   throw EvalError(composite::written(200 + w.size(), [&](char *p, size_t n) { return nixev_ts_toml_msg(code, line, w.data(), int64_t(w.size()), p, int64_t(n)); }));
 }
+// toml11's error for an integer out of range (Nix 2.35.4 links toml11 4), "too large" either way, and its excerpt of the
+// line: the caret just after the number, where the scan stopped (`p`).  It ends a HintFmt argument, so its last newline
+// is kept (the ESC: ErrorText.mlir)
+[[noreturn]] void tomlRange(std::string_view s, size_t p, int64_t line) {
+  size_t b = s.substr(0, p).rfind('\n') + 1, e = composite::min(s.find('\n', p), s.size()); // npos + 1 is 0
+  composite::Text ln = composite::str(line), pad, gap;
+  pad.put(ln.size() + 1, ' '), gap.put(p - b, ' ');
+  throw EvalError(composite::cat(composite::written(200, [&](char *q, size_t n) { return nixev_ts_toml_msg(19, line, nullptr, 0, q, int64_t(n)); }),
+                                 "\n --> fromTOML\n", pad, " |\n ", ln, " | ", s.substr(b, e - b), "\n", pad, " | ", gap, "^-- must be < 2^63\n\x1b"));
+}
 
 // A node of the document's tables: kind @0 (0 table, 1 array of tables, 2 leaf), defined @8, leaf @16 are read by
 // TomlTables.mlir, so they come first.  A table's rows are composite::TextTable's (key bytes, length, node: 24 bytes).
@@ -360,7 +370,10 @@ static void parseTOML(TomlParser &P, std::string_view s, Value &out) {
   int64_t tt[9] = {int64_t(&P), int64_t(frames.data()), 1, int64_t(elems.data()), 0, int64_t(keys.data()), 0, 1,
                    int64_t(&P.root)};
   int64_t rec[16] = {int64_t(s.data()), int64_t(s.size()), int64_t(tt), int64_t(stack.data()), int64_t(dec.data()), 0, 1};
-  if (int32_t code = nixev_ts_toml_scan(rec)) tomlFail(code, rec[6], std::string_view((const char *)rec[9], size_t(rec[10])));
+  if (int32_t code = nixev_ts_toml_scan(rec)) {
+    if (code == 18 || code == 19) tomlRange(s, size_t(rec[5]), rec[6]);
+    tomlFail(code, rec[6], std::string_view((const char *)rec[9], size_t(rec[10])));
+  }
   out = *nixev_ts_toml_value(tt, &P.root);
 }
 
