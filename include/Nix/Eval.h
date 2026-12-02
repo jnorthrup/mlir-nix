@@ -604,10 +604,9 @@ struct EvalState {
   std::string_view forceString(Value &v, NixStringContext &ctx, PosPtr pos = nullptr,
                                std::string_view errorCtx = "");
   std::string_view forceStringNoCtx(Value &v, PosPtr pos = nullptr, std::string_view errorCtx = "");
-  /// Force/check a selection base and return its existing, unforced field cell.
-  /// Dynamic-key validation precedes this operation; the caller forces the result.
-  Value *selectField(Value &base, Symbol key, PosPtr pos);
-  Value *selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess); // with the row guess of the select (Bindings::getGuess)
+  /// Force/check a selection base and return its row for `key` (the row guess of the select: Bindings::getGuess), or null
+  /// when `must` is false and it is not a set or lacks the key; the caller forces the row's value.
+  const Attr *selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess, bool must = true);
   /// Nix's getAttr: the row, or "attribute 'x' missing" with the context as its frame and no position.
   const Attr *getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx);
   void copyContext(const Value &v, NixStringContext &ctx);

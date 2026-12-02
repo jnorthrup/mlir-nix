@@ -1707,15 +1707,16 @@ Symbol EvalState::pathSymbol(const nixfe::Name &comp, Node *const *dyn, unsigned
   return symbolOfString(forceStringNoCtx(*lookupForced(env, dyn[nextDyn++]), at, "while evaluating an attribute name"));
 }
 
-Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess) {
+const Attr *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess, bool must) {
   forceValue(base, pos);
-  if (base.type != VType::Attrs)
+  if (base.type != VType::Attrs) {
+    if (!must) return nullptr;
     throwTypeError("a set", base, pos, "while selecting an attribute");
-  if (const Attr *attr = base.attrs->getGuess(key, guess)) return attr->value;
-  throwAttrMissing(symbols[key], pos);
+  }
+  const Attr *attr = base.attrs->getGuess(key, guess);
+  if (!attr && must) throwAttrMissing(symbols[key], pos);
+  return attr;
 }
-
-Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos) { uint32_t row = 0; return selectField(base, key, pos, row); }
 
 const Attr *EvalState::getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx) {
   if (const Attr *a = attrs->get(name)) return a;
@@ -1750,32 +1751,43 @@ void evalApply(EvalState &st, Node *n, Frame *env, Value &out) {
   st.callFunction(*f, na, args, out, n->pos());
 }
 
+// Nix's ExprSelect frame on any error after an attribute was found (its pos2): "while evaluating the attribute 'a.b'", the
+// whole path (a computed name by its value), at the last attribute found; none in derivation-internal.nix
+[[gnu::cold, gnu::noinline]] static void selectFrame(EvalState &st, EvalError &e, nd::SelectOp sel, Node *const *dyn, Frame *env, PosPtr at) {
+  auto f = nd::decodePos(at);
+  if (!f || f->file == "«nix-internal»/derivation-internal.nix") return;
+  cp::Text path;
+  unsigned k = 0, i = 0;
+  for (const nixfe::Name &comp : sel.getPath()) {
+    Value *v = comp.isNull() ? st.lookup(env, dyn[k++]) : nullptr;
+    path.put(i++ ? "." : "").put(!v ? comp.str() : v->type == VType::String ? llvm::StringRef(v->sv()) : llvm::StringRef("\"${...}\""));
+  }
+  e.addTrace(at, cp::cat("while evaluating the attribute '", path, "'"));
+}
+
 void evalSelect(EvalState &st, Node *n, Frame *env, Value &out) {
   Node **x = n->operands;
   PosPtr pos = n->pos();
   Node *const *dyn = x + 1;
   Node *def = n->flags & Node::kDefault ? x[1 + n->nDyn] : nullptr;
-  bool dynamic = n->nDyn != 0;
   Value tb;
-  Value *cur = dynamic ? st.lookup(env, x[0]) : &st.operand(env, x[0], tb);
+  Value *cur = n->nDyn ? st.lookup(env, x[0]) : &st.operand(env, x[0], tb);
   unsigned nextDyn = 0;
-  bool first = true; // the first name has the node's row guess
+  uint32_t other = 0; // the first name has the node's row guess
   auto sel = cast<nd::SelectOp>(n->def);
-  for (const nixfe::Name &comp : sel.getPath()) {
-    Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos, sel.getDynPos());
-    if (!def) {
-      cur = first ? st.selectField(*cur, sym, pos, n->rowGuess) : st.selectField(*cur, sym, pos);
-      first = false;
-      continue;
+  const Attr *found = nullptr; // Nix's pos2: the last attribute found
+  try {
+    for (const nixfe::Name &comp : sel.getPath()) {
+      Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos, sel.getDynPos());
+      const Attr *a = st.selectField(*cur, sym, pos, found ? other : n->rowGuess, !def);
+      if (!a) return copyFrom(st, st.lookupImpl(env, def, true), out, pos);
+      cur = (found = a)->value;
     }
-    st.forceValue(*cur, pos);
-    if (cur->type != VType::Attrs) return copyFrom(st, st.lookupImpl(env, def, true), out, pos);
-    const Attr *a = first ? cur->attrs->getGuess(sym, n->rowGuess) : cur->attrs->get(sym);
-    first = false;
-    if (!a) return copyFrom(st, st.lookupImpl(env, def, true), out, pos);
-    cur = a->value;
+    copyFrom(st, cur, out, found->pos ? st.positionOf(*found) : pos); // Nix forces the value at pos2
+  } catch (EvalError &e) {
+    if (found && found->pos) selectFrame(st, e, sel, dyn, env, st.positionOf(*found));
+    throw;
   }
-  copyFrom(st, cur, out, pos);
 }
 
 // Nix's evalBool: a condition's or operand's context goes on any error its evaluation throws, not only on its type error
@@ -1810,16 +1822,14 @@ void evalHasAttr(EvalState &st, Node *n, Frame *env, Value &out) {
   Value tb;
   Value *cur = n->nDyn ? st.lookup(env, x[0]) : &st.operand(env, x[0], tb);
   unsigned nextDyn = 0;
-  bool first = true; // the first name has the node's row guess
+  uint32_t other = 0, *guess = &n->rowGuess; // the first name has the node's row guess
   auto has = cast<nd::HasAttrOp>(n->def);
   for (const nixfe::Name &comp : has.getPath()) {
-    st.forceValue(*cur, pos);
+    st.forceValue(*cur, pos); // Nix's order: the set, then the name
     Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos, has.getDynPos());
-    if (cur->type != VType::Attrs) return st.mkBool(out, false);
-    const Attr *a = first ? cur->attrs->getGuess(sym, n->rowGuess) : cur->attrs->get(sym);
-    first = false;
+    const Attr *a = st.selectField(*cur, sym, pos, *guess, false);
     if (!a) return st.mkBool(out, false);
-    cur = a->value;
+    cur = a->value, guess = &other;
   }
   st.mkBool(out, true);
 }
