@@ -406,8 +406,7 @@ int64_t nixev_ts_flake_unparse(const int64_t *ents, int64_t n, char *into, int64
 // the bytes in `out`; the entry asks for more room with -(need) - 2 and refuses a reference with -1, its words in `out`.
 static void parseFlakeRef(EvalState &st, std::string_view ref, Value &v, PosPtr pos) {
   composite::Text out;
-  composite::MutableSeries<int64_t> recs;
-  recs.resize((ref.size() + 8) * 6);
+  composite::MutableSeries<int64_t> recs((ref.size() + 8) * 6);
   int64_t r, cap = 4 * int64_t(ref.size()) + 128;
   do {
     out.resize(size_t(cap));
@@ -438,20 +437,19 @@ static void flakeRefToString(EvalState &st, Value &arg, Value &v, PosPtr pos) {
     if (x.type == VType::Int && x.integer < 0)
       throw EvalError(composite::cat("negative value given for flake ref attr ", k, ": ", x.integer), pos);
     if (x.type != VType::String && x.type != VType::Int && x.type != VType::Bool)
-      throw EvalError(composite::cat("flake reference attribute sets may only contain integers, Booleans, and strings, but attribute '",
-                                     k, "' is ", EvalState::showType(x)),
-                      pos);
+      throw EvalError(composite::cat("flake reference attribute sets may only contain integers, Booleans, and strings, but attribute '", k, "' is ", EvalState::showType(x)), pos);
     std::string_view s = x.type == VType::String ? x.sv() : std::string_view();
     int64_t kind = x.type == VType::String ? 0 : x.type == VType::Int ? 1 : 2;
-    int64_t row[5] = {(int64_t)k.data(), int64_t(k.size()), (int64_t)s.data(), kind == 0 ? int64_t(s.size()) : kind == 1 ? x.integer : int64_t(x.boolean), kind};
-    for (int64_t w : row) ents.append(w);
+    for (int64_t w : {(int64_t)k.data(), int64_t(k.size()), (int64_t)s.data(), kind == 0 ? int64_t(s.size()) : kind == 1 ? x.integer : int64_t(x.boolean), kind}) ents.append(w);
     cap += 3 * int64_t(k.size() + s.size()) + 45;
   }
   composite::Text res;
   res.resize(size_t(cap));
   int64_t r = nixev_ts_flake_unparse(ents.data(), int64_t(ents.size() / 5), res.begin(), cap);
   if (r == -1) throw EvalError("'type' attribute to specify input scheme is required but not provided", pos); // Input::fromAttrs
-  if (r < 0) throw EvalError(composite::cat("unsupported flake reference type '", res.substr(0, size_t(-r - 2)), "'"), pos);
+  if (r == -2) // an unsupported scheme's input, as Nix's Input::toURL shows it (attrsToJSON)
+    throw EvalError(composite::cat("cannot show unsupported input '", [&] { JsonOut j; NixStringContext c; return st.printValueAsJSON(j, arg, true, c, false, pos), composite::Text(j.view()); }(), "'"), pos);
+  if (r < 0) throw EvalError(res.substr(0, size_t(-r - 3)), pos); // the scheme's own refusal, Nix's words (FlakeRefOps.mlir's fr_check)
   res.truncate(size_t(r));
   st.mkString(v, res);
 }

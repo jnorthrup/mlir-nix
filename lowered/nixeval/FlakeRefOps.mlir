@@ -38,13 +38,15 @@
 !pm = memref<?xi64>
 !d = !llvm.struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>
 
-memref.global "private" constant @fr_blob : memref<511xi8> = dense<"0x6769746875626769746C6162736F75726365687574706174686769742B68672B74617262616C6C2B66696C652B68747470687474707366696C65666C616B656D657263757269616C74617262616C6C696E646972656374747970656F776E65727265706F75726C69647265767265666469726E617248617368726576436F756E746C6173744D6F6469666965647375626D6F64756C65737368616C6C6F77616C6C526566736578706F727449676E6F72656C6673766572696679436F6D6D697474727565312E7A69702E7461722E74677A2E7461722E677A2E7461722E787A2E7461722E627A322E7461722E7A737468676769743F263D3A2F2B666C616B65207265666572656E6365202727206973206E6F7420616E206162736F6C7574652070617468756E657870656374656420667261676D656E7420272720696E20666C616B65207265666572656E63652027696E20666C616B652055524C2027666C616B653A272C202727206973206E6F74206120636F6D6D6974206861736827206973206E6F742061206272616E63682F746167206E616D6527206973206E6F74206120636F6D6D69742068617368206F72206272616E63682F746167206E616D654769744875622055524C2027666C616B653A2720697320696E76616C6964696E70757420272720697320756E737570706F7274656427686F73742E6C6F636B">
-memref.global "private" constant @fr_off : memref<66xi32> = dense<[0, 6, 12, 21, 25, 29, 32, 40, 45, 49, 54, 58, 63, 72, 79, 87, 91, 96, 100, 103, 105, 108, 111, 114, 121, 129, 141, 151, 158, 165, 177, 180, 192, 196, 197, 201, 205, 209, 216, 223, 231, 239, 241, 244, 245, 246, 247, 248, 249, 250, 267, 292, 313, 335, 355, 359, 381, 407, 448, 466, 478, 485, 501, 502, 502, 506]>
-memref.global "private" constant @fr_len : memref<66xi32> = dense<[6, 6, 9, 4, 4, 3, 8, 5, 4, 5, 4, 5, 9, 7, 8, 4, 5, 4, 3, 2, 3, 3, 3, 7, 8, 12, 10, 7, 7, 12, 3, 12, 4, 1, 4, 4, 4, 7, 7, 8, 8, 2, 3, 1, 1, 1, 1, 1, 1, 17, 25, 21, 22, 20, 4, 22, 26, 41, 18, 12, 7, 16, 1, 0, 4, 5]>
+memref.global "private" constant @fr_blob : memref<679xi8> = dense<"0x6769746875626769746C6162736F75726365687574706174686769742B68672B74617262616C6C2B66696C652B68747470687474707366696C65666C616B656D657263757269616C74617262616C6C696E646972656374747970656F776E65727265706F75726C69647265767265666469726E617248617368726576436F756E746C6173744D6F6469666965647375626D6F64756C65737368616C6C6F77616C6C526566736578706F727449676E6F72656C6673766572696679436F6D6D697474727565312E7A69702E7461722E74677A2E7461722E677A2E7461722E787A2E7461722E627A322E7461722E7A737468676769743F263D3A2F2B666C616B65207265666572656E6365202727206973206E6F7420616E206162736F6C7574652070617468756E657870656374656420667261676D656E7420272720696E20666C616B65207265666572656E63652027696E20666C616B652055524C2027666C616B653A272C202727206973206E6F74206120636F6D6D6974206861736827206973206E6F742061206272616E63682F746167206E616D6527206973206E6F74206120636F6D6D69742068617368206F72206272616E63682F746167206E616D654769744875622055524C2027666C616B653A2720697320696E76616C6964696E70757420272720697320756E737570706F7274656427686F73742E6C6F636B747265654861736866616B656E616D656469727479526576646972747953686F72745265766B6579747970657075626C69634B65797075626C69634B657973756E7061636B696E70757420617474726962757465202727206973206D697373696E6727206E6F7420737570706F7274656420627920736368656D65202727206973206E6F7420612076616C696420666C616B6520494468617368202727206973206E6F7420535249">
+memref.global "private" constant @fr_off : memref<81xi32> = dense<[0, 6, 12, 21, 25, 29, 32, 40, 45, 49, 54, 58, 63, 72, 79, 87, 91, 96, 100, 103, 105, 108, 111, 114, 121, 129, 141, 151, 158, 165, 177, 180, 192, 196, 197, 201, 205, 209, 216, 223, 231, 239, 241, 244, 245, 246, 247, 248, 249, 250, 267, 292, 313, 335, 355, 359, 381, 407, 448, 466, 478, 485, 501, 502, 502, 506, 511, 519, 523, 527, 535, 548, 555, 564, 574, 580, 597, 609, 636, 661, 667]>
+memref.global "private" constant @fr_len : memref<81xi32> = dense<[6, 6, 9, 4, 4, 3, 8, 5, 4, 5, 4, 5, 9, 7, 8, 4, 5, 4, 3, 2, 3, 3, 3, 7, 8, 12, 10, 7, 7, 12, 3, 12, 4, 1, 4, 4, 4, 7, 7, 8, 8, 2, 3, 1, 1, 1, 1, 1, 1, 17, 25, 21, 22, 20, 4, 22, 26, 41, 18, 12, 7, 16, 1, 0, 4, 5, 8, 4, 4, 8, 13, 7, 9, 10, 6, 17, 12, 27, 25, 6, 12]>
 memref.global "private" constant @fr_enc : memref<1024xi8> = dense<"0x002530300125303102253032032530330425303405253035062530360725303708253038092530390A2530410B2530420C2530430D2530440E2530450F253046102531301125313112253132132531331425313415253135162531361725313718253138192531391A2531411B2531421C2531431D2531441E2531451F253146202532302125323122253232232532332425323425253235262532362725323728253238292532392A2532412B2532422C2532432D2532442E2532452F253246302533303125333132253332332533333425333435253335362533363725333738253338392533393A2533413B2533423C2533433D2533443E2533453F253346402534304125343142253432432534334425343445253435462534364725343748253438492534394A2534414B2534424C2534434D2534444E2534454F253446502535305125353152253532532535335425353455253535562535365725353758253538592535395A2535415B2535425C2535435D2535445E2535455F253546602536306125363162253632632536336425363465253635662536366725363768253638692536396A2536416B2536426C2536436D2536446E2536456F253646702537307125373172253732732537337425373475253735762537367725373778253738792537397A2537417B2537427C2537437D2537447E2537457F253746802538308125383182253832832538338425383485253835862538368725383788253838892538398A2538418B2538428C2538438D2538448E2538458F253846902539309125393192253932932539339425393495253935962539369725393798253938992539399A2539419B2539429C2539439D2539449E2539459F253946A0254130A1254131A2254132A3254133A4254134A5254135A6254136A7254137A8254138A9254139AA254141AB254142AC254143AD254144AE254145AF254146B0254230B1254231B2254232B3254233B4254234B5254235B6254236B7254237B8254238B9254239BA254241BB254242BC254243BD254244BE254245BF254246C0254330C1254331C2254332C3254333C4254334C5254335C6254336C7254337C8254338C9254339CA254341CB254342CC254343CD254344CE254345CF254346D0254430D1254431D2254432D3254433D4254434D5254435D6254436D7254437D8254438D9254439DA254441DB254442DC254443DD254444DE254445DF254446E0254530E1254531E2254532E3254533E4254534E5254535E6254536E7254537E8254538E9254539EA254541EB254542EC254543ED254544EE254545EF254546F0254630F1254631F2254632F3254633F4254634F5254635F6254636F7254637F8254638F9254639FA254641FB254642FC254643FD254644FE254645FF254646">
 memref.global "private" constant @fr_keep : memref<256xi8> = dense<"0x07000000000000000000000000000000000000000000000000000000000000000001000001000001010101010107070507070707070707070707050100010000010707070707070707070707070707070707070707070707070707000000000700070707070707070707070707070707070707070707070707070700000007000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000">
 memref.global "private" constant @fr_pow : memref<19xi64> = dense<[1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000]>
 memref.global "private" constant @fr_cls : memref<256xi8> = dense<[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, -64, -64, -128, -64, -64, -64, -64, -64, -64, 64, -24, -64, -22, -24, 72, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, 64, -64, -128, -64, -128, 64, -52, -1, -1, -1, -1, -1, -1, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, 0, 0, -128, 64, -54, -128, -1, -1, -1, -1, -1, -1, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -17, -128, -128, -128, 64, 0, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128]>
+memref.global "private" constant @fr_aw : memref<26xi32> = dense<[16, 17, 64, 66, 21, 20, 23, 25, 24, 3, 67, 18, 19, 27, 26, 30, 29, 28, 69, 70, 31, 71, 72, 73, 68, 74]>
+memref.global "private" constant @fr_am : memref<26xi8> = dense<[1, 1, 1, 1, 45, 63, 63, 23, 30, 2, 2, 28, 32, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 28, 16]>
 
 // the descriptor of n cells at p (i8 and i64 cells share the struct)
 func.func private @fr_desc(%p: !llvm.ptr, %n: i64) -> !d {
@@ -161,10 +163,10 @@ func.func private @fr_find(%xs: !s, %from: index, %to: index, %c: i8) -> index {
 
 // the (start, length) of word id in the blob
 func.func private @fr_word(%id: index) -> (index, index) {
-  %og = memref.get_global @fr_off : memref<66xi32>
-  %offs = trikeshed.text %og : memref<66xi32> -> !s32
-  %lg = memref.get_global @fr_len : memref<66xi32>
-  %lens = trikeshed.text %lg : memref<66xi32> -> !s32
+  %og = memref.get_global @fr_off : memref<81xi32>
+  %offs = trikeshed.text %og : memref<81xi32> -> !s32
+  %lg = memref.get_global @fr_len : memref<81xi32>
+  %lens = trikeshed.text %lg : memref<81xi32> -> !s32
   %o = trikeshed.at %offs[%id] : !s32, index -> i32
   %l = trikeshed.at %lens[%id] : !s32, index -> i32
   %oi = arith.index_cast %o : i32 to index
@@ -178,8 +180,8 @@ func.func private @fr_is(%xs: !s, %from: index, %len: index, %id: index) -> i1 {
   %w:2 = func.call @fr_word(%id) : (index) -> (index, index)
   %eqlen = arith.cmpi eq, %len, %w#1 : index
   %r = scf.if %eqlen -> (i1) {
-    %g = memref.get_global @fr_blob : memref<511xi8>
-    %b = trikeshed.text %g : memref<511xi8> -> !s
+    %g = memref.get_global @fr_blob : memref<679xi8>
+    %b = trikeshed.text %g : memref<679xi8> -> !s
     %wd = trikeshed.slice %b[%w#0, %w#1] : !s -> !s
     %x = trikeshed.slice %xs[%from, %len] : !s -> !s
     %c = trikeshed.compare %x, %wd unsigned : !s, !s
@@ -352,8 +354,8 @@ func.func private @fr_copy(%xs: !s, %from: index, %len: index, %om: !m, %at: ind
 
 // word id drained at `at` in out; returns the end
 func.func private @fr_putw(%id: index, %om: !m, %at: index) -> index {
-  %g = memref.get_global @fr_blob : memref<511xi8>
-  %b = trikeshed.text %g : memref<511xi8> -> !s
+  %g = memref.get_global @fr_blob : memref<679xi8>
+  %b = trikeshed.text %g : memref<679xi8> -> !s
   %w:2 = func.call @fr_word(%id) : (index) -> (index, index)
   %r = func.call @fr_copy(%b, %w#0, %w#1, %om, %at) : (!s, index, index, !m, index) -> index
   return %r : index
@@ -1483,6 +1485,208 @@ func.func @nixev_ts_flake_parse(%p: !llvm.ptr, %n: i64, %out: !llvm.ptr, %cap: i
   return %r : i64
 }
 
+// Input::fromAttrs' and the scheme's checks before a reference is written (flakeRefToString), in Nix's order: the first
+// attribute (in key order) the scheme's allowedAttrs lacks, a required attribute missing (github-like owner then repo,
+// path path, git/hg/tarball/file url, indirect id), an indirect id that is no flake id, and toURL's narHash parse for
+// github-like and tarball/file (an SRI hash: "algo-..."). fr_aw / fr_am: each attribute word and the schemes allowing it
+// as bits (1 github-like, 2 path, 4 git, 8 hg, 16 tarball/file, 32 indirect); type and dir are always allowed (dir is
+// FlakeRef::fromAttrs' own).
+
+// whether entry e's key is an attribute the scheme bit allows
+func.func private @fr_allowed(%em: !m64, %e: index, %bit: i8) -> i1 {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %rows = arith.constant 26 : index
+  %z8 = arith.constant 0 : i8
+  %wtype = arith.constant 15 : index
+  %wdir = arith.constant 22 : index
+  %ag = memref.get_global @fr_aw : memref<26xi32>
+  %aw = trikeshed.text %ag : memref<26xi32> -> !s32
+  %mg = memref.get_global @fr_am : memref<26xi8>
+  %am = trikeshed.text %mg : memref<26xi8> -> !s
+  %t = func.call @fr_ekeyis(%em, %e, %wtype) : (!m64, index, index) -> i1
+  %d = func.call @fr_ekeyis(%em, %e, %wdir) : (!m64, index, index) -> i1
+  %base = arith.ori %t, %d : i1
+  %r = scf.for %j = %z to %rows step %one iter_args(%acc = %base) -> (i1) {
+    %w32 = trikeshed.at %aw[%j] : !s32, index -> i32
+    %w = arith.index_cast %w32 : i32 to index
+    %m = trikeshed.at %am[%j] : !s, index -> i8
+    %is = func.call @fr_ekeyis(%em, %e, %w) : (!m64, index, index) -> i1
+    %b = arith.andi %m, %bit : i8
+    %ok = arith.cmpi ne, %b, %z8 : i8
+    %both = arith.andi %is, %ok : i1
+    %o = arith.ori %acc, %both : i1
+    scf.yield %o : i1
+  }
+  return %r : i1
+}
+
+// a message at `into`: word a, the xl bytes at xp, word b, the yl bytes at yp, word c (63 is the empty word); returns
+// -(its length) - 3, which the bridge throws
+func.func private @fr_msg(%into: !llvm.ptr, %cap: i64, %a: index, %xp: i64, %xl: i64, %b: index, %yp: i64, %yl: i64, %c: index) -> i64 {
+  %z64 = arith.constant 0 : i64
+  %m3 = arith.constant -3 : i64
+  %bg = memref.get_global @fr_blob : memref<679xi8>
+  %blob = trikeshed.text %bg : memref<679xi8> -> !s
+  %wa:2 = func.call @fr_word(%a) : (index) -> (index, index)
+  %wb:2 = func.call @fr_word(%b) : (index) -> (index, index)
+  %wc:2 = func.call @fr_word(%c) : (index) -> (index, index)
+  %pa = trikeshed.slice %blob[%wa#0, %wa#1] : !s -> !s
+  %pb = trikeshed.slice %blob[%wb#0, %wb#1] : !s -> !s
+  %pc = trikeshed.slice %blob[%wc#0, %wc#1] : !s -> !s
+  %xa = llvm.inttoptr %xp : i64 to !llvm.ptr
+  %xd = func.call @fr_desc(%xa, %xl) : (!llvm.ptr, i64) -> !d
+  %xm = builtin.unrealized_conversion_cast %xd : !d to !m
+  %xs = builtin.unrealized_conversion_cast %xm : !m to !s
+  %ya = llvm.inttoptr %yp : i64 to !llvm.ptr
+  %yd = func.call @fr_desc(%ya, %yl) : (!llvm.ptr, i64) -> !d
+  %ym = builtin.unrealized_conversion_cast %yd : !d to !m
+  %ys = builtin.unrealized_conversion_cast %ym : !m to !s
+  %all = trikeshed.combine %pa, %xs, %pb, %ys, %pc : !s, !s, !s, !s, !s -> !s
+  %od = func.call @fr_desc(%into, %cap) : (!llvm.ptr, i64) -> !d
+  %om = builtin.unrealized_conversion_cast %od : !d to !m
+  %end = trikeshed.drain %all, %om : !s, !m -> index
+  %e64 = arith.index_cast %end : index to i64
+  %neg = arith.subi %z64, %e64 : i64
+  %r = arith.addi %neg, %m3 : i64
+  return %r : i64
+}
+
+// 0 when the reference passes the checks, else fr_msg's -(L) - 3 with Nix's words at `into`
+func.func private @fr_check(%em: !m64, %vw: !pm, %n: index, %into: !llvm.ptr, %cap: i64, %tp: i64, %tl: i64, %cls: i64, %bit: i8) -> i64 {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %z64 = arith.constant 0 : i64
+  %one64 = arith.constant 1 : i64
+  %c2 = arith.constant 2 : i64
+  %c4 = arith.constant 4 : i64
+  %z32 = arith.constant 0 : i32
+  %b1 = arith.constant 1 : i8
+  %b2 = arith.constant 2 : i8
+  %b16 = arith.constant 16 : i8
+  %dash = arith.constant 45 : i8
+  %false = arith.constant false
+  %true = arith.constant true
+  %wpath = arith.constant 3 : index
+  %wowner = arith.constant 16 : index
+  %wrepo = arith.constant 17 : index
+  %wurl = arith.constant 18 : index
+  %wid = arith.constant 19 : index
+  %wnar = arith.constant 23 : index
+  %wq = arith.constant 62 : index
+  %wnone = arith.constant 63 : index
+  %wia = arith.constant 75 : index
+  %wmiss = arith.constant 76 : index
+  %wnsup = arith.constant 77 : index
+  %wnid = arith.constant 78 : index
+  %whash = arith.constant 79 : index
+  %wsri = arith.constant 80 : index
+  %dflt = llvm.ptrtoint %into : !llvm.ptr to i64
+  // the first attribute, in key order, the scheme does not allow
+  %best = scf.for %e = %z to %n step %one iter_args(%bst = %n) -> (index) {
+    %ok = func.call @fr_allowed(%em, %e, %bit) : (!m64, index, i8) -> i1
+    %r = scf.if %ok -> (index) {
+      scf.yield %bst : index
+    } else {
+      %none = arith.cmpi eq, %bst, %n : index
+      %r2 = scf.if %none -> (index) {
+        scf.yield %e : index
+      } else {
+        %ka:2 = func.call @fr_ekey(%em, %e) : (!m64, index) -> (i64, i64)
+        %kb:2 = func.call @fr_ekey(%em, %bst) : (!m64, index) -> (i64, i64)
+        %pa = llvm.inttoptr %ka#0 : i64 to !llvm.ptr
+        %pb = llvm.inttoptr %kb#0 : i64 to !llvm.ptr
+        %da = func.call @fr_desc(%pa, %ka#1) : (!llvm.ptr, i64) -> !d
+        %db = func.call @fr_desc(%pb, %kb#1) : (!llvm.ptr, i64) -> !d
+        %ma = builtin.unrealized_conversion_cast %da : !d to !m
+        %mb = builtin.unrealized_conversion_cast %db : !d to !m
+        %xa = builtin.unrealized_conversion_cast %ma : !m to !s
+        %xb = builtin.unrealized_conversion_cast %mb : !m to !s
+        %c = trikeshed.compare %xa, %xb unsigned : !s, !s
+        %lt = arith.cmpi slt, %c, %z32 : i32
+        %s = arith.select %lt, %e, %bst : index
+        scf.yield %s : index
+      }
+      scf.yield %r2 : index
+    }
+    scf.yield %r : index
+  }
+  %bad1 = arith.cmpi ult, %best, %n : index
+  %r = scf.if %bad1 -> (i64) {
+    %k:2 = func.call @fr_ekey(%em, %best) : (!m64, index) -> (i64, i64)
+    %x = func.call @fr_msg(%into, %cap, %wia, %k#0, %k#1, %wnsup, %tp, %tl, %wq) : (!llvm.ptr, i64, index, i64, i64, index, i64, i64, index) -> i64
+    scf.yield %x : i64
+  } else {
+    %is1 = arith.cmpi eq, %cls, %one64 : i64
+    %is2 = arith.cmpi eq, %cls, %c2 : i64
+    %is4 = arith.cmpi eq, %cls, %c4 : i64
+    %ow = func.call @fr_ekeyfind(%em, %n, %wowner) : (!m64, index, index) -> index
+    %hasow = arith.cmpi ult, %ow, %n : index
+    %w1 = arith.select %hasow, %wrepo, %wowner : index
+    %wa = arith.select %is4, %wid, %wurl : index
+    %wb = arith.select %is2, %wpath, %wa : index
+    %need = arith.select %is1, %w1, %wb : index
+    %f = func.call @fr_ekeyfind(%em, %n, %need) : (!m64, index, index) -> index
+    %missing = arith.cmpi eq, %f, %n : index
+    %r2 = scf.if %missing -> (i64) {
+      %np:2 = func.call @fr_wptr(%need) : (index) -> (i64, i64)
+      %x = func.call @fr_msg(%into, %cap, %wia, %np#0, %np#1, %wmiss, %z64, %z64, %wnone) : (!llvm.ptr, i64, index, i64, i64, index, i64, i64, index) -> i64
+      scf.yield %x : i64
+    } else {
+      // an indirect id: [a-zA-Z][a-zA-Z0-9_-]* (fr_cls bits 1 and 2)
+      %iv:2 = func.call @fr_take(%em, %vw, %n, %wid, %dflt) : (!m64, !pm, index, index, i64) -> (i64, i64)
+      %ia = llvm.inttoptr %iv#0 : i64 to !llvm.ptr
+      %idd = func.call @fr_desc(%ia, %iv#1) : (!llvm.ptr, i64) -> !d
+      %idm = builtin.unrealized_conversion_cast %idd : !d to !m
+      %ids = builtin.unrealized_conversion_cast %idm : !m to !s
+      %il = arith.index_cast %iv#1 : i64 to index
+      %has1 = arith.cmpi ugt, %il, %z : index
+      %idok = scf.if %has1 -> (i1) {
+        %lead = func.call @fr_has(%ids, %z, %b1) : (!s, index, i8) -> i1
+        %sp = func.call @fr_span(%ids, %one, %il, %b2) : (!s, index, index, i8) -> index
+        %all = arith.cmpi eq, %sp, %il : index
+        %ok = arith.andi %lead, %all : i1
+        scf.yield %ok : i1
+      } else {
+        scf.yield %false : i1
+      }
+      %idbad0 = arith.xori %idok, %true : i1
+      %idbad = arith.andi %is4, %idbad0 : i1
+      %r3 = scf.if %idbad -> (i64) {
+        %x = func.call @fr_msg(%into, %cap, %wq, %iv#0, %iv#1, %wnid, %z64, %z64, %wnone) : (!llvm.ptr, i64, index, i64, i64, index, i64, i64, index) -> i64
+        scf.yield %x : i64
+      } else {
+        // toURL's narHash for github-like and tarball/file: an SRI hash has its algorithm before a '-'
+        %nv:2 = func.call @fr_take(%em, %vw, %n, %wnar, %dflt) : (!m64, !pm, index, index, i64) -> (i64, i64)
+        %na = llvm.inttoptr %nv#0 : i64 to !llvm.ptr
+        %nd = func.call @fr_desc(%na, %nv#1) : (!llvm.ptr, i64) -> !d
+        %nm = builtin.unrealized_conversion_cast %nd : !d to !m
+        %ns = builtin.unrealized_conversion_cast %nm : !m to !s
+        %nl = arith.index_cast %nv#1 : i64 to index
+        %dp = func.call @fr_find(%ns, %z, %nl, %dash) : (!s, index, index, i8) -> index
+        %nodash = arith.cmpi eq, %dp, %nl : index
+        %nonempty = arith.cmpi ugt, %nl, %z : index
+        %bb = arith.andi %bit, %b16 : i8
+        %isB = arith.cmpi ne, %bb, %b16 : i8
+        %isB2 = arith.xori %isB, %true : i1
+        %gb = arith.ori %is1, %isB2 : i1
+        %t1 = arith.andi %gb, %nonempty : i1
+        %sribad = arith.andi %t1, %nodash : i1
+        %r4 = scf.if %sribad -> (i64) {
+          %x = func.call @fr_msg(%into, %cap, %whash, %nv#0, %nv#1, %wsri, %z64, %z64, %wnone) : (!llvm.ptr, i64, index, i64, i64, index, i64, i64, index) -> i64
+          scf.yield %x : i64
+        } else {
+          scf.yield %z64 : i64
+        }
+        scf.yield %r4 : i64
+      }
+      scf.yield %r3 : i64
+    }
+    scf.yield %r2 : i64
+  }
+  return %r : i64
+}
+
 //===----------------------------------------------------------------------===//
 // flakeRefToString
 //===----------------------------------------------------------------------===//
@@ -1524,8 +1728,8 @@ func.func private @fr_digits(%x: i64, %dst: !llvm.ptr) -> i64 {
 
 // the address of word id in the blob, and its length
 func.func private @fr_wptr(%id: index) -> (i64, i64) {
-  %g = memref.get_global @fr_blob : memref<511xi8>
-  %base = memref.extract_aligned_pointer_as_index %g : memref<511xi8> -> index
+  %g = memref.get_global @fr_blob : memref<679xi8>
+  %base = memref.extract_aligned_pointer_as_index %g : memref<679xi8> -> index
   %w:2 = func.call @fr_word(%id) : (index) -> (index, index)
   %at = arith.addi %base, %w#0 : index
   %at64 = arith.index_cast %at : index to i64
@@ -1591,7 +1795,7 @@ func.func private @fr_take(%em: !m64, %vw: !pm, %n: index, %id: index, %dflt: i6
   return %r#0, %r#1 : i64, i64
 }
 
-// the reference's text, once the type is one of the five kinds (cls 1 github-like, 2 path, 3 git/mercurial/tarball/
+// the reference's text, once the type is one of the five kinds (cls 1 github-like, 2 path, 3 git/hg/tarball/
 // file, 4 indirect): one combine of the head's pieces (each 0 bytes when the kind has none) and the remaining
 // attributes' query, drained once.  Encoding is per byte a slice of fr_enc (the byte itself, or "%XY"), chosen by the
 // keep set's bit: 1 path/owner/repo/ref, 2 a query key, 4 a query value.
@@ -1700,29 +1904,30 @@ func.func private @fr_compose(%em: !m64, %vw: !pm, %n: index, %into: !llvm.ptr, 
     scf.yield %cnt2 : i64
   }
   // the tables
-  %bg = memref.get_global @fr_blob : memref<511xi8>
-  %blob = trikeshed.text %bg : memref<511xi8> -> !s
+  %bg = memref.get_global @fr_blob : memref<679xi8>
+  %blob = trikeshed.text %bg : memref<679xi8> -> !s
   %eg = memref.get_global @fr_enc : memref<1024xi8>
   %enc = trikeshed.text %eg : memref<1024xi8> -> !s
   %kg = memref.get_global @fr_keep : memref<256xi8>
   %keep = trikeshed.text %kg : memref<256xi8> -> !s
-  // P1 the type word: the type itself (github-like; git/tarball/file), or "path", "hg", "flake"
+  // P1 the type word: the type itself (github-like; git/hg), or "path", "flake"; none for tarball/file (bare: Nix's
+  // toURL is the url itself)
   %w24 = arith.select %is4, %wflake, %whg : index
   %wid1 = arith.select %is2, %wpath, %w24 : index
-  %merc3 = arith.andi %is3, %merc : i1
-  %u24 = arith.ori %is2, %is4 : i1
-  %useword = arith.ori %u24, %merc3 : i1
+  %useword = arith.ori %is2, %is4 : i1
   %wd:2 = func.call @fr_wptr(%wid1) : (index) -> (i64, i64)
   %p1p = arith.select %useword, %wd#0, %tp : i64
-  %p1l = arith.select %useword, %wd#1, %tl : i64
+  %p1l0 = arith.select %useword, %wd#1, %tl : i64
+  %p1l = arith.select %merc, %z64, %p1l0 : i64
   %p1a = llvm.inttoptr %p1p : i64 to !llvm.ptr
   %p1d = func.call @fr_desc(%p1a, %p1l) : (!llvm.ptr, i64) -> !d
   %p1m = builtin.unrealized_conversion_cast %p1d : !d to !m
   %p1 = builtin.unrealized_conversion_cast %p1m : !m to !s
-  // P2 ':' or '+'
+  // P2 ':' or '+' (none when bare)
   %sepw = arith.select %is3, %wp, %wc : index
   %sepb:2 = func.call @fr_word(%sepw) : (index) -> (index, index)
-  %p2 = trikeshed.slice %blob[%sepb#0, %one] : !s -> !s
+  %sepn = arith.select %merc, %z, %one : index
+  %p2 = trikeshed.slice %blob[%sepb#0, %sepn] : !s -> !s
   // P3 owner (github-like) or path, encoded
   %a0p = arith.select %is2, %path#0, %dflt : i64
   %a0l = arith.select %is2, %path#1, %z64 : i64
@@ -1905,7 +2110,8 @@ func.func private @fr_compose(%em: !m64, %vw: !pm, %n: index, %into: !llvm.ptr, 
 // flakeRefToString's whole text algebra over the forced attributes: n entries of 5 i64 at ents (key address, key
 // length, value address, value length or the int/bool, kind 0 string / 1 int >= 0 / 2 bool).  The bridge sized
 // `into` (cap bytes) so that its last 21 n bytes hold the ints' digits.  Returns the bytes written, -1 when the type
-// is missing or empty, or -(L) - 2 for an unsupported type whose text (L bytes) is at into.
+// is missing or empty, -2 for an unsupported type, or -(L) - 3 for a scheme's refusal whose L bytes (Nix's words) are
+// at into (fr_check).
 func.func @nixev_ts_flake_unparse(%ents: !llvm.ptr, %n: i64, %into: !llvm.ptr, %cap: i64) -> i64 {
   %z = arith.constant 0 : index
   %one = arith.constant 1 : index
@@ -1926,7 +2132,8 @@ func.func @nixev_ts_flake_unparse(%ents: !llvm.ptr, %n: i64, %into: !llvm.ptr, %
   %w2 = arith.constant 2 : index
   %wpath = arith.constant 3 : index
   %wfile = arith.constant 10 : index
-  %wmerc = arith.constant 12 : index
+  %wmerc = arith.constant 41 : index
+  %mtwo = arith.constant -2 : i64
   %wtar = arith.constant 13 : index
   %wind = arith.constant 14 : index
   %wtype = arith.constant 15 : index
@@ -2000,15 +2207,30 @@ func.func @nixev_ts_flake_unparse(%ents: !llvm.ptr, %n: i64, %into: !llvm.ptr, %
       %a34 = arith.ori %k3, %k4 : i1
       %known = arith.ori %a12, %a34 : i1
       %r3 = scf.if %known -> (i64) {
-        %x = func.call @fr_compose(%em, %vw, %ni, %into, %cap, %tp, %tl, %cls, %km) : (!m64, !pm, index, !llvm.ptr, i64, i64, i64, i64, i1) -> i64
-        scf.yield %x : i64
+        // the scheme's bit for fr_check: 1 github-like, 2 path, 4 git, 8 hg, 16 tarball/file, 32 indirect
+        %u1 = arith.constant 1 : i8
+        %u2 = arith.constant 2 : i8
+        %u4 = arith.constant 4 : i8
+        %u8 = arith.constant 8 : i8
+        %u16 = arith.constant 16 : i8
+        %u32 = arith.constant 32 : i8
+        %s4 = arith.select %k4, %u32, %u16 : i8
+        %s3 = arith.select %km, %u8, %s4 : i8
+        %s2 = arith.select %kg, %u4, %s3 : i8
+        %s1 = arith.select %k2, %u2, %s2 : i8
+        %bit = arith.select %k1, %u1, %s1 : i8
+        %chk = func.call @fr_check(%em, %vw, %ni, %into, %cap, %tp, %tl, %cls, %bit) : (!m64, !pm, index, !llvm.ptr, i64, i64, i64, i64, i8) -> i64
+        %bad = arith.cmpi ne, %chk, %z64 : i64
+        %y = scf.if %bad -> (i64) {
+          scf.yield %chk : i64
+        } else {
+          %x = func.call @fr_compose(%em, %vw, %ni, %into, %cap, %tp, %tl, %cls, %tf) : (!m64, !pm, index, !llvm.ptr, i64, i64, i64, i64, i1) -> i64
+          scf.yield %x : i64
+        }
+        scf.yield %y : i64
       } else {
-        %od = func.call @fr_desc(%into, %tl) : (!llvm.ptr, i64) -> !d
-        %om = builtin.unrealized_conversion_cast %od : !d to !m
-        %e = trikeshed.drain %ts, %om : !s, !m -> index
-        %neg = arith.subi %z64, %tl : i64
-        %st = arith.subi %neg, %two64 : i64
-        scf.yield %st : i64
+        // an unsupported scheme: Input::toURL's refusal, which the bridge words with the attributes' JSON
+        scf.yield %mtwo : i64
       }
       scf.yield %r3 : i64
     }
