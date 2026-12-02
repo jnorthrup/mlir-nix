@@ -30,6 +30,13 @@ mlir::MemRefType seriesBuffer(mlir::Type element);
 /// A fresh buffer of n elements, as a series' buffer (allocated here, freed by --ownership-based-buffer-deallocation).
 mlir::Value newSeriesBuffer(mlir::OpBuilder &b, mlir::Location loc, mlir::Type element, mlir::Value n);
 
+/// The builder words the lowerings share: an index or integer constant, and a buffer's element read or written at an
+/// index or integer (cast signed to an index; Confix's own reads cast unsigned).
+mlir::Value cIndex(mlir::OpBuilder &b, mlir::Location loc, int64_t v);
+mlir::Value cInt(mlir::OpBuilder &b, mlir::Location loc, mlir::Type t, int64_t v);
+mlir::Value load(mlir::OpBuilder &b, mlir::Location loc, mlir::Value buffer, mlir::Value i);
+void store(mlir::OpBuilder &b, mlir::Location loc, mlir::Value v, mlir::Value buffer, mlir::Value i);
+
 /// A dialect whose ops make or read series and cursors adds the patterns that lower them to buffers, with the TypeConverter
 /// of trikeshed-lower-cursors, and marks those ops illegal.
 class CursorLoweringInterface : public mlir::DialectInterface::Base<CursorLoweringInterface> {

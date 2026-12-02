@@ -331,6 +331,19 @@ void EvalState::printStats() {
   uint64_t vals[8]; StatsWin wins[8]; char fbuf[8][32];
   auto V = [&](std::initializer_list<uint64_t> vs) { size_t i = 0; for (uint64_t v : vs) vals[i++] = v; };
   auto F = [&](const char *fmt, std::initializer_list<double> vs) { size_t i = 0; for (double v : vs) { wins[i] = {fbuf[i], (uint64_t)snprintf(fbuf[i], 32, fmt, v)}; ++i; } };
+  struct { uint64_t bandRows = 0, bandBytes = 0, ends = 0, openingEntries = 0, openingBytes = 0, poolRows = 0, poolRowBytes = 0, nameBytes = 0,
+           freeBytes = 0, seenBytes = 0, names = 0, seen = 0, free = 0, minted = 0; } pt; // the per-file pools, in one walk
+  for (auto &p : pools) {
+    if (!p) continue;
+    pt.bandRows += p->bands.rows.size(); pt.bandBytes += uint64_t(p->bands.rows.size()) * (sizeof(::join::TwInt) + 1 + sizeof(::join::TwInt));
+    pt.ends += p->bands.ends.size();
+    pt.openingEntries += p->bands.opening.size(); pt.openingBytes += p->bands.opening.getMemorySize();
+    pt.poolRows += p->rows.size(); pt.poolRowBytes += uint64_t(p->rows.size()) * (sizeof(uint32_t) + sizeof(nixfe::Pos) + sizeof(void *) + sizeof(uint32_t) + sizeof(::join::TwInt) + sizeof(void *));
+    pt.nameBytes += p->nameCol.size() * sizeof(llvm::StringRef), pt.names += p->nameCol.size();
+    pt.freeBytes += p->freeCol.capacity() * sizeof(nixfe::FreeName), pt.free += p->freeCol.size();
+    pt.seenBytes += p->seen.getMemorySize(), pt.seen += p->seen.size();
+    for (nixev::RegionInfo *ri : p->rows.col<nixfe::PoolCol::Body>().view()) pt.minted += ri != nullptr;
+  }
   char room[512];
   auto out = [&](int32_t kind, const StatsRow *rows = nullptr, int64_t nrows = 0) {
     int64_t w = nixev_ts_stats(kind, vals, wins, rows, nrows, room, sizeof room);
@@ -379,20 +392,9 @@ void EvalState::printStats() {
 #endif
   if (!pools.empty()) {
     // What the per-file pools keep for deferred bodies: the Confix band tables, the lambda rows and their names, outside the arena.
-    uint64_t bandRows = 0, bandBytes = 0, ends = 0, openingEntries = 0, openingBytes = 0, poolRows = 0, poolRowBytes = 0, nameBytes = 0, freeBytes = 0, seenBytes = 0;
-    for (auto &p : pools) {
-      if (!p) continue;
-      bandRows += p->bands.rows.size(); bandBytes += uint64_t(p->bands.rows.size()) * (sizeof(::join::TwInt) + 1 + sizeof(::join::TwInt));
-      ends += p->bands.ends.size();
-      openingEntries += p->bands.opening.size(); openingBytes += p->bands.opening.getMemorySize();
-      poolRows += p->rows.size(); poolRowBytes += uint64_t(p->rows.size()) * (sizeof(uint32_t) + sizeof(nixfe::Pos) + sizeof(void *) + sizeof(uint32_t) + sizeof(::join::TwInt) + sizeof(void *));
-      nameBytes += p->nameCol.size() * sizeof(llvm::StringRef);
-      freeBytes += p->freeCol.capacity() * sizeof(nixfe::FreeName);
-      seenBytes += p->seen.getMemorySize();
-    }
     auto mb = [](uint64_t b) { return b / 1048576.0; };
-    V({pools.size(), bandRows, ends, openingEntries, poolRows});
-    F("%.1f", {mb(bandBytes), mb(ends * 4), mb(openingBytes), mb(poolRowBytes), mb(nameBytes), mb(freeBytes), mb(seenBytes)}); out(8);
+    V({pools.size(), pt.bandRows, pt.ends, pt.openingEntries, pt.poolRows});
+    F("%.1f", {mb(pt.bandBytes), mb(pt.ends * 4), mb(pt.openingBytes), mb(pt.poolRowBytes), mb(pt.nameBytes), mb(pt.freeBytes), mb(pt.seenBytes)}); out(8);
   }
   if (nReturns) {
     V({nSonDeadBodies, nBodies, nReturns, nRunDead, nSonDead, nSonWrong});
@@ -462,28 +464,13 @@ void EvalState::printStats() {
   V({total}); out(21);
   V({nUpdMerged, nUpdTop}); out(22);
   F("%.0f", {nsLower / 1e6, nsMint / 1e6}); out(23);
-  if (!pools.empty()) {
-    size_t names = 0, seen = 0, free = 0;
-    for (auto &p : pools) {
-      if (!p) continue;
-      names += p->nameCol.size();
-      seen += p->seen.size();
-      free += p->freeCol.size();
-    }
-    V({names, seen, free}); out(24);
-  }
+  if (!pools.empty()) { V({pt.names, pt.seen, pt.free}); out(24); }
   if (!pools.empty()) {
     // The pools are Cursors: print them by their own column names.  A row is deferred when lowering
     // meets the lambda and drained when its first call mints the body; the rest is what never ran.
-    size_t rows = 0, minted = 0;
-    for (auto &p : pools) {
-      if (!p) continue;
-      rows += p->rows.size();
-      for (nixev::RegionInfo *ri : p->rows.col<nixfe::PoolCol::Body>().view()) minted += ri != nullptr;
-    }
     size_t nm = pools[0]->rows.meta.size();
     for (size_t i = 0; i < nm; i++) wins[i] = {pools[0]->rows.meta[i], strlen(pools[0]->rows.meta[i])};
-    V({pools.size(), rows, minted, rows - minted, nm}); out(25);
+    V({pools.size(), pt.poolRows, pt.minted, pt.poolRows - pt.minted, nm}); out(25);
   }
   auto section = [&](int32_t kind, cp::TextTable<uint64_t> &m) {
     auto g = ranked(m, [](auto &e) { return e.v; });
@@ -1101,34 +1088,23 @@ void EvalState::forceIn(Value &v, PosPtr pos, std::string_view c) {
   try { forceCell(v, pos); } catch (EvalError &e) { e.addTrace(pos, cp::Text(c)); throw; }
 }
 
-int64_t EvalState::forceInt(Value &v, PosPtr pos, std::string_view c) {
-  forceIn(v, pos, c);
-  if (v.type != VType::Int) throwTypeError("an integer", v, pos, c);
-  return v.integer;
+// Nix's force-and-check: forced (with the context on a thunk's error, as Nix's forces have it, but for forceAttrs and
+// forceList, which put it on the type error alone), then the type or Nix's type error
+template <VType T> static Value &forced(EvalState &st, Value &v, PosPtr pos, std::string_view c, const char *expected, bool ctxOnForce = true) {
+  ctxOnForce ? st.forceIn(v, pos, c) : st.forceValue(v, pos);
+  if (v.type != T) st.throwTypeError(expected, v, pos, c);
+  return v;
 }
-
+int64_t EvalState::forceInt(Value &v, PosPtr pos, std::string_view c) { return forced<VType::Int>(*this, v, pos, c, "an integer").integer; }
 double EvalState::forceFloat(Value &v, PosPtr pos, std::string_view c) {
   forceIn(v, pos, c);
   if (v.type == VType::Int) return (double)v.integer;
   if (v.type != VType::Float) throwTypeError("a float", v, pos, c);
   return v.fpoint;
 }
-
-bool EvalState::forceBool(Value &v, PosPtr pos, std::string_view c) {
-  forceIn(v, pos, c);
-  if (v.type != VType::Bool) throwTypeError("a Boolean", v, pos, c);
-  return v.boolean;
-}
-
-void EvalState::forceAttrs(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
-  if (v.type != VType::Attrs) throwTypeError("a set", v, pos, c);
-}
-
-void EvalState::forceList(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
-  if (v.type != VType::List) throwTypeError("a list", v, pos, c);
-}
+bool EvalState::forceBool(Value &v, PosPtr pos, std::string_view c) { return forced<VType::Bool>(*this, v, pos, c, "a Boolean").boolean; }
+void EvalState::forceAttrs(Value &v, PosPtr pos, std::string_view c) { forced<VType::Attrs>(*this, v, pos, c, "a set", false); }
+void EvalState::forceList(Value &v, PosPtr pos, std::string_view c) { forced<VType::List>(*this, v, pos, c, "a list", false); }
 
 void EvalState::forceFunction(Value &v, PosPtr pos, std::string_view c) {
   forceIn(v, pos, c);
@@ -1136,11 +1112,7 @@ void EvalState::forceFunction(Value &v, PosPtr pos, std::string_view c) {
     throwTypeError("a function", v, pos, c);
 }
 
-std::string_view EvalState::forceString(Value &v, PosPtr pos, std::string_view c) {
-  forceIn(v, pos, c);
-  if (v.type != VType::String) throwTypeError("a string", v, pos, c);
-  return v.sv();
-}
+std::string_view EvalState::forceString(Value &v, PosPtr pos, std::string_view c) { return forced<VType::String>(*this, v, pos, c, "a string").sv(); }
 
 std::string_view EvalState::forceString(Value &v, NixStringContext &ctx, PosPtr pos, std::string_view c) {
   auto s = forceString(v, pos, c);
@@ -1225,8 +1197,9 @@ RegionInfo *EvalState::infoOfSlow(nd::LambdaOp lam) {
 [[noreturn]] static void throwCannotEvaluate(mlir::Operation *o, PosPtr pos) {
   throw EvalError(cp::cat("internal error: cannot evaluate operation '", o->getName().getStringRef(), "'"), pos);
 }
-[[noreturn]] static void throwAssertFailed(nd::AssertOp a, PosPtr pos) {
-  auto txt = a.getText();
+[[noreturn]] static void throwAssertFailed(EvalState &st, Node *n, Frame *env, PosPtr pos) {
+  auto txt = cast<nd::AssertOp>(n->def).getText();
+  if (txt && n->operands[0]->kind == NodeKind::Eq) st.explainEq(n->operands[0], env, *txt, pos); // Nix's assertEqValues
   throw AssertionError(cp::cat("assertion '", txt ? *txt : llvm::StringRef("?"), "' failed"), pos);
 }
 [[noreturn]] static void throwIntOverflow(int64_t n, int64_t m, PosPtr pos) {
@@ -1925,7 +1898,7 @@ void evalWithVar(EvalState &st, Node *n, Frame *env, Value &out) {
 void evalAssert(EvalState &st, Node *n, Frame *env, Value &out) {
   PosPtr pos = n->pos();
   bool c = evalBool(st, env, n->operands[0], pos, "in the condition of the assert statement");
-  if (!c) throwAssertFailed(cast<nd::AssertOp>(n->def), pos);
+  if (!c) throwAssertFailed(st, n, env, pos);
   st.evalTail(env, n->operands[1], out, pos);
 }
 
@@ -2134,6 +2107,37 @@ bool EvalState::eqValues(Value &v1, Value &v2, PosPtr pos) {
   int64_t r = nixev_ts_eq(this, &v1, &v2, pos, &err);
   if (r == kCmpLeft) throwCmpError(*this, err, pos);
   return r != 0;
+}
+
+// assertEqValues (CmpOps.mlir's eq walk with an explanation): the error is made first and the walk adds its steps as it
+// comes back up (nixev_ceq_step); the Left's code says the difference (CmpOps.mlir's @ceq_why), in Nix's wording.  The
+// steps carry no position: Nix's ExprOpEq has none (parser.y).
+extern "C" void nixev_ceq_step(EvalState *st, AssertionError *e, int64_t n, const Attr *a, const Attr *b) {
+  if (n < 0) return void(e->addTrace(nullptr, "while comparing a derivation by its 'outPath' attribute"));
+  if (!a) return void(e->addTrace(nullptr, cp::cat("while comparing list element ", n)));
+  if (b->pos) e->addTrace(st->positionOf(*b), "where right hand side is");
+  if (a->pos) e->addTrace(st->positionOf(*a), "where left hand side is");
+  e->addTrace(nullptr, cp::cat("while comparing attribute '", st->symbols[a->name], "'"));
+}
+extern "C" int64_t nixev_ts_why(EvalState *st, Value *v1, Value *v2, PosPtr pos, AssertionError *ex, CmpError *err);
+void EvalState::explainEq(Node *eq, Frame *env, llvm::StringRef text, PosPtr pos) {
+  Value &a = *lookupForced(env, eq->operands[0]), &b = *lookupForced(env, eq->operands[1]);
+  AssertionError e("");
+  CmpError why{};
+  if (nixev_ts_why(this, &a, &b, eq->pos(), &e, &why) != kCmpLeft || why.code < 2 || why.code > 11) return;
+  Value &l = *why.a, &r = *why.b;
+  // Nix's wording by code (CmpOps.mlir's @ceq_why): before the left value, between the two, after the right
+  static constexpr const char *w[][3] = {{"", " with value '", "' is not equal to "}, {"", " of value '", "' is not equal to "},
+    {"boolean '", "' is not equal to boolean '", "'"}, {"string '", "' is not equal to string '", "'"}, {"path '", "' is not equal to path '", "'"},
+    {"', left hand side is '", "', right hand side is '", "'"}, {"attribute names of attribute set '", "' differs from attribute set '", "'"},
+    {"' is contained in '", "', but not in '", "'"}, {"' is missing in '", "', but is contained in '", "'"}};
+  int64_t c = why.code & 0xffffffff;
+  if (c == 11) e.msg = "distinct functions and immediate comparisons of identical functions compare as unequal";
+  else if (c <= 3) e.msg = cp::cat(showType(l), w[c - 2][1], printValueForTrace(l), w[c - 2][2], showType(r), w[c - 2][1], printValueForTrace(r), "'");
+  else e.msg = cp::cat(c == 7 ? cp::cat("list of size '", l.listSize(), "' is not equal to list of size '", r.listSize()) : c >= 9 ? cp::cat("attribute name '", symbols[uint32_t(why.code >> 32)]) : cp::Text(),
+                         w[c - 2][0], printValueForTrace(l), w[c - 2][1], printValueForTrace(r), w[c - 2][2]);
+  e.addTrace(pos, cp::cat("while evaluating the condition of the assertion '", text, "'"));
+  throw std::move(e);
 }
 
 bool EvalState::lessThan(Value &v1, Value &v2, PosPtr pos) {

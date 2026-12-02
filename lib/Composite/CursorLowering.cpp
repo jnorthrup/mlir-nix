@@ -87,6 +87,18 @@ Value newSeriesBuffer(OpBuilder &b, Location loc, Type element, Value n) {
   return memref::CastOp::create(b, loc, seriesBuffer(element), fresh);
 }
 
+static Value toIndex(OpBuilder &b, Location loc, Value v) {
+  return v.getType().isIndex() ? v : arith::IndexCastOp::create(b, loc, b.getIndexType(), v).getResult();
+}
+Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
+Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
+Value load(OpBuilder &b, Location loc, Value buffer, Value i) {
+  return memref::LoadOp::create(b, loc, buffer, ValueRange{toIndex(b, loc, i)});
+}
+void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
+  memref::StoreOp::create(b, loc, v, buffer, ValueRange{toIndex(b, loc, i)});
+}
+
 namespace {
 
 /// The half type of a pair of two equal integers or floats (Join<T, T>, Twin<T>, TwinPacked<T>), else null.
@@ -139,18 +151,7 @@ struct CursorTypes : TypeConverter {
   }
 };
 
-Value toIndex(OpBuilder &b, Location loc, Value v) {
-  return v.getType().isIndex() ? v : arith::IndexCastOp::create(b, loc, b.getIndexType(), v).getResult();
-}
 Value length(OpBuilder &b, Location loc, Value buffer) { return memref::DimOp::create(b, loc, buffer, 0); }
-Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
-Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
-Value load(OpBuilder &b, Location loc, Value buffer, Value i) {
-  return memref::LoadOp::create(b, loc, buffer, ValueRange{toIndex(b, loc, i)});
-}
-void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
-  memref::StoreOp::create(b, loc, v, buffer, ValueRange{toIndex(b, loc, i)});
-}
 
 /// The bytes of one element of `t` where a block of them can be moved as bytes, every bit of each its value: an integer
 /// or a float of 1, 2, 4 or 8 bytes, or an index (a word).  Else 0: such an element is moved by a load and a store.

@@ -51,17 +51,7 @@ LogicalResult RelationOp::verify() {
 }
 
 namespace {
-Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
-Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
-Value asIndex(OpBuilder &b, Location loc, Value v) {
-  return v.getType().isIndex() ? v : arith::IndexCastOp::create(b, loc, b.getIndexType(), v).getResult();
-}
-Value load(OpBuilder &b, Location loc, Value buffer, Value i) {
-  return memref::LoadOp::create(b, loc, buffer, ValueRange{asIndex(b, loc, i)});
-}
-void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
-  memref::StoreOp::create(b, loc, v, buffer, ValueRange{asIndex(b, loc, i)});
-}
+using composite::cIndex, composite::cInt, composite::load, composite::store; // CursorLowering.h's builder words
 
 /// sumo.relation: two passes over the facts, the first counting the rows a fact gives (one or none), the second writing
 /// each kept fact's arguments into the columns.  A fact is kept when its term is a list (tag 2) of arity + 1 elements whose

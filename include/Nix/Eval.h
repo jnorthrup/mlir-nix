@@ -635,6 +635,9 @@ struct EvalState {
 
   // -- Comparison ------------------------------------------------------------
   bool eqValues(Value &a, Value &b, PosPtr pos);
+  /// An `assert a == b` that failed (`text` its condition as Nix shows it), explained as Nix's assertEqValues does:
+  /// throws the AssertionError of the first difference with the walk's steps, or returns when it finds none.
+  void explainEq(Node *eq, Frame *env, llvm::StringRef text, PosPtr pos);
   bool lessThan(Value &a, Value &b, PosPtr pos);
 
   // -- Types ----------------------------------------------------------------

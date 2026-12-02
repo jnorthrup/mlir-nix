@@ -83,8 +83,7 @@ namespace {
 
 // ---- confix.index and confix.columns, lowered in trikeshed-lower-cursors' conversion
 
-Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
-Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
+using composite::cIndex, composite::cInt; // CursorLowering.h's builder words; the reads below cast unsigned, Confix's own
 Value asIndex(OpBuilder &b, Location loc, Value v) {
   return v.getType().isIndex() ? v : arith::IndexCastUIOp::create(b, loc, b.getIndexType(), v).getResult();
 }
