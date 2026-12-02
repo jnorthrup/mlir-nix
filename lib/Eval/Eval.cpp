@@ -956,25 +956,15 @@ Value *EvalState::makeCell(Frame *f, Node *s, bool forced) {
     slot = nv;
     return evalNow(f, s, nv);
   }
-  nv->type = s->how == Node::Lambda ? VType::Lambda : VType::Thunk;
+  nv->type = s->how == Node::Lambda && forced ? VType::Lambda : VType::Thunk; // a lambda reached lazily is a thunk (Nix's maybeThunk)
   nv->thunk.node = s;
   nv->thunk.env = f;
   if (statsEnabled) [[unlikely]] statCell(f, nv);
   return slot = nv;
 }
 
-/// Evaluates the defining op of an in-place value straight into `dest`.  Lambdas are
-/// closures, built where lookup() would build them.
-void EvalState::evalDefinition(Node *def, Frame *f, Value &dest) {
-  if (def->kind == NodeKind::Lambda) {
-    dest.type = VType::Lambda;
-    dest.thunk.node = def;
-    dest.thunk.env = f;
-    if (statsEnabled && f) [[unlikely]] markPinned(f);
-  } else {
-    evalOp(def, f, dest);
-  }
-}
+/// Evaluates the defining op of an in-place value straight into `dest` (a lambda's is its closure: kEvalFns' Lambda).
+void EvalState::evalDefinition(Node *def, Frame *f, Value &dest) { evalOp(def, f, dest); }
 
 Value &EvalState::operand(Frame *f, Node *v, Value &tmp) {
   if (v && v->inPlace() && f && f->info == v->ri) {
@@ -1995,7 +1985,11 @@ void evalOther(EvalState &st, Node *n, Frame *env, Value &out) {
 constexpr EvalFn kEvalFns[] = {
     /* Arg */ evalOther, evalList, evalAttrsNode, evalSelect, evalHasAttr, evalApply, evalIf, evalAssert, evalNot, evalAnd, evalOr, evalImpl,
     evalEq<true>, evalEq<false>, evalUpdate, evalConcatLists, evalConcatStringsNode, evalWithVar, evalFormal, evalInt, evalBool, evalNull,
-    evalFloat, evalString, evalPath, evalBuiltin, /* Lambda */ evalOther, evalPrim, evalOther};
+    evalFloat, evalString, evalPath, evalBuiltin, /* Lambda: its closure (where lookup() would build it, or a lambda thunk forced) */
+    [](EvalState &st, Node *n, Frame *env, Value &out) {
+      out.type = VType::Lambda, out.thunk.node = n, out.thunk.env = env;
+      if (st.statsEnabled && env) [[unlikely]] st.markPinned(env);
+    }, evalPrim, evalOther};
 static_assert(sizeof(kEvalFns) / sizeof(kEvalFns[0]) == unsigned(NodeKind::Other) + 1, "one evaluation function a node kind");
 } // namespace
 
