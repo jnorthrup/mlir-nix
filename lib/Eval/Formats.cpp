@@ -402,20 +402,19 @@ int64_t nixev_ts_flake_parse(const char *p, int64_t n, char *out, int64_t cap, i
 int64_t nixev_ts_flake_unparse(const int64_t *ents, int64_t n, char *into, int64_t cap);
 }
 
-// Records of 6 i64 (name offset, length, value offset, length, kind 0 string / 1 int / 2 bool, the int or bool) over
-// the bytes in `out`; the entry asks for more room with -(need) - 2 and refuses a reference with -1, its words in `out`.
+// Records of 6 i64 (name offset, length, value offset, length, kind 0 string / 1 int / 2 bool / 3 a query part Nix warns
+// of, its name a window of the reference; the int or bool) over the bytes in `out`; the entry asks for more room with
+// -(need) - 2 and refuses a reference with -1, its words in `out`.
 static void parseFlakeRef(EvalState &st, std::string_view ref, Value &v, PosPtr pos) {
   composite::Text out;
   composite::MutableSeries<int64_t> recs((ref.size() + 8) * 6);
   int64_t r, cap = 4 * int64_t(ref.size()) + 128;
-  do {
-    out.resize(size_t(cap));
-    r = nixev_ts_flake_parse(ref.data(), int64_t(ref.size()), out.begin(), cap, recs.data());
-    cap = -r - 2;
-  } while (r < -1);
+  do out.resize(size_t(cap)), r = nixev_ts_flake_parse(ref.data(), int64_t(ref.size()), out.begin(), cap, recs.data()), cap = -r - 2;
+  while (r < -1);
   if (r < 0) throw EvalError(out.substr(0, size_t(recs[0])), pos);
   EvalState::BindingsBuilder bb(st);
   for (const int64_t *x = recs.data(), *end = x + 6 * r; x != end; x += 6) {
+    if (x[4] == 3) { st.warn(composite::cat("dubious URI query '", ref.substr(size_t(x[0]), size_t(x[1])), "' is missing equal sign '=', ignoring")); continue; } // decodeQuery's
     Value &a = bb.alloc(std::string_view(out.begin() + x[0], size_t(x[1])));
     x[4] == 1 ? st.mkInt(a, x[5]) : x[4] == 2 ? st.mkBool(a, x[5] != 0) : st.mkString(a, std::string_view(out.begin() + x[2], size_t(x[3])));
   }

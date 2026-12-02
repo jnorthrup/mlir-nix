@@ -92,7 +92,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B63 | an unforced lambda literal in a set prints as Nix prints it, «thunk» (Expr::maybeThunk makes a thunk of an ExprLambda) | mlnix makes a lambda literal's cell a Lambda at once, so a trace's printValueForTrace of `{ __toString = s: "ts"; }` shows «lambda __toString @ ...»: 15 of probes-p40prim (and 5 of probes-p43print: `--eval` prints such a lambda <CODE> in Nix, <LAMBDA> in mlnix) | those probes | **closed** (pass 45): a lambda reached lazily is a thunk whose force is its closure (the node table's Lambda entry); the bench workloads' instructions went down (toplevel 20.11 -> 19.71 G) |
 | B64 | the operators and constructs answer as Nix 2.35.4 does on edge values | probes-p42ops (5,331 expressions, scratch gaps/p42/gen-ops.sh) against Nix 2.35.4: 104 differ (90 words, 14 values: the latter all the working directory or __nixPath) | that set's same count, by class | **closed** (pass 42): a dynamic attribute at its DynamicAttrDef pos, a list's getPos its first element's, the function types one in lessThan; 104 -> 31, the 31 the environment (24, 2) or B63 (5) |
 | B65 | values print as Nix 2.35.4 prints them (lazy and strict --eval, --json, --xml / builtins.toXML) | probes-p43print (105 values x 4 flag sets) against Nix 2.35.4: --xml of a cyclic value crashed mlnix (a bus error: the walk had no call-depth limit), an error inside left the XML unclosed, a corepkg's position file was <nix/X> or «nix-internal»/X where Nix gives /X | that set's same count, per flag set | **closed** (pass 43): the walk takes Nix's call-depth level per value (max-call-depth, then the same error after the same 40,007 lines), the open elements are closed on an error, a corepkg's file is /X in data; xml 11 -> 1 (the working directory), the lazy 5 are B63 |
-| B66 | a flake reference's tarball/file URL is written as Nix re-renders it (ParsedURL::to_string: the query decoded, sorted, re-encoded with unreserved and ":@/?" kept, an empty query dropped), and a fragment's malformed escape is the path step's percentDecode error | mlnix keeps the URL as written (`?b=c d`, `?b=%41`, `??`) and refuses `#%zz` as an unexpected fragment: 7 of probes-p46query (30) | that set's same count | open: fr_http to write the query from fr_query's sorted records (fr_enc with a keep set of unreserved and ":@/?") |
+| B66 | a flake reference's tarball/file URL is written as Nix re-renders it (ParsedURL::to_string: the query decoded, sorted, re-encoded with unreserved and ":@/?" kept, an empty query dropped), and a fragment's malformed escape is the path step's percentDecode error | mlnix keeps the URL as written (`?b=c d`, `?b=%41`, `??`) and refuses `#%zz` as an unexpected fragment: 7 of probes-p46query (30) | that set's same count | **closed** (pass 47): p46query 30/30, and the new edge sets p47enc 14/14 and p47frag 17/17 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1403,3 +1403,25 @@ Result (Mac): probes-p40flake 138/138 (137); p46query 23/30; p40prim 11,936/11,9
 schedules; mlir 55/0; prims 121/121; fixbugs 27/27; the nix command's `.#x` still resolves.
 OrbStack session (gaps/orb-p46g, started and stopped for it): the Linux gate of `70da566` built in 220 s, exact 488/488
 on both schedules; probes-p40flake 138/138 against Nix 2.35.4 itself; difftest 74/74.
+
+### Pass 47 (2026-12-02, from `f394aaf`): a flake reference's URL as Nix re-renders it (B66, closed)
+
+B66's 7 (probes-p46query) and two new edge sets against Nix 2.35.4 (refs gaps/orb-p47, orb-p47f): probes-p47enc (14:
+flakeRefToString's query and segment encoding, parseFlakeRef's repeated and dubious parameters) and probes-p47frag (17:
+a fragment's malformed escapes).
+- A tarball/file URL's query is Nix's url.to_string(): decodeQuery's map (the first of each key, a part without '='
+  skipped) re-encoded by encodeQuery, in key order (fr_http now writes it through fr_params' mode 1, as the git kinds
+  do; fr_penc encodes).  encodeQuery keeps unreserved bytes and ":@/?" in a key and a value alike: fr_keep's bits 2 and
+  4 for ':' '/' '?' '@' were narrower (this also corrects flakeRefToString's query).
+- decodeQuery's warning for a part without '=' ("dubious URI query 'b' is missing equal sign '=', ignoring"): kind-3
+  records whose name is the part's window in the reference, which the bridge warns of.
+- An indirect reference's ref is a path segment of its own (encodeUrlPath: unreserved and ":@"): `b/c` is `b%2Fc`
+  (fr_keep bit 8).
+- A fragment's first malformed escape is the path step's percentDecode error, before anything else but the query's:
+  "invalid URI parameter '%zz': bad hexdig in pct-encoding" (two bytes follow, not both hex) or "...: incomplete
+  pct-encoding" (fewer follow) (fr_pctbad; blob words 83-85).
+- Paid: parseFlakeRef's retry loop one statement; C++ 22,096 -> 22,094.
+
+Result (Mac): probes-p46query 30/30 (23), p47enc 14/14, p47frag 17/17, p40flake 138/138; p40prim 6 (B55's), p42ops 26
+and p43print 1 (the environment's), the 145 probes 144/145, p7 25/25, p15 50/52, p19b 34/34, parse 30/30; exact
+488/488 on both schedules; mlir 55/0; prims 121/121; fixbugs 27/27; native-check 125/16/0; `nix eval .#x` resolves.
