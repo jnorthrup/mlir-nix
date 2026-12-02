@@ -425,6 +425,9 @@ mlnix_lower_trikeshed(NixEval lowered/nixeval/TomlScan.mlir TomlScan --lift-cf-t
 # fromTOML's tables (TomlTables.mlir: the scan's events in order build the document's sets and lists, the dotted keys,
 # headers, array-of-tables and duplicate checks; Formats.cpp's TomlNode storage, symbols, values and throws are the callbacks).
 mlnix_lower_trikeshed(NixEval lowered/nixeval/TomlTables.mlir TomlTables)
+# fromTOML's error words (TomlError.mlir: toml11 4.4.0's grammar, parser and format_error, re-reading a text the scan
+# refused, on the error path alone).
+mlnix_lower_trikeshed(NixEval lowered/nixeval/TomlError.mlir TomlError --lift-cf-to-scf --convert-ub-to-llvm)
 # The higher-order list primops __concatLists / __concatMap / __filter / __any / __all / __elem (their C++ loops are
 # gone).  concatLists/concatMap are trikeshed.combineAll of the inner lists' cells, filter a trikeshed.where; any/all/elem
 # short-circuit in an scf.while.  Each Nix function application calls back into the evaluator.

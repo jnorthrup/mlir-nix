@@ -1653,7 +1653,13 @@ func.func private @tm_number(%s: !llvm.ptr) -> i32 {
   %used_t = arith.subi %ei_t, %si_t : i64
   %all_t = arith.cmpi eq, %used_t, %m_d : i64
   %bits_t = arith.bitcast %dv_t : f64 to i64
-  cf.cond_br %all_t, ^float(%bits_t : i64), ^fail(%e15 : i32)
+  // toml11 reads the number with an istream, which fails on a number past a double's range (libstdc++: strtod's inf)
+  %mag_t = arith.constant 9223372036854775807 : i64
+  %inf_t = arith.constant 9218868437227405312 : i64
+  %ab_t = arith.andi %bits_t, %mag_t : i64
+  %fin_t = arith.cmpi ne, %ab_t, %inf_t : i64
+  %good_t = arith.andi %all_t, %fin_t : i1
+  cf.cond_br %good_t, ^float(%bits_t : i64), ^fail(%e15 : i32)
 ^decint:
   %c0_i = func.call @tm_ld(%scr, %k0) : (!llvm.ptr, i64) -> i8
   %sp_i = arith.cmpi eq, %c0_i, %plus : i8
@@ -1734,6 +1740,17 @@ func.func @nixev_ts_toml_scan(%s: !llvm.ptr) -> i32 {
   %bs = arith.constant 115 : i8
   %t1 = arith.constant 1 : i1
   %bare = llvm.mlir.addressof @tm_bare : !llvm.ptr
+  // toml11's parse_impl skips a UTF-8 byte order mark (EF BB BF) at the start
+  %xef = arith.constant -17 : i8
+  %xbb = arith.constant -69 : i8
+  %xbf = arith.constant -65 : i8
+  %bom0 = func.call @tm_pk(%s, %k0, %xef) : (!llvm.ptr, i64, i8) -> i1
+  %bom1 = func.call @tm_pk(%s, %k1, %xbb) : (!llvm.ptr, i64, i8) -> i1
+  %bom2 = func.call @tm_pk(%s, %k2, %xbf) : (!llvm.ptr, i64, i8) -> i1
+  %bom01 = arith.andi %bom0, %bom1 : i1
+  %bom = arith.andi %bom01, %bom2 : i1
+  %bomn = arith.select %bom, %k3, %k0 : i64
+  func.call @tm_adv(%s, %bomn) : (!llvm.ptr, i64) -> ()
   cf.br ^top
 ^top:
   %e_t = func.call @tm_wsall(%s) : (!llvm.ptr) -> i32
