@@ -1845,7 +1845,7 @@ struct Parser {
     if (atChar('!')) {
       take();
       Node e = parseOp(P_NOT);
-      lhs = not_(e.pos, std::move(e)); // Nix's ExprOpNot is at its operand's position (moving a Node leaves its trivial Pos)
+      lhs = not_(e.k == K_STR || (e.k == K_EXPR && e.v && isa<nd::IntOp, nd::FloatOp, nd::PathOp>(e.v.getDefiningOp())) ? Pos{} : e.pos, std::move(e)); // Nix's ExprOpNot is at its operand's getPos(), and a literal has none (moving a Node leaves its trivial fields)
     } else if (atChar('-')) {
       take();
       Node zero = intLit(0, Pos{});

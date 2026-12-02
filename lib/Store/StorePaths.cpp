@@ -28,25 +28,27 @@ namespace nixstore {
 //===----------------------------------------------------------------------===//
 
 composite::Text readFile(std::string_view path) {
+  composite::Text s;
+  readChunks(path, [&](auto b) { s.put(b); });
+  return s;
+}
+
+void readChunks(std::string_view path, Sink each) {
   nixsys::CStr file(path);
   nixprefetch::note('F', file);
   int fd = open(file, O_RDONLY | O_CLOEXEC);
   if (fd < 0) throw Error(errno == ENOENT ? composite::cat("path '", path, "' does not exist") // Nix's source accessor
                                           : composite::cat("opening file '", path, "': ", strerror(errno)));
-  composite::Text s;
   char buf[65536];
-  while (true) {
-    ssize_t n = read(fd, buf, sizeof buf);
+  for (ssize_t n; (n = read(fd, buf, sizeof buf)) != 0;) {
     if (n < 0) {
       int e = errno;
       close(fd);
       throw Error(composite::cat("reading file '", path, "': ", strerror(e)));
     }
-    if (n == 0) break;
-    s.put(buf, size_t(n));
+    each({buf, size_t(n)});
   }
   close(fd);
-  return s;
 }
 
 void writeFile(std::string_view path, std::string_view data, mode_t mode) {

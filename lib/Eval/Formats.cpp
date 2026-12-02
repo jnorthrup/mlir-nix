@@ -127,7 +127,7 @@ void EvalState::printValueAsJSON(JsonOut &out, Value &v, bool strict, NixStringC
     out.put("null");
     break;
   default:
-    throw EvalError(composite::cat("cannot convert ", showType(v), " to JSON"), pos);
+    throw EvalError(composite::cat("cannot convert ", showType(v), " to JSON"), determinePos(v, pos));
   }
 }
 

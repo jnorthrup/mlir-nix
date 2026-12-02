@@ -336,7 +336,7 @@ Bindings *nixev_gr_force(EvalState *st, Value *x, PosPtr pos, int64_t catAttrs) 
 int64_t nixev_gr_pair(EvalState *st, Value *e, PosPtr pos, Value **val) { // listToAttrs' {name, value}: the row's first word, the value in *val
   st->forceAttrs(*e, pos, "while evaluating an element of the list passed to builtins.listToAttrs");
   const Attr *n = st->getAttr(e->attrs, st->s.name, "in a {name=...; value=...;} pair");
-  auto name = st->forceStringNoCtx(*n->value, pos, "while evaluating the `name` attribute of an element of the list passed to builtins.listToAttrs");
+  auto name = st->forceStringNoCtx(*n->value, st->positionOf(*n), "while evaluating the `name` attribute of an element of the list passed to builtins.listToAttrs");
   const Attr *a = st->getAttr(e->attrs, st->s.value, "in a {name=...; value=...;} pair");
   *val = a->value;
   return int64_t(st->symbolOfString(name)) | int64_t(a->pos) << 32;
@@ -718,7 +718,7 @@ void registerBuiltins(EvalState &state) {
   S.addPrimOp("__unsafeDiscardStringContext", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx;
     composite::Text scratch;
-    auto w = st.coerceToWindow(*args[0], ctx, false, true, pos, "", scratch);
+    auto w = st.coerceToWindow(*args[0], ctx, false, true, pos, "while evaluating the argument passed to builtins.unsafeDiscardStringContext", scratch);
     mkSharedString(st, v, *args[0], w, {});
     if (args[0]->type == VType::String) v.str.ctx = nullptr;  // the bytes are shared, the context is not
   });
@@ -729,13 +729,13 @@ void registerBuiltins(EvalState &state) {
   S.addPrimOp("__unsafeDiscardOutputDependency", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx, out;
     composite::Text scratch;
-    auto w = st.coerceToWindow(*args[0], ctx, false, true, pos, "", scratch);
+    auto w = st.coerceToWindow(*args[0], ctx, false, true, pos, "while evaluating the argument passed to builtins.unsafeDiscardOutputDependency", scratch);
     for (const char *c : ctx) out.insert(c[0] == '=' ? c + 1 : c); // the path after '=' is a suffix of the element: nothing copied
     st.mkString(v, composite::view(w), out);
   });
   S.addPrimOp("__addDrvOutputDependencies", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx;
-    auto s = st.forceString(*args[0], ctx, pos, "while evaluating the argument passed to builtins.addDrvOutputDependencies");
+    auto s = st.coerceToString(*args[0], ctx, false, true, pos, "while evaluating the argument passed to builtins.addDrvOutputDependencies");
     if (ctx.size() != 1)
       throw EvalError(composite::cat("context of string '", s, "' must have exactly one element, but has ", ctx.size()), pos);
     composite::Text c(*ctx.begin());
@@ -1036,8 +1036,8 @@ void registerBuiltins(EvalState &state) {
     v = *r;
   });
   S.addPrimOp("scopedImport", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    composite::Text path = st.realisedPath(*args[1], pos); // Nix's import(): the path first, then the scope
     st.forceAttrs(*args[0], pos, "while evaluating the first argument passed to builtins.scopedImport");
-    composite::Text path = st.realisedPath(*args[1], pos);
     composite::MutableSeries<composite::Text> names; // the scope's names in order: the cache key, and the names the file is lowered against
     for (const Attr *a : args[0]->attrs->lexicographicOrder(st.symbols)) names.append(composite::Text(st.symbols[a->name]));
     composite::Text real = st.resolveExprPath(st.realisePath(path, pos));

@@ -127,19 +127,7 @@ Hash hashString(HashAlgo a, std::string_view s) {
 
 Hash hashFile(HashAlgo a, std::string_view path) {
   HashSink sink(a);
-  nixsys::CStr file(path);
-  nixprefetch::note('F', file);
-  int fd = open(file, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) throw Error(errno == ENOENT ? composite::cat("path '", path, "' does not exist") // Nix's source accessor
-                                          : composite::cat("opening file '", path, "': ", strerror(errno)));
-  char buf[65536];
-  while (true) {
-    ssize_t n = read(fd, buf, sizeof buf);
-    if (n < 0) { close(fd); throw Error(composite::cat("reading file '", path, "'")); }
-    if (n == 0) break;
-    sink.update(std::string_view(buf, n));
-  }
-  close(fd);
+  readChunks(path, [&](auto b) { sink.update(b); });
   return sink.finish();
 }
 

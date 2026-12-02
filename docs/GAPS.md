@@ -70,6 +70,14 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B41 | a store path refused by its name says Nix's StorePath words: "path '<hash>-<name>' is not a valid store path: name '...' contains illegal character '~'" (builtins.path, toFile, path interpolation) | mlnix checked the name before it made the path and said the reason alone | probes 7, 8, 12 of scratch gaps/probes-p16.txt against Nix 2.35.4 | **closed** (pass 16): makeStorePath makes the path first and checkName prefixes the reason with it |
 | B42 | builtins.path and filterSource add a symlink's target, as Nix's addPath (`path.resolveSymlinks()`, SymlinkResolution::Full; path interpolation keeps the link, Ancestors) | mlnix added the link itself: another store path for `builtins.path { path = ./link; }`, and a dangling link stored where Nix says "path '.../nowhere' does not exist" | probes 1-3, 6, 13, 14, 19 of probes-p16 (a fixture /tmp/p16b made the same on the Mac and in nixref: a directory, a file, links to each, a dangling link, a link to a link) | **closed** (pass 16): the target followed (followLinks) before the walk; the filter sees the target's paths, the name stays the link's |
 | B43 | a builtin's path argument is taken as Nix's EvalState::realisePath takes it (import, scopedImport, readFile, readDir, readFileType, hashFile, pathExists): coerced "while realising the context of a path", any error realising its context framed "while realising the context of path '...'" | mlnix coerced each under its own "while evaluating the first argument passed to builtins.X" (Nix 2.35.4 has none of those), realised the context unframed, and pathExists answered false when the context could not be realised, where Nix throws (it catches a restricted path alone) | probes 93, 128, 129, 137 of the 145; probe 5 and 20-38 of probes-p16 | **closed** on the Mac (pass 16): one `EvalState::realisedPath` for the seven; probes 20-38 wait for an OrbStack session |
+| B44 | an error's position where Nix uses an operand's own: Nix's Expr::getPos() (a literal, a `let` and an empty list have none, a variable its use, a list its first element's) for `!` and each side of `//`, the dynamic key of a select (getName), the `with` keyword for a with's scope, and the parser's recorded place of each part of `+` and of a string (the operand's first token, the `${`) | mlnix's ops carry one position, and an operand is an SSA value whose position is its definition's: `//`'s frames are at the operator, a with's at its scope expression, an interpolation's at the interpolated expression or where its variable was bound | eval-fail-bad-string-interpolation-1, -3, -4, -nested-list-items, -using-set-as-attr-name; probes 116, 117, 118, 119 of the 145 | open: a position per operand on the ops that need one (a property, as AttrsOp's positions), set by the parser, which knows each operand's first token and use; `!` needs none (its own position is its operand's: pass 17) |
+| B45 | the rest of pass 16's probe differences that are one argument away from Nix | listToAttrs' name forced at the call (Nix: at the `name` attribute); toJSON of a function with no position (Nix: the function's, determinePos); scopedImport forced its scope before its path; unsafeDiscardStringContext and unsafeDiscardOutputDependency coerced with no context; addDrvOutputDependencies forced a string where Nix coerces; `!` of a literal at the literal's position (Nix's ExprInt has none) | eval-fail-listToAttrs-4; probes 55, 100, 114, 130, 140, 141 of the 145 | **closed** (pass 17) |
+| B46 | "Did you mean ...?" after an error, as Nix's Suggestions (Levenshtein distance at most 2, at most 5, by distance then name) for a missing attribute of a select and an unexpected argument | mlnix makes no suggestions | eval-fail-undeclared-arg, -undeclared-arg-import; probes 105, 106 | open: the distance and the trim belong in the MLIR beside ErrorText.mlir, the line after the error's position |
+| B47 | the deprecated hash format "base32" warns, as Nix's parseHashFormatOpt: `warning: "base32" is a deprecated alias for hash format "nix32".` | mlnix accepts it silently | eval-okay-convertHash (108 warnings) | open |
+| B48 | `or` used as an identifier in an application warns, as Nix 2.35.4's parser (the expression shown parenthesized, a link to the pull request) | mlnix's parser accepts it silently | eval-okay-deprecate-cursed-or | open: the parser's decision (U5) |
+| B49 | a syntax error's expected tokens are bison's for that state | mlnix's hand-written parser lists other tokens in 4 cases | parse-fail-undef-var-2, -unexpected-ellipsis, -unexpected-float, -unexpected-int | open: the parser's decision (U5) |
+| B50 | fromJSON's syntax errors in nlohmann's words (the token last read, its column, "while parsing object key") | JsonRead.mlir's codes map to fewer messages | probes 57, 59 of the 145 | open |
+| B51 | probe references survive the scratch directory | Nix 2.35.4's outputs for the 145 probes, probes-p7, probes-p15 and probes-p16 (saved by OrbStack sessions, compared on the Mac since pass 15) live in scratch, which prunes after 24 h idle | the files' home | open: a home in the repository (a test directory and a runner the README names) or in the skill |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -595,3 +603,27 @@ they never put a symlink, a dangling link or a store path that is not valid in f
 to confirm a change are the instrument that reaches those, because they compare whole outputs (store paths included)
 with Nix on the same inputs; a third of pass 15's found something its change had not touched.  The probe lists are now
 the second source of the analysis, beside the tests, and each pass's list keeps its fixture with it.
+
+### Pass 17 (2026-12-01, from `62339ac`): the probes' own differences, one argument each; one file reader
+
+Re-analysis: the 145 probes, compared on the Mac with the saved references, had 18 differences left; read against
+primops.cc, context.cc and value-to-json.cc they sort into one-argument fixes (B45), suggestions (B46), positions of
+operands (B44: one design for five tests and four probes), the usage error's line (B36), fromJSON's words (B50), the
+command line's reading of `-E -"a"` and elemAt's wording (B1i).  B45 was taken whole; B44 is the next design.
+
+- B45: listToAttrs forces its `name` at that attribute's position; toJSON of a function names the function's position
+  (determinePos); scopedImport takes its path before its scope, as Nix's import(); unsafeDiscardStringContext and
+  unsafeDiscardOutputDependency coerce under Nix's contexts; addDrvOutputDependencies coerces as Nix does; `!` of a
+  literal (int, float, string, path) has no position, as Nix's ExprOpNot over an operand whose getPos() is none.
+- Paid for by one reader: readFile and hashFile each opened and read a file in its own loop; `readChunks` is the one
+  (Nix's words for a missing file kept), and hashFile's read error now carries its reason, as readFile's did.
+
+Result (Mac): exact 454 -> 455 on both schedules (listToAttrs-4), none lost, semantic 488/488; mlir 55/0, prims 121/121,
+fixbugs 27/27, native-check 125/16/0, confix AGREE.  The 145 probes against the saved references: 127 -> 133 identical
+with and without `--show-trace`, none lost; probes-p7 21, probes-p16 1-19 19, probes-p15 42 -> 43, none lost.  C++ 22,475 ->
+22,465.
+
+Analysis of the analysis: the saved references turned the probes into a test the Mac runs in seconds, and that changed
+what a pass can see: 18 differences were known and unranked until they were read as one list.  The probes' misses
+also say where the tests are thin: a builtin's own argument errors (one test each at most) and positions of operands
+(variables, literals), which the tests touch only through string interpolation.
