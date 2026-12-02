@@ -153,7 +153,7 @@ struct Lexer : public lex::Rules {
         t.offset = uint32_t(src.size());
         return t;
       }
-      if (st == 2) lexError(rec.errCode, rec.errOff);
+      if (st == 2) lexError(rec.errCode, rec.errOff, Tok(rec.tok), rec.span);
       Token t;
       t.t = Tok(rec.tok);
       t.ch = char(rec.ch);
@@ -226,12 +226,17 @@ struct Lexer : public lex::Rules {
     s.truncate(uint32_t(w));
     return s;
   }
-  /// The lex errors the lowered machine reports by code; the wording and the position stay here.
-  [[noreturn]] void lexError(uint64_t code, size_t off) {
+  /// The lex errors the lowered machine reports by code; the wording and the position stay here.  A NUL (3) is Nix's
+  /// forceNoNullByte over the piece (`span`): a string's unescaped, an indented string's as written, each NUL as U+2400.
+  [[noreturn]] void lexError(uint64_t code, size_t off, Tok tok, uint64_t span) {
+    composite::Text s, m("input string '");
     switch (code) {
     case 1: error("path has a trailing slash", off);
     case 2: error("lexer error in indented string", off);
-    case 3: error("input string contains NUL byte", off);
+    case 3:
+      s = tok == T_STR ? unescapeInto(span >> 32, uint32_t(span)) : composite::Text(src.substr(span >> 32, uint32_t(span) - (span >> 32)));
+      for (char c : s) c ? m.put(c) : m.put("\xE2\x90\x80");
+      error(m.put("' cannot be represented as Nix string because it contains null bytes"), off);
     case 4: error(composite::cat("invalid integer '", src.substr(off, p - off), "'"), off);
     case 5: error(composite::cat("invalid float '", src.substr(off, p - off), "'"), off);
     default:

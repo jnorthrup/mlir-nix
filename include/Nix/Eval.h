@@ -608,6 +608,8 @@ struct EvalState {
   /// Dynamic-key validation precedes this operation; the caller forces the result.
   Value *selectField(Value &base, Symbol key, PosPtr pos);
   Value *selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess); // with the row guess of the select (Bindings::getGuess)
+  /// Nix's getAttr: the row, or "attribute 'x' missing" with the context as its frame and no position.
+  const Attr *getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx);
   void copyContext(const Value &v, NixStringContext &ctx);
 
   // -- Calls -----------------------------------------------------------------

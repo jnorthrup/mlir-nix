@@ -1719,6 +1719,11 @@ Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos) {
   throwAttrMissing(symbols[key], pos);
 }
 
+const Attr *EvalState::getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx) {
+  if (const Attr *a = attrs->get(name)) return a;
+  throw EvalError(cp::cat("attribute '", symbols[name], "' missing")).addTrace(nullptr, cp::Text(errorCtx));
+}
+
 void EvalState::statEval(Node *n, Frame *env) {
   Operation *op = n->def;
   ++countOf(evalsByKind, op->getName()).n[0];
@@ -1863,9 +1868,9 @@ void evalConcatLists(EvalState &st, Node *n, Frame *env, Value &out) {
   Value tl, tr;
   PosPtr pos = n->pos();
   Value *l = &st.operand(env, n->operands[0], tl);
-  st.forceList(*l, pos, "in the left operand of the list concatenation operator");
+  st.forceList(*l, pos, "while evaluating one of the elements to concatenate");
   Value *r = &st.operand(env, n->operands[1], tr);
-  st.forceList(*r, pos, "in the right operand of the list concatenation operator");
+  st.forceList(*r, pos, "while evaluating one of the elements to concatenate");
   if (l->listSize() == 0) { out = *r; return; }
   if (r->listSize() == 0) { out = *l; return; }
   st.concatLists(*l, *r, out);
@@ -2023,16 +2028,15 @@ void nixev_float_text(cp::Text *out, double d) { *out = nixfe::fixedFloat(d); }
 void nixev_copy_path(EvalState *st, NixStringContext *ctx, const char *p, int64_t n, cp::Text *out) {
   *out = st->copyPathToStore(*ctx, std::string_view(p, size_t(n)));
 }
-// one list element: the recursion (canonicalizePath true, the default argument the C++ loop gave it), its piece
-// appended to the result and freed here; the EvalError keeps its trace
+// one list element: the recursion (canonicalizePath true, the default argument the C++ loop gave it) under Nix's context
+// for an element, its piece appended to the result and freed here; any error it throws takes the list's own context
 void nixev_coerce_elem(EvalState *st, Value *e, NixStringContext *ctx, int64_t coerceMore, int64_t copyToStore,
                        PosPtr pos, const char *errorCtx, int64_t errorCtxLen, cp::Text *result) {
   try {
-    cp::Text piece = st->coerceToString(*e, *ctx, coerceMore != 0, copyToStore != 0, pos,
-                                        std::string_view(errorCtx, size_t(errorCtxLen)));
+    cp::Text piece = st->coerceToString(*e, *ctx, coerceMore != 0, copyToStore != 0, pos, "while evaluating one element of the list");
     result->put(piece.data(), piece.size());
   } catch (EvalError &err) {
-    err.addTrace(pos, "while evaluating one element of the list");
+    err.addTrace(pos, cp::Text(errorCtx, size_t(errorCtxLen)));
     throw;
   }
 }
@@ -2707,15 +2711,14 @@ void EvalState::realiseContext(const NixStringContext &ctx, PosPtr pos) { // a s
 }
 
 cp::Text EvalState::findFile(Value &searchPath, std::string_view name, PosPtr pos) {
-  forceList(searchPath, pos);
+  forceList(searchPath, pos, "while evaluating the first argument passed to builtins.findFile");
   for (Value &e : searchPath.values()) {
-    forceAttrs(e, pos);
+    forceAttrs(e, pos, "while evaluating an element of the list passed to builtins.findFile");
     cp::Text prefix;
-    if (const Attr *a = e.attrs->get(s.prefix)) prefix = cp::Text(forceStringNoCtx(*a->value, pos));
-    const Attr *pa = e.attrs->get(s.path);
-    if (!pa) throw EvalError("attribute 'path' missing", pos);
+    if (const Attr *a = e.attrs->get(s.prefix)) prefix = cp::Text(forceStringNoCtx(*a->value, pos, "while evaluating the `prefix` attribute of an element of the list passed to builtins.findFile"));
+    const Attr *pa = getAttr(e.attrs, s.path, "in an element of the __nixPath");
     NixStringContext ctx;
-    cp::Text p = coerceToString(*pa->value, ctx, false, false, pos);
+    cp::Text p = coerceToString(*pa->value, ctx, false, false, pos, "while evaluating the `path` attribute of an element of the list passed to builtins.findFile");
     realiseContext(ctx, pos);
     cp::Text rest;
     if (!prefix.empty()) {

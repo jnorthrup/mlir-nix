@@ -273,10 +273,11 @@ static std::string_view dirEntryType(std::string_view dir, const dirent &e) {
   }
 }
 
-/// Shared implementation of builtins.path and builtins.filterSource.
+/// Shared implementation of builtins.path and builtins.filterSource: Nix's addPath, whose every error, a store's too, is
+/// framed "while adding path".  The name is checked where the store makes the path, after the filter's walk (as Nix's).
 static void addPath(EvalState &st, PosPtr pos, std::string_view name, std::string_view path, Value *filterFun,
                     nixstore::FileIngestionMethod method, composite::Maybe<nixstore::Hash> expected, Value &v,
-                    const NixStringContext &ctx) {
+                    const NixStringContext &ctx) try {
   st.realiseContext(ctx, pos);
   composite::Text real = st.realisePath(path, pos);
   if (!nixstore::pathExists(real)) throw EvalError(composite::cat("path '", path, "' does not exist"), pos);
@@ -293,11 +294,6 @@ static void addPath(EvalState &st, PosPtr pos, std::string_view name, std::strin
   };
   nixstore::PathFilter filter;
   if (filterFun) filter = askFilter;
-  try {
-    nixstore::checkName(name);
-  } catch (nixstore::Error &e) {
-    throw EvalError(composite::cat("invalid store path name: ", e.what()), pos);
-  }
   composite::Text dst;
   if (expected && !filterFun) {
     composite::Text exp = nixstore::makeFixedOutputPath(st.store->storeDir(), name, method, *expected);
@@ -307,6 +303,11 @@ static void addPath(EvalState &st, PosPtr pos, std::string_view name, std::strin
     dst = st.store->addToStore(name, real, method,
                                expected ? expected->algo : nixstore::HashAlgo::SHA256, filter, {}, expected);
   st.mkStoreString(v, dst);
+} catch (EvalError &e) {
+  e.addTrace(nullptr, composite::cat("while adding path '", path, "'"));
+  throw;
+} catch (nixstore::Error &se) {
+  throw EvalError(se.what()).addTrace(nullptr, composite::cat("while adding path '", path, "'"));
 }
 
 static composite::Text downloadToTemp(std::string_view url, PosPtr pos) {
@@ -328,36 +329,36 @@ static composite::Text downloadToTemp(std::string_view url, PosPtr pos) {
   return composite::Text(tmpl);
 }
 
-static composite::Text urlBaseName(std::string_view url) {
-  std::string_view u = url;
-  auto q = u.find_first_of("?#");
-  if (q != std::string_view::npos) u = u.substr(0, q);
-  auto s = u.rfind('/');
-  return composite::Text(s == std::string_view::npos ? u : u.substr(s + 1));
-}
-
+// Nix 2.35.4's fetch (primops/fetchTree.cc): url, sha256 and name, each forced at its attribute; the name (else the URL's
+// base name, trailing slashes dropped) is checked before anything is fetched, with a hint for how the call gave it.
 static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, const char *who) {
-  composite::Text url, name;
+  composite::Text url, name(unpack ? "source" : "");
   composite::Maybe<nixstore::Hash> expected;
   st.forceValue(*args[0], pos);
-  if (args[0]->type == VType::Attrs) {
+  bool attrs = args[0]->type == VType::Attrs, named = false, hasUrl = !attrs;
+  if (attrs) {
     for (auto &a : *args[0]->attrs) {
       auto n = st.symbols[a.name];
-      if (n == "url") url = composite::Text(st.forceStringNoCtx(*a.value, pos));
-      else if (n == "sha256") {
-        auto h = st.forceStringNoCtx(*a.value, pos);
-        expected = nixstore::parseHash(h, nixstore::HashAlgo::SHA256);
-      } else if (n == "hash") {
-        auto h = st.forceStringNoCtx(*a.value, pos);
-        expected = nixstore::parseHash(h, nullptr);
-      } else if (n == "name") name = composite::Text(st.forceStringNoCtx(*a.value, pos));
+      if (n == "url") url = composite::Text(st.forceStringNoCtx(*a.value, st.positionOf(a), "while evaluating the url we should fetch")), hasUrl = true;
+      else if (n == "sha256")
+        expected = nixstore::parseHash(st.forceStringNoCtx(*a.value, st.positionOf(a), "while evaluating the sha256 of the content we should fetch"), nixstore::HashAlgo::SHA256);
+      else if (n == "name") name = composite::Text(st.forceStringNoCtx(*a.value, st.positionOf(a), "while evaluating the name of the content we should fetch")), named = true;
       else throw EvalError(composite::cat("unsupported argument '", n, "' to '", who, "'"), pos);
     }
-    if (url.empty()) throw EvalError("'url' argument required", pos);
-  } else {
-    url = composite::Text(st.forceStringNoCtx(*args[0], pos));
+    if (!hasUrl) throw EvalError("'url' argument required", pos);
+  } else url = composite::Text(st.forceStringNoCtx(*args[0], pos, "while evaluating the url we should fetch"));
+  size_t keep = url.size();
+  while (keep > 1 && url[keep - 1] == '/') --keep;
+  if (name.empty()) name = nixstore::baseNameOf({url.data(), keep});
+  try {
+    nixstore::checkName(name);
+  } catch (nixstore::Error &e) {
+    throw EvalError(composite::cat("invalid store path name when fetching URL '", url, "': ", e.what(), ". Please ",
+                                   named ? "change the value for the 'name' attribute passed to '"
+                                   : attrs ? "add a valid 'name' attribute to the argument for '"
+                                           : "pass an attribute set with 'url' and 'name' attributes to '",
+                                   who, attrs ? "', so" : "',  so", " that it can create a valid store path."), pos);
   }
-  if (name.empty()) name = unpack ? "source" : urlBaseName(url);
   if (st.settings.pureEval && !expected)
     throw EvalError(composite::cat("in pure evaluation mode, '", who, "' requires a 'sha256' argument"), pos);
   auto method = unpack ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
@@ -490,6 +491,12 @@ static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
 
 static void registerBoundary(EvalState &S);
 
+/// Nix's parseHashAlgo: the algorithm, or its error (Nix throws it as a usage error).
+static nixstore::HashAlgo hashAlgo(llvm::StringRef s) {
+  if (auto a = nixstore::parseHashAlgo(s)) return *a;
+  throw EvalError(composite::cat("unknown hash algorithm '", s, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"));
+}
+
 void registerStoreBuiltins(EvalState &state) {
   auto &S = state;
   S.addPrimOp("derivationStrict", derivationStrict);
@@ -595,35 +602,26 @@ void registerStoreBuiltins(EvalState &state) {
     st.mkString(v, t);
   });
   S.addPrimOp("__hashFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto algoS = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashFile");
-    auto algo = nixstore::parseHashAlgo(algoS);
-    if (!algo) throw EvalError(composite::cat("unknown hash algorithm '", algoS, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"), pos);
+    auto algo = hashAlgo(st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashFile"));
     NixStringContext ctx;
     composite::Text p = st.coerceToPath(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.hashFile");
     st.realiseContext(ctx, pos);
-    st.mkString(v, nixstore::hashFile(*algo, st.realisePath(p, pos)).to_string(nixstore::HashFormat::Base16, false));
+    st.mkString(v, nixstore::hashFile(algo, st.realisePath(p, pos)).to_string(nixstore::HashFormat::Base16, false));
   });
   S.addPrimOp("__hashString", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto algoS = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashString");
-    auto algo = nixstore::parseHashAlgo(algoS);
-    if (!algo) throw EvalError(composite::cat("unknown hash algorithm '", algoS, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"), pos);
+    auto algo = hashAlgo(st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.hashString"));
     NixStringContext ctx;
     auto s = st.forceString(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.hashString");
-    st.mkString(v, nixstore::hashString(*algo, s).to_string(nixstore::HashFormat::Base16, false));
+    st.mkString(v, nixstore::hashString(algo, s).to_string(nixstore::HashFormat::Base16, false));
   });
   S.addPrimOp("__convertHash", [](EvalState &st, A args, Value &v, PosPtr pos) {
     st.forceAttrs(*args[0], pos, "while evaluating the first argument passed to builtins.convertHash");
-    const Attr *h = args[0]->attrs->get(st.symbols.create("hash"));
-    if (!h) throw EvalError("attribute 'hash' missing", pos);
+    const Attr *h = st.getAttr(args[0]->attrs, st.symbols.create("hash"), "while locating the attribute 'hash'");
     auto hs = st.forceStringNoCtx(*h->value, pos, "while evaluating the attribute 'hash'");
     composite::Maybe<nixstore::HashAlgo> algo;
-    if (const Attr *a = args[0]->attrs->get(st.symbols.create("hashAlgo"))) {
-      auto as = st.forceStringNoCtx(*a->value, pos, "while evaluating the attribute 'hashAlgo'");
-      algo = nixstore::parseHashAlgo(as);
-      if (!algo) throw EvalError(composite::cat("unknown hash algorithm '", as, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"), pos);
-    }
-    const Attr *f = args[0]->attrs->get(st.symbols.create("toHashFormat"));
-    if (!f) throw EvalError("attribute 'toHashFormat' missing", pos);
+    if (const Attr *a = args[0]->attrs->get(st.symbols.create("hashAlgo")))
+      algo = hashAlgo(st.forceStringNoCtx(*a->value, pos, "while evaluating the attribute 'hashAlgo'"));
+    const Attr *f = st.getAttr(args[0]->attrs, st.symbols.create("toHashFormat"), "while locating the attribute 'toHashFormat'");
     auto fs = st.forceStringNoCtx(*f->value, pos, "while evaluating the attribute 'toHashFormat'");
     nixstore::HashFormat fmt;
     if (fs == "base16") fmt = nixstore::HashFormat::Base16;
@@ -643,12 +641,12 @@ void registerStoreBuiltins(EvalState &state) {
     NixStringContext ctx;
     for (auto &a : *args[0]->attrs) {
       auto n = st.symbols[a.name];
-      if (n == "path") path = st.coerceToPath(*a.value, ctx, pos, "while evaluating the 'path' attribute passed to 'builtins.path'");
-      else if (n == "name") name = composite::Text(st.forceStringNoCtx(*a.value, pos));
-      else if (n == "filter") { st.forceFunction(*a.value, pos); filter = a.value; }
-      else if (n == "recursive") method = st.forceBool(*a.value, pos) ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
-      else if (n == "sha256") expected = nixstore::parseHash(st.forceStringNoCtx(*a.value, pos), nixstore::HashAlgo::SHA256);
-      else throw EvalError(composite::cat("unsupported argument '", n, "' to 'builtins.path'"), pos);
+      if (n == "path") path = st.coerceToPath(*a.value, ctx, st.positionOf(a), "while evaluating the 'path' attribute passed to 'builtins.path'");
+      else if (n == "name") name = composite::Text(st.forceStringNoCtx(*a.value, st.positionOf(a), "while evaluating the `name` attribute passed to builtins.path"));
+      else if (n == "filter") { st.forceFunction(*a.value, st.positionOf(a), "while evaluating the `filter` parameter passed to builtins.path"); filter = a.value; }
+      else if (n == "recursive") method = st.forceBool(*a.value, st.positionOf(a), "while evaluating the `recursive` attribute passed to builtins.path") ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
+      else if (n == "sha256") expected = nixstore::parseHash(st.forceStringNoCtx(*a.value, st.positionOf(a), "while evaluating the `sha256` attribute passed to builtins.path"), nixstore::HashAlgo::SHA256);
+      else throw EvalError(composite::cat("unsupported argument '", n, "' to 'builtins.path'"), st.positionOf(a));
     }
     if (path.empty()) throw EvalError("missing required 'path' attribute in the first argument to 'builtins.path'", pos);
     if (name.empty()) name = nixstore::baseNameOf(path);
@@ -657,7 +655,7 @@ void registerStoreBuiltins(EvalState &state) {
   S.addPrimOp("__filterSource", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx;
     composite::Text path = st.coerceToPath(*args[1], ctx, pos, "while evaluating the second argument (the path to filter) passed to 'builtins.filterSource'");
-    st.forceFunction(*args[0], pos);
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.filterSource");
     addPath(st, pos, nixstore::baseNameOf(path), path, args[0], nixstore::FileIngestionMethod::NixArchive,
             nullptr, v, ctx);
   });
@@ -681,9 +679,7 @@ void registerStoreBuiltins(EvalState &state) {
 
 static Value *namedArg(EvalState &st, Value &set, const char *name, PosPtr pos) {
   st.forceAttrs(set, pos);
-  const Attr *a = set.attrs->get(st.symbols.create(name));
-  if (!a) throw EvalError(composite::cat("attribute '", name, "' missing"), pos);
-  return a->value;
+  return st.getAttr(set.attrs, st.symbols.create(name), "")->value;
 }
 
 static composite::Text pathArg(EvalState &st, Value &set, const char *name, PosPtr pos) {

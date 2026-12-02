@@ -484,6 +484,10 @@ func.func private @lx_string(%s: !llvm.ptr) -> i32 {
   %ec__nulerr = arith.constant 3 : i64
   func.call @lx_wr(%s, %c16, %ec__nulerr) : (!llvm.ptr, i64, i64) -> ()
   func.call @lx_wr(%s, %c17, %i) : (!llvm.ptr, i64, i64) -> ()
+  // the piece's span, which the bridge's message shows (Nix's forceNoNullByte)
+  %sh__nulerr = arith.shli %i, %c32 : i64
+  %sp__nulerr = arith.ori %sh__nulerr, %j__after : i64
+  func.call @lx_wr(%s, %c12, %sp__nulerr) : (!llvm.ptr, i64, i64) -> ()
   llvm.return %e32 : i32
 ^escchk:
   %escbit__escchk = arith.andi %fl__strpiece, %one : i64

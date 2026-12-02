@@ -335,11 +335,9 @@ Bindings *nixev_gr_force(EvalState *st, Value *x, PosPtr pos, int64_t catAttrs) 
 }
 int64_t nixev_gr_pair(EvalState *st, Value *e, PosPtr pos, Value **val) { // listToAttrs' {name, value}: the row's first word, the value in *val
   st->forceAttrs(*e, pos, "while evaluating an element of the list passed to builtins.listToAttrs");
-  const Attr *n = e->attrs->get(st->s.name);
-  if (!n) throw EvalError("attribute 'name' missing", pos).addTrace(pos, "in a {name=...; value=...;} pair");
+  const Attr *n = st->getAttr(e->attrs, st->s.name, "in a {name=...; value=...;} pair");
   auto name = st->forceStringNoCtx(*n->value, pos, "while evaluating the `name` attribute of an element of the list passed to builtins.listToAttrs");
-  const Attr *a = e->attrs->get(st->s.value);
-  if (!a) throw EvalError("attribute 'value' missing", pos).addTrace(pos, "in a {name=...; value=...;} pair");
+  const Attr *a = st->getAttr(e->attrs, st->s.value, "in a {name=...; value=...;} pair");
   *val = a->value;
   return int64_t(st->symbolOfString(name)) | int64_t(a->pos) << 32;
 }
@@ -741,7 +739,7 @@ void registerBuiltins(EvalState &state) {
     if (ctx.size() != 1)
       throw EvalError(composite::cat("context of string '", s, "' must have exactly one element, but has ", ctx.size()), pos);
     composite::Text c(*ctx.begin());
-    if (c[0] == '!') throw EvalError(composite::cat("`addDrvOutputDependencies` can only act on derivations, not on a derivation output such as '", c.substr(c.find('!', 1) + 1), "'"), pos);
+    if (c[0] == '!') throw EvalError(composite::cat("`addDrvOutputDependencies` can only act on derivations, not on a derivation output such as '", c.substr(1, c.find('!', 1) - 1), "'"), pos);
     if (c[0] != '=') {
       if (c.size() < 4 || c.substr(c.size() - 4) != ".drv")
         throw EvalError(composite::cat("path '", c, "' is not a derivation"), pos);
@@ -798,11 +796,11 @@ void registerBuiltins(EvalState &state) {
     auto name = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.getAttr");
     st.forceAttrs(*args[1], pos, "while evaluating the second argument passed to builtins.getAttr");
     if (!nixev_ts_getAttr(&st, args[1]->attrs, st.symbolOfString(name), &v, pos))
-      throw EvalError(composite::cat("attribute '", name, "' missing"), pos);
+      throw EvalError(composite::cat("attribute '", name, "' missing")).addTrace(nullptr, "in the attribute set under consideration");
   });
   S.addPrimOp("__unsafeGetAttrPos", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto name = st.forceStringNoCtx(*args[0], pos);
-    st.forceAttrs(*args[1], pos);
+    auto name = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.unsafeGetAttrPos");
+    st.forceAttrs(*args[1], pos, "while evaluating the second argument passed to builtins.unsafeGetAttrPos");
     const Attr *a = args[1]->attrs->get(st.symbolOfString(name));
     if (!a || !a->pos) { st.mkNull(v); return; }
     auto f = nd::decodePos(st.positionOf(*a));
@@ -975,16 +973,12 @@ void registerBuiltins(EvalState &state) {
   S.addPrimOp("__genericClosure", [](EvalState &st, A args, Value &v, PosPtr pos) {
     // As Nix 2.35.4's prim_genericClosure: its forcing and order, and its frames, which print the element and no position.
     st.forceAttrs(*args[0], pos, "while evaluating the first argument passed to builtins.genericClosure");
-    auto attr = [&](Value &set, Symbol name, std::string_view ctx) { // Nix's getAttr: a missing one names the context alone
-      if (const Attr *a = set.attrs->get(name)) return a->value;
-      throw EvalError(composite::cat("attribute '", st.symbols[name], "' missing")).addTrace(nullptr, composite::Text(ctx));
-    };
     auto shown = [&](const char *what, Value *x) { return composite::cat(what, st.printValueForTrace(*x)); };
     const char *in = "in the attrset passed as argument to builtins.genericClosure";
-    Value *ss = attr(*args[0], st.s.startSet, in);
+    Value *ss = st.getAttr(args[0]->attrs, st.s.startSet, in)->value;
     st.forceList(*ss, pos, "while evaluating the 'startSet' attribute passed as argument to builtins.genericClosure");
     if (!ss->listSize()) { v = *ss; return; }
-    Value *op = attr(*args[0], st.s.operator_, in);
+    Value *op = st.getAttr(args[0]->attrs, st.s.operator_, in)->value;
     st.forceFunction(*op, pos, "while evaluating the 'operator' attribute passed as argument to builtins.genericClosure");
     composite::MutableSeries<Value *> res;
     // Nix's own genericClosure keeps its keys in a std::map of the same comparison and adds each key with one insert, and a
@@ -1001,7 +995,7 @@ void registerBuiltins(EvalState &state) {
       auto framed = [&](const char *what, auto &&run) { // Nix's catch: the frame that names the element, then the error on
         try { return run(); } catch (EvalError &err) { err.addTrace(nullptr, shown(what, e)); throw; }
       };
-      Value *key = framed("in genericClosure element ", [&] { st.forceAttrs(*e, pos, ""); return attr(*e, st.s.key, ""); });
+      Value *key = framed("in genericClosure element ", [&] { st.forceAttrs(*e, pos, ""); return st.getAttr(e->attrs, st.s.key, "")->value; });
       st.forceValue(*key, pos);
       try {
         if (!done.insert(key).second) continue;
