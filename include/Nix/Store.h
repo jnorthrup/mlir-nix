@@ -240,7 +240,6 @@ bool isInStore(std::string_view storeDir, std::string_view path);
 composite::Text toStorePath(std::string_view storeDir, std::string_view path);
 bool isStorePath(std::string_view storeDir, std::string_view path);
 composite::Text storePathName(std::string_view storePath);
-composite::Text storePathHashPart(std::string_view storePath);
 
 //===----------------------------------------------------------------------===//
 // Derivations
@@ -291,7 +290,6 @@ struct Derivation {
     return *this;
   }
 
-  bool isFixed() const;
   composite::Text unparse(bool maskOutputs, const DrvInputs *actualInputs = nullptr) const;
   /// SHA-256 of unparse(...): the ATerm text composed once in DrvUnparse.mlir and drained into a Text, then hashed.
   Hash hashUnparsed(bool maskOutputs, const DrvInputs *actualInputs = nullptr) const;
@@ -453,9 +451,6 @@ struct Store {
   composite::Text infoFile(std::string_view path) const;
   SortedMap<composite::Text> realise(std::string_view drvPath,
                                              SortedSet &visiting);
-  void runBuilder(std::string_view drvPath, const Derivation &drv,
-                  const SortedMap<composite::Text> &outputs);
-  void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
 };
 
 /// (.attrs.json, .attrs.sh) contents for a structured-attrs derivation.

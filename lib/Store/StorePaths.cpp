@@ -16,10 +16,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
-
-extern char **environ;
 
 namespace nixstore {
 
@@ -187,60 +184,6 @@ composite::Text jsonFloat(double d) {
 }
 =======
 >>>>>>> 6c664de2a76f1f2073ff40f4ffcd84efbdd450ca
-
-// runProgram's argv pointer fill is lowered/nixstore/StorePathOps.mlir (allocation-free, it runs in the fork child):
-// into[0]=prog, into[k+1]=args[k].c_str() (the Text row's NUL-terminated data ptr), into[n+1]=null.
-extern "C" int64_t nixstore_ts_argv(const char *, const void *, int64_t, char **);
-
-int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args, composite::Text *out,
-               const composite::Text *input, std::string_view cwd) {
-  int outPipe[2], inPipe[2];
-  if (pipe(outPipe) != 0) throw Error("pipe failed");
-  if (input && pipe(inPipe) != 0) throw Error("pipe failed");
-  nixsys::CStr progC(prog), cwdC(cwd); // made before the fork, where an allocation is safe: the child only reads them
-  pid_t pid = fork();
-  if (pid < 0) throw Error("fork failed");
-  if (pid == 0) {
-    if (!cwd.empty() && chdir(cwdC) != 0) _exit(127);
-    dup2(outPipe[1], 1);
-    close(outPipe[0]);
-    close(outPipe[1]);
-    if (input) {
-      dup2(inPipe[0], 0);
-      close(inPipe[0]);
-      close(inPipe[1]);
-    } else {
-      int nul = open("/dev/null", O_RDONLY);
-      dup2(nul, 0);
-    }
-    composite::MutableSeries<char *> argv(args.size() + 2);
-    nixstore_ts_argv(progC.c_str(), args.data(), int64_t(args.size()), argv.data());
-    execvp(progC, argv.data());
-    _exit(127);
-  }
-  close(outPipe[1]);
-  if (input) {
-    close(inPipe[0]);
-    size_t off = 0;
-    while (off < input->size()) {
-      ssize_t n = write(inPipe[1], input->data() + off, input->size() - off);
-      if (n <= 0) break;
-      off += n;
-    }
-    close(inPipe[1]);
-  }
-  char buf[65536];
-  while (true) {
-    ssize_t n = read(outPipe[0], buf, sizeof buf);
-    if (n <= 0) break;
-    if (out) out->put(buf, size_t(n));
-  }
-  close(outPipe[0]);
-  int status;
-  waitpid(pid, &status, 0);
-  if (WIFEXITED(status)) return WEXITSTATUS(status);
-  return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
-}
 
 //===----------------------------------------------------------------------===//
 // NAR
@@ -503,7 +446,7 @@ void restorePath(std::string_view path, std::string_view nar) {
 // Store paths
 //===----------------------------------------------------------------------===//
 
-// nixstore::checkName / outputPathName / isStorePath / storePathName / storePathHashPart are hollowed out to MLIR:
+// nixstore::checkName / outputPathName / isStorePath / storePathName are hollowed out to MLIR:
 // lowered/nixstore/StoreName.mlir (trikeshed.at / slice / text / compare / combine / drain over the byte series), built
 // into NixStore by lib/CMakeLists.txt.  checkName's scan answers a code and the first illegal index; the error wording
 // stays here.  The other bridges size the Text and adopt the drained bytes; the naming algebra is gone from here.
@@ -511,7 +454,6 @@ extern "C" int nixstore_ts_checkname(const char *p, size_t n, size_t *bad);
 extern "C" size_t nixstore_ts_outputname(const char *d, size_t dn, const char *o, size_t on, char *out);
 extern "C" bool nixstore_ts_isstorepath(const char *sd, size_t ss, const char *pd, size_t ps);
 extern "C" size_t nixstore_ts_storename(const char *p, size_t n, char *out);
-extern "C" size_t nixstore_ts_storehash(const char *p, size_t n, char *out);
 
 void checkName(std::string_view name) {
   size_t bad = 0;
@@ -628,13 +570,6 @@ composite::Text storePathName(std::string_view storePath) {
   return t;
 }
 
-composite::Text storePathHashPart(std::string_view storePath) {
-  composite::Text t;
-  t.resize(32);
-  t.truncate(nixstore_ts_storehash(storePath.data(), storePath.size(), t.begin()));
-  return t;
-}
-
 //===----------------------------------------------------------------------===//
 // Derivations
 //===----------------------------------------------------------------------===//
@@ -649,11 +584,6 @@ composite::Text DerivationOutput::methodAlgo() const {
 composite::Text DerivationOutput::fixedPath(std::string_view storeDir, std::string_view drvName,
                                             std::string_view output) const {
   return makeFixedOutputPath(storeDir, outputPathName(drvName, output), method, hash);
-}
-
-bool Derivation::isFixed() const {
-  return outputs.size() == 1 && outputs.begin()->first == "out" &&
-         outputs.begin()->second.kind == DerivationOutput::CAFixed;
 }
 
 // The derivation ATerm text is composed in lowered/nixstore/DrvUnparse.mlir (trikeshed.combineAll + combine + drain over
