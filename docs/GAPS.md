@@ -105,6 +105,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B76 | `nix eval` (the new CLI, lib/Corepkgs/cli.nix) as Nix 2.35.4's: its printer, -f/--file, --apply, options before the command, pure --expr, and its usage errors | pass 72, Kali against Nix 2.35.4 with nix-command and flakes on (scratch gaps/p49/neweval-forms.sh, 50 forms): 24/50.  `-f`, `--apply` and `--extra-experimental-features` were refused ("unsupported option"), an option before the command was taken for the command, `path:./rel` was not resolved, the printer was nix-instantiate's (<LAMBDA>, a derivation as its attributes, a nested throw fatal where Nix prints «error: ...»), `--expr` ran impure, every error carried cli.nix's own frames | neweval-forms.sh | **closed** (pass 72): 54/59 (forms added for pure mode); left: --version's "(mlnix)" by design and B77's four |
 | B77 | pure evaluation forbids what Nix's forbids: an absolute path outside the store read, imported or tested (`access to absolute path '...' is forbidden in pure evaluation mode`) | pass 72: under `nix eval --expr` (pure, as Nix's) mlnix reads /etc/hostname, imports ./f.nix, answers pathExists /etc true; Nix refuses the first two and answers false | neweval-forms.sh's pure forms (4) | **closed** (pass 73): realisePath refuses outside Nix's allowed set (corepkgs; a realised context's closure); pathExists false; neweval-forms 58/59 |
 | B78 | `nix derivation show` prints Nix 2.35.4's derivation JSON (version 4) for the forms Nix takes (several paths, -r, an output by its deriver, an installable), with Nix's errors | pass 74, Kali against Nix 2.35.4 (scratch gaps/p49/drvshow-forms.sh, 8 derivations: input-addressed, multiple outputs with a source and a derivation input, fixed flat and recursive, structured attributes, passAsFile, every env value kind, an output dependency): 0/8.  mlnix printed the pre-2.33 format (paths as keys at the top, inputDrvs/inputSrcs, outputs with hashAlgo "r:sha256" and a hex hash, no version); it took no -r, no output path, no installable | drvshow-forms.sh | **closed** (pass 74): 8/8 byte-identical, the argument forms 6/7 (the seventh needs mlnix to build into a chroot store: B75; on a store mlnix can build into the output form equals the .drv form) |
+| B79 | building reports as Nix 2.35.4's: what will be built (printMissing), each failure as "Cannot build ... Reason ... Output paths" with each dependent that failed by it, nix-build's status 100, the nix command's log tail; nix-build's and the nix command's links and output | pass 76, Kali against Nix 2.35.4 (scratch gaps/p49/build-forms.sh, 29 forms of nix-build, nix-store -r and nix build: plain, with an input, multiple outputs, -o, --no-out-link, --dry-run, a builder that fails, one with no output, a failing input, 25+ log lines, mixed stdout/stderr): 3/19 of the first 19.  mlnix listed nothing before building, said "builder for ... failed with exit code N", exited 1, linked a chroot store's results to its physical paths, printed `nix build`'s paths, named its links result-2 (Nix: result-1) and built a multi-output derivation's out alone | build-forms.sh | **closed** (pass 76): 28/29; the 29th is the order Nix builds two failing inputs of one derivation in (by its goal addresses, not by their names or paths: measured, so not reproducible by rule) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2100,3 +2101,34 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   neweval-forms 58/59); the language suite exact 488/488 both schedules, mlir 64/0; the composite check programs
   (scripts/*-check.cc) all PASS under ASan and UBSan; Mac gate unchanged.
 - C++ 22,159 -> 22,157 (the namespaces +12, paid by the guard's four deletes and two try blocks folded).
+
+### Pass 76 (2026-12-03, from `87d8484`): building as Nix 2.35.4 reports it (B79)
+
+- Found by a new probe set against Kali's Nix 2.35.4, now that mlnix builds into chroot stores (pass 75): scratch
+  gaps/p49/build-forms.sh, each form in a fresh directory on its own chroot store, Nix's sandbox off and one job;
+  stdout, stderr (the builders' own lines aside), status and the result links compared.  3/19 at first.
+- Done:
+  - Store::buildPaths (new): Nix's queryMissing (a derivation with an output not valid is built, and so its inputs
+    alike) and printMissing ("this derivation will be built:" / "these N derivations will be built:", each after the
+    inputs it waits for, from the paths in order), then the builds.  nix-build and nix-store -r (now with --dry-run)
+    collect their derivations and build them together, as Nix's buildPaths, then link and print.
+  - BuildError (new): Nix's "Cannot build 'D'.  Reason: builder failed with exit code N.  Output paths: ..." and each
+    dependent that failed by it ("1 dependency failed."); nix-build and nix-store exit 100 for it, the nix command 1.
+  - The builder's stdout and stderr go through a pipe: passed on as they come (nix-build's), the last 25 lines kept for
+    the nix command's report ("Last N log lines:", "> ...", "For full logs, run: nix log D").  A builder that wrote
+    nothing has no tail, as in Nix.
+  - The nix command's build (`mlnix build --nix-cli` from cli.nix): Nix's queryOutputs (the output specified, else
+    meta.outputsToInstall, else every output) each linked (result, result-dev), installables numbered from 0
+    (result, result-1), nothing printed unless --print-out-paths.  A result link is the logical store path, a chroot
+    store's too; the GC's root scan already reads such a link.
+  - "failed to produce output path for output 'out' at" quotes the path, and on a chroot store names Nix's own place
+    for it (ROOT/D.chroot/root/P).
+- Measured: build-forms.sh 28/29; the one left is the order Nix 2.35.4 builds two failing inputs of one derivation in:
+  it is neither the inputs' path order nor their names' (measured with three failing inputs named so the two orders
+  differ), and mlnix's (the path order) is kept.  store-forms 37/37, drvshow-forms 8/8 and 7/7, gc-ab2 3/3,
+  gc-keep 4/4, hash-forms 51/53, version-forms 10/10, cli-forms 72/72, neweval-forms 58/59 unchanged; the language
+  suite exact 488/488 both schedules, mlir 64/0; Mac gate unchanged.
+- Paid: DerivationOutput::pathIn (an output's recorded or computed path: four copies of the expression), marshalDrv's
+  and parseDerivation's per-kind switches as the rules they are, printStats' three ranked tables as one rankedOut,
+  parseCommon's two-line branches as the file's one-line chain.  The stats print the same rows (the count-1 ties of
+  `top ops` vary from run to run in the old binary as in the new).  C++ 22,157 -> 22,155.

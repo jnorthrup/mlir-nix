@@ -42,6 +42,14 @@ template <class C> composite::MutableSeries<GWin> wins(const C &texts) {
   for (const composite::Text &t : texts) w.append({t.data(), int64_t(t.size())});
   return w;
 }
+/// Nix's BuildError text: "Cannot build 'D'.", the reason, the output paths (in path order) under it.
+composite::Text cannotBuild(std::string_view drvPath, const SortedMap<composite::Text> &outputs, std::string_view reason) {
+  composite::Text t = composite::cat("Cannot build '", drvPath, "'.\n       Reason: ", reason, ".\n       Output paths:");
+  SortedSet paths;
+  for (auto &[n, p] : outputs) paths.insert(p);
+  for (auto &p : paths) t.put("\n         ").put(p);
+  return t;
+}
 #ifdef __linux__
 /// A builder of a chroot store sees it at the logical store directory, as Nix's sandbox does: a user namespace (this
 /// user mapped to itself, so the outputs are its) and a mount namespace in which `real` is bound over `logical`.
@@ -581,9 +589,29 @@ void Store::ensurePath(std::string_view path) {
   throw Error(composite::cat("path '", path, "' is not valid and cannot be substituted (no binary caches)"));
 }
 
-SortedMap<composite::Text> Store::buildDerivation(std::string_view drvPath) {
-  SortedSet visiting;
-  return realise(drvPath, visiting);
+SortedMap<composite::Text> Store::buildDerivation(std::string_view drvPath) { SortedSet visiting; return realise(drvPath, visiting); }
+
+void Store::buildPaths(const composite::MutableSeries<composite::Text> &drvs, bool dryRun) {
+  SortedSet will, seen; // Nix's queryMissing: a derivation with an output not valid is built, and so its inputs alike
+  auto need = [&](auto &self, std::string_view d) -> void {
+    if (!seen.insert(d)) return;
+    const Derivation &drv = readDerivation(d);
+    if (!composite::anyOf(drv.outputs.rows, [&](auto &r) { return !isValidPath(r.second.pathIn(settings.storeDir, drv.name, r.first)); })) return;
+    will.insert(d);
+    for (auto &[in, outs] : drv.inputDrvs) self(self, in);
+  };
+  for (auto &d : drvs) need(need, d);
+  composite::MutableSeries<composite::Text> order; // printMissing's (topoSortPaths reversed): depth first from each one in
+  SortedSet done;                                  // path order, a derivation after those of its inputs to be built
+  auto visit = [&](auto &self, const composite::Text &d) -> void {
+    if (!done.insert(d)) return;
+    for (auto &[in, outs] : readDerivation(d).inputDrvs) if (will.count(in)) self(self, in);
+    order.append(d.clone());
+  };
+  for (auto &d : will) visit(visit, d);
+  if (!order.empty()) log(order.size() == 1 ? composite::Text("this derivation will be built:") : composite::cat("these ", order.size(), " derivations will be built:"));
+  for (auto &d : order) log(composite::cat("  ", d));
+  if (!dryRun) for (auto &d : drvs) buildDerivation(d);
 }
 
 SortedMap<composite::Text> Store::realise(std::string_view drvPath,
@@ -592,18 +620,11 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
   Derivation drv = readDerivation(drvPath);
   SortedMap<composite::Text> outputs;
   for (auto &[name, o] : drv.outputs) {
-    if (o.kind == DerivationOutput::InputAddressed || o.kind == DerivationOutput::CAFixed)
-      outputs[name] = o.kind == DerivationOutput::CAFixed && o.path.empty()
-                          ? o.fixedPath(settings.storeDir, drv.name, name) : o.path.clone();
-    else
+    if (o.kind != DerivationOutput::InputAddressed && o.kind != DerivationOutput::CAFixed)
       throw Error(composite::cat("cannot build derivation '", drvPath, "': content-addressed/impure outputs are not supported"));
+    outputs[name] = o.pathIn(settings.storeDir, drv.name, name);
   }
-  bool allValid = true;
-  for (auto &[n, p] : outputs) allValid &= isValidPath(p);
-  if (allValid) {
-    visiting.erase(drvPath);
-    return outputs;
-  }
+  if (!composite::anyOf(outputs.rows, [&](auto &r) { return !isValidPath(r.second); })) return visiting.erase(drvPath), composite::mv(outputs);
   if (settings.readOnly) throw Error(composite::cat("cannot build '", drvPath, "' in read-only mode"));
 #ifndef __linux__ // Linux builds into a chroot store as Nix does, its store mounted at the logical directory (enterStore)
   if (!settings.realRoot.empty())
@@ -612,7 +633,8 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
                                "'); use --store-dir with a writable directory to build"));
 #endif
   for (auto &[inDrv, outs] : drv.inputDrvs) {
-    auto res = realise(inDrv, visiting);
+    SortedMap<composite::Text> res;
+    try { res = realise(inDrv, visiting); } catch (BuildError &e) { e.more.append(cannotBuild(drvPath, outputs, "1 dependency failed")); throw; }
     for (auto &o : outs)
       if (!res.count(o)) throw Error(composite::cat("derivation '", inDrv, "' does not have output '", o, "'"));
   }
@@ -627,21 +649,17 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
   {
     SortedSet inputs(drv.inputSrcs.begin(), drv.inputSrcs.end());
     for (auto &[inDrv, outs] : drv.inputDrvs) {
-      Derivation d = readDerivation(inDrv);
-      for (auto &o : outs) {
-        auto &out = d.outputs.at(o);
-        inputs.insert(out.kind == DerivationOutput::CAFixed && out.path.empty()
-                          ? out.fixedPath(settings.storeDir, d.name, o) : out.path.clone());
-      }
+      const Derivation &d = readDerivation(inDrv);
+      for (auto &o : outs) inputs.insert(d.outputs.at(o).pathIn(settings.storeDir, d.name, o));
     }
     candidates = computeFSClosure(inputs);
     for (auto &[n, p] : outputs) candidates.insert(p);
   }
   for (auto &[name, path] : outputs) {
     composite::Text real = toReal(path);
-    if (!pathExists(real))
-      throw Error(composite::cat("builder for '", drvPath, "' failed to produce output path for output '", name,
-                                 "' at '", path, "'"));
+    if (!pathExists(real)) // Nix's own place for it: its chroot under the store, when the store is a chroot store
+      throw Error(composite::cat("builder for '", drvPath, "' failed to produce output path for output '", name, "' at \"",
+                                 settings.realRoot.empty() ? path.clone() : composite::cat(settings.realRoot, drvPath, ".chroot/root", path), "\""));
     canonicalisePathMetaData(real);
     auto &o = drv.outputs.at(name);
     if (o.kind == DerivationOutput::CAFixed) {
@@ -732,6 +750,8 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
   nixstore_ts_cstrs(&envBlock, env.rows.data(), env.size(), 1, envp.data());
   nixstore_ts_cstrs(&argBlock, args.data(), args.size(), 0, argv.data());
 
+  int pipeFds[2]; // the builder's stdout and stderr, read here: passed on to stderr, its last 25 lines kept for the report
+  if (pipe(pipeFds) != 0) throw Error("creating a pipe for the builder's log failed");
   pid_t pid = fork();
   if (pid < 0) throw Error("fork failed");
   if (pid == 0) {
@@ -740,26 +760,38 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
       fprintf(stderr, "error: cannot see the chroot store '%s' at '%s' (a user and mount namespace): %s\n", settings.realRoot.c_str(), settings.storeDir.c_str(), strerror(errno)), _exit(127);
 #endif
     if (chdir(top.c_str()) != 0) _exit(127);
-    int nul = open("/dev/null", O_RDONLY);
-    dup2(nul, 0);
-    dup2(2, 1);
+    dup2(open("/dev/null", O_RDONLY), 0); // nothing to read; its output and errors into the pipe
+    dup2(pipeFds[1], 1), dup2(pipeFds[1], 2), close(pipeFds[0]), close(pipeFds[1]);
     setsid();
     execve(drv.builder.c_str(), argv.data(), envp.data());
     fprintf(stderr, "error: executing '%s': %s\n", drv.builder.c_str(), strerror(errno));
     _exit(127);
   }
-  int status;
-  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  close(pipeFds[1]);
+  composite::Text logged; // what the builder wrote, passed on as it comes; the last MiB kept for the report's tail
+  char chunk[4096];
+  for (ssize_t n; (n = read(pipeFds[0], chunk, sizeof chunk)) != 0;) {
+    if (n < 0) { if (errno == EINTR) continue; break; }
+    if (!settings.quietBuilds) nixsys::toStderr(chunk, size_t(n)); // nix-build's (the nix command shows the tail at a failure)
+    logged.put(std::string_view(chunk, size_t(n)));
+    if (logged.size() > (1u << 20)) logged = composite::Text(logged.substr(logged.size() - (1u << 19)));
   }
+  close(pipeFds[0]);
+  int status;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
   bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
   if (!ok) {
     for (auto &[n, p] : outputs)
       if (pathExists(toReal(p))) deletePathRecursive(toReal(p));
-    composite::Text why = WIFEXITED(status) ? composite::cat("failed with exit code ", WEXITSTATUS(status))
-                                            : composite::cat("was killed by signal ", WTERMSIG(status));
     if (settings.keepFailed) log(composite::cat("note: keeping build directory '", top, "'"));
     else deletePathRecursive(top);
-    throw Error(composite::cat("builder for '", drvPath, "' ", why));
+    if (!WIFEXITED(status)) throw Error(composite::cat("builder for '", drvPath, "' was killed by signal ", WTERMSIG(status)));
+    BuildError e(cannotBuild(drvPath, outputs, composite::cat("builder failed with exit code ", WEXITSTATUS(status))));
+    composite::MutableSeries<composite::Text> lines; // Nix's "Last N log lines": up to 25, a last line without its newline too
+    composite::eachLine(logged.data(), uint32_t(logged.size()), [&](const char *p, uint32_t n) { lines.append(composite::Text(p, n)); });
+    for (size_t i = lines.size() > 25 ? lines.size() - 25 : 0; i < lines.size(); i++) e.log.append(composite::mv(lines[i]));
+    e.drvPath = composite::Text(drvPath);
+    throw e;
   }
   deletePathRecursive(top);
 }
@@ -795,7 +827,7 @@ void Store::builtinFetchurl(const Derivation &drv, const SortedMap<composite::Te
 void Store::addPermRoot(std::string_view storePath, std::string_view link) {
   nixsys::CStr linkC(link);
   unlink(linkC);
-  if (symlink(toReal(storePath).c_str(), linkC) != 0)
+  if (symlink(nixsys::CStr(storePath), linkC) != 0) // the store path itself, as Nix links it (a chroot store's too)
     throw Error(composite::cat("creating symlink '", link, "': ", strerror(errno)));
   composite::Text rootDir = settings.stateDir + "/gcroots/auto";
   createDirs(rootDir);

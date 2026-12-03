@@ -46,11 +46,8 @@ static composite::Text drvMsg(int64_t c, std::string_view a = {}, std::string_vi
 
 static void addOutputsToResult(EvalState &st, EvalState::BindingsBuilder &bb, std::string_view drvPath,
                                const nixstore::Derivation &drv) {
-  for (auto &[name, o] : drv.outputs) {
-    composite::Text p = o.kind == nixstore::DerivationOutput::CAFixed && o.path.empty()
-                            ? o.fixedPath(st.store->storeDir(), drv.name, name) : o.path.clone();
-    st.mkString(bb.alloc(name), p, NixStringContext{st.copyString(drvMsg(DM_OUTCTX, name, drvPath))});
-  }
+  for (auto &[name, o] : drv.outputs)
+    st.mkString(bb.alloc(name), o.pathIn(st.store->storeDir(), drv.name, name), NixStringContext{st.copyString(drvMsg(DM_OUTCTX, name, drvPath))});
 }
 
 static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {

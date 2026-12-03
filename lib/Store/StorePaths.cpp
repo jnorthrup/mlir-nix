@@ -671,29 +671,12 @@ void marshalDrv(const Derivation &d, bool maskOutputs, const DrvInputs *actualIn
   b.srcs.reserve(d.inputSrcs.size());
   b.args.reserve(d.args.size());
   b.env.reserve(d.env.size() + 1);
-  for (const auto &[name, o] : d.outputs) {
-    DrvWin pw = empty, aw = empty, hw = empty;
-    switch (o.kind) {
-    case DerivationOutput::InputAddressed:
-      pw = maskOutputs ? empty : win(o.path);
-      break;
-    case DerivationOutput::CAFixed: {
-      pw = maskOutputs ? empty : win(o.path);
-      composite::Text a = o.methodAlgo(), h = o.hash.to_string(HashFormat::Base16, false);
-      aw = win(a); hw = win(h); b.owned.append(composite::mv(a)); b.owned.append(composite::mv(h));
-      break;
-    }
-    case DerivationOutput::CAFloating: {
-      composite::Text a = o.methodAlgo(); aw = win(a); b.owned.append(composite::mv(a));
-      break;
-    }
-    case DerivationOutput::Deferred:
-      break;
-    case DerivationOutput::Impure: {
-      composite::Text a = o.methodAlgo(); aw = win(a); b.owned.append(composite::mv(a)); hw = winv("impure");
-      break;
-    }
-    }
+  for (const auto &[name, o] : d.outputs) { // path: input-addressed and fixed (unmasked); algorithm: all but those two and
+    using K = DerivationOutput;              // deferred; hash: fixed's in base16, impure's the word
+    DrvWin pw = !maskOutputs && (o.kind == K::InputAddressed || o.kind == K::CAFixed) ? win(o.path) : empty, aw = empty, hw = empty;
+    if (o.kind != K::InputAddressed && o.kind != K::Deferred) aw = win(b.owned[b.owned.append(o.methodAlgo())]);
+    if (o.kind == K::CAFixed) hw = win(b.owned[b.owned.append(o.hash.to_string(HashFormat::Base16, false))]);
+    if (o.kind == K::Impure) hw = winv("impure");
     b.outs.append(DrvOut{win(name), pw, aw, hw}); b.kinds.append(int64_t(o.kind));
   }
   for (const auto &[path, outs] : inputs) {
@@ -771,27 +754,20 @@ Derivation parseDerivation(std::string_view text, composite::Text name) {
   const DrvWin *w = wins.data();
   const int64_t *c = counts.data();
   auto next = [&] { const DrvWin &x = *w++; return std::string_view(x.p, x.n); };
-  for (int64_t i = 0; i < c[0]; i++) {
-    std::string_view id = next(), path = next(), a = next(), hash = next();
-    DerivationOutput o;
+  for (int64_t i = 0; i < c[0]; i++) { // an output by its fields: no algorithm, input-addressed (deferred with no path);
+    std::string_view id = next(), path = next(), a = next(), hash = next(); // else fixed with a hash, impure by the word,
+    DerivationOutput o;                                                      // floating with neither
+    using K = DerivationOutput;
+    o.kind = a.empty() ? (path.empty() ? K::Deferred : K::InputAddressed) : hash == "impure" ? K::Impure : hash.empty() ? K::CAFloating : K::CAFixed;
+    if (o.kind == K::InputAddressed || o.kind == K::CAFixed) o.path = composite::Text(path);
     if (!a.empty()) {
-      o.method = FileIngestionMethod::Flat;
-      if (a.rfind("r:", 0) == 0) { o.method = FileIngestionMethod::NixArchive; a = a.substr(2); }
-      else if (a.rfind("text:", 0) == 0) { o.method = FileIngestionMethod::Text; a = a.substr(5); }
+      bool r = a.starts_with("r:"), t = a.starts_with("text:");
+      o.method = r ? FileIngestionMethod::NixArchive : t ? FileIngestionMethod::Text : FileIngestionMethod::Flat;
+      a = a.substr(r ? 2 : t ? 5 : 0);
       auto ha = parseHashAlgo(a);
       if (!ha) throw Error(composite::cat("unknown hash algorithm '", a, "' in derivation"));
       o.hashAlgo = *ha;
-      if (hash == "impure") o.kind = DerivationOutput::Impure;
-      else if (!hash.empty()) {
-        o.kind = DerivationOutput::CAFixed;
-        o.hash = parseHash(hash, *ha);
-        o.path = composite::Text(path);
-      } else o.kind = DerivationOutput::CAFloating;
-    } else if (path.empty()) {
-      o.kind = DerivationOutput::Deferred;
-    } else {
-      o.kind = DerivationOutput::InputAddressed;
-      o.path = composite::Text(path);
+      if (o.kind == K::CAFixed) o.hash = parseHash(hash, *ha);
     }
     d.outputs[id] = composite::mv(o);
   }

@@ -21,10 +21,10 @@ let
   # -- the argument vector ----------------------------------------------------------------------------------------
   # Nix's options by arity; any may come before the command (`nix --extra-experimental-features 'nix-command flakes'
   # eval ...`).  Experimental features are all on in mlnix, so their options are taken and ignored.
-  ignored = [ "--print-out-paths" "--refresh" "--no-write-lock-file" "--accept-flake-config" "--quiet" "-L" "--print-build-logs"
+  ignored = [ "--refresh" "--no-write-lock-file" "--accept-flake-config" "--quiet" "-L" "--print-build-logs"
     "--no-warn-dirty" "--offline" "-v" "--verbose" "--debug" ];
   ignored1 = [ "--extra-experimental-features" "--experimental-features" "--log-format" "-j" "--max-jobs" "--cores" ];
-  kept0 = [ "--raw" "--json" "--strict" "--show-trace" ];
+  kept0 = [ "--raw" "--json" "--strict" "--show-trace" "--print-out-paths" "--dry-run" ];
   kept1 = [ "-o" "--out-link" "-I" "--store" "--store-dir" "--system" "--apply" ];
   kept2 = [ "--arg" "--argstr" "--option" ];
   arity = a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" ]) then 1 else if elem a kept2 then 2 else 0;
@@ -190,7 +190,7 @@ let
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
     else if cmd == "build" then
-      let p = parsed cmd rest; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then installablesOf p else [ ])) (procExec { prog = self; args = [ "build" ] ++ p.kept ++ exprArgs p; })
+      let p = parsed cmd rest; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then installablesOf p else [ ])) (procExec { prog = self; args = [ "build" "--nix-cli" ] ++ p.kept ++ exprArgs p; })
     else if cmd == "eval" then
       let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = [ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p; }
     else if cmd == "run" then

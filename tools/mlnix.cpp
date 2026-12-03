@@ -42,6 +42,7 @@ unsigned long toUnsigned(std::string_view v) { return nixsys::stoValue("stoul", 
 
 const char *usageOf = "mlnix"; // whose --help a usage error points to: the Nix command a subcommand stands for
 bool nixEval = false; // `mlnix eval`, which nix eval runs: its printer (Nix's ValuePrinter: forced, derivations by path, lambdas by place)
+bool nixCli = false; // `mlnix build --nix-cli`, which nix build runs: its outputs, links, output and status
 
 [[noreturn]] void usage(std::string_view msg) {
   composite::Text t;
@@ -97,7 +98,7 @@ struct Options {
   composite::MutableSeries<composite::Text> includes;
   bool fromArgs = false, readStdin = false, evalOnly = false, parseOnly = false, strict = false;
   bool json = false, xml = false, raw = false, location = true, findFile = false;
-  bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false;
+  bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false, printOutPaths = false;
   bool emitMLIR = false, noOpt = false;
   composite::Text outLink = "result", addRoot, apply; // apply: --apply's function, called on the result (nix eval's)
   EvalSettings eval;
@@ -117,38 +118,20 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
                                            : composite::cat("flag '", arg, "' requires ", arity, " argument(s), but only ", took, " were given"));
     return took++, argv[++i];
   };
-  if (arg == "-I" || arg == "--include") {
-    std::string_view v = next();
-    o.includes.append(composite::Text(v));
-  } else if (arg.rfind("-I", 0) == 0 && arg.size() > 2) {
-    o.includes.append(composite::Text(arg.substr(2)));
-  } else if (arg == "--arg") {
-    composite::Text n(next()), v(next());
-    o.argExprs.append({composite::mv(n), composite::mv(v)});
-  } else if (arg == "--argstr") {
-    composite::Text n(next()), v(next());
-    o.argStrs.append({composite::mv(n), composite::mv(v)});
-  } else if (arg == "-A" || arg == "--attr") {
-    o.attrPaths.append(composite::Text(next()));
-  } else if (arg == "-E" || arg == "--expr") {
-    o.fromArgs = true;
-  } else if (arg == "--apply") {
-    o.apply = composite::Text(next());
-  } else if (arg == "--version") {
-    version();
-  } else if (arg == "--show-trace" || arg == "--no-show-trace") {
-    o.eval.showTrace = arg == "--show-trace";
-  } else if (arg == "--trace-verbose") {
-    o.eval.traceVerbose = true;
-  } else if (arg == "--abort-on-warn") {
-    o.eval.abortOnWarn = true;
-  } else if (arg == "--pure-eval") {
-    o.eval.pureEval = true;
-  } else if (arg == "--impure") {
-    o.eval.pureEval = false;
-  } else if (arg == "--restrict-eval") {
-    o.eval.restrictEval = true;
-  } else if (arg == "--extra-experimental-features" || arg == "--experimental-features") {
+  if (arg == "-I" || arg == "--include") o.includes.append(composite::Text(next()));
+  else if (arg.rfind("-I", 0) == 0 && arg.size() > 2) o.includes.append(composite::Text(arg.substr(2)));
+  else if (arg == "--arg") o.argExprs.append({composite::Text(next()), composite::Text(next())}); // a braced list's order: the name, then the value
+  else if (arg == "--argstr") o.argStrs.append({composite::Text(next()), composite::Text(next())});
+  else if (arg == "-A" || arg == "--attr") o.attrPaths.append(composite::Text(next()));
+  else if (arg == "-E" || arg == "--expr") o.fromArgs = true;
+  else if (arg == "--apply") o.apply = composite::Text(next());
+  else if (arg == "--version") version();
+  else if (arg == "--show-trace" || arg == "--no-show-trace") o.eval.showTrace = arg == "--show-trace";
+  else if (arg == "--trace-verbose") o.eval.traceVerbose = true;
+  else if (arg == "--abort-on-warn") o.eval.abortOnWarn = true;
+  else if (arg == "--pure-eval" || arg == "--impure") o.eval.pureEval = arg == "--pure-eval";
+  else if (arg == "--restrict-eval") o.eval.restrictEval = true;
+  else if (arg == "--extra-experimental-features" || arg == "--experimental-features") {
     std::string_view f = next();
     composite::eachWord(f.data(), uint32_t(f.size()), [&](const char *p, uint32_t n) {
       std::string_view w(p, n);
@@ -167,35 +150,21 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
     nixfe::Lint l = v == "warn" ? nixfe::Lint::Warn : v == "fatal" ? nixfe::Lint::Fatal : nixfe::Lint::Ignore;
     if (v != "warn" && v != "fatal" && v != "ignore")
       usage(composite::cat("option '", arg.substr(2), "' has invalid value '", v, "' (expected 'ignore', 'warn', or 'fatal')"));
-    if (arg == "--lint-absolute-path-literals") o.eval.lintAbsolutePaths = l;
-    else if (arg == "--lint-short-path-literals") o.eval.lintShortPaths = l;
-    else o.eval.lintUrls = l;
-  } else if (arg == "--system") {
-    o.eval.currentSystem = composite::Text(next());
-  } else if (arg == "--store-dir") {
-    o.store.storeDir = absPath(next());
-    o.storeDirSet = true;
-  } else if (arg == "--store") {
+    (arg == "--lint-absolute-path-literals" ? o.eval.lintAbsolutePaths : arg == "--lint-short-path-literals" ? o.eval.lintShortPaths : o.eval.lintUrls) = l;
+  } else if (arg == "--system") o.eval.currentSystem = composite::Text(next());
+  else if (arg == "--store-dir") o.store.storeDir = absPath(next()), o.storeDirSet = true;
+  else if (arg == "--store") {
     std::string_view s = next();
     if (s == "dummy://") o.readOnly = o.store.dummy = true;
     else if (s.rfind("local?root=", 0) == 0) { o.store.realRoot = absPath(s.substr(11)); o.storeRootSet = true; }
     else if (s != "auto" && s != "local" && s != "daemon") { o.store.realRoot = absPath(s); o.storeRootSet = true; }
-  } else if (arg == "--readonly-mode") {
-    o.readOnly = true;
-  } else if (arg == "--read-write-mode") {
-    o.readWrite = true;
-  } else if (arg == "-K" || arg == "--keep-failed") {
-    o.store.keepFailed = true;
-  } else if (arg == "-j" || arg == "--max-jobs" || arg == "--cores") {
-    std::string_view v = next();
-    if (arg == "--cores") o.store.cores = toUnsigned(v);
-  } else if (arg == "--no-opt") {
-    o.noOpt = true;
-  } else if (arg == "-v" || arg == "--verbose" || arg == "-Q" || arg == "--no-build-output" || arg == "--quiet" ||
-             arg == "--no-substitute" || arg == "--fallback" || arg == "-L" || arg == "--print-build-logs") {
-  } else {
-    return false;
-  }
+  } else if (arg == "--readonly-mode") o.readOnly = true;
+  else if (arg == "--read-write-mode") o.readWrite = true;
+  else if (arg == "-K" || arg == "--keep-failed") o.store.keepFailed = true;
+  else if (arg == "-j" || arg == "--max-jobs" || arg == "--cores") { if (std::string_view v = next(); arg == "--cores") o.store.cores = toUnsigned(v); }
+  else if (arg == "--no-opt") o.noOpt = true;
+  else return arg == "-v" || arg == "--verbose" || arg == "-Q" || arg == "--no-build-output" || arg == "--quiet" ||
+              arg == "--no-substitute" || arg == "--fallback" || arg == "-L" || arg == "--print-build-logs"; // taken, and nothing to do
   return true;
 }
 /// Each argument from start that the common options do not take, as f(a, i) (an option with a value moves i past it).
@@ -305,6 +274,8 @@ Value *findAlongAttrPath(EvalState &st, std::string_view path, const AutoArgs &a
 
 struct DrvInfo {
   composite::Text drvPath, outputName;
+  composite::MutableSeries<composite::Text> installs; // the outputs built and linked, in name order: nix-build's own one,
+  int64_t installable = 0;                            // the nix command's outputs to install; the installable it came from
 };
 
 /// v as Nix's getDerivation sees it: a derivation is kept (each set once) and false is returned; true for anything else.
@@ -319,6 +290,13 @@ bool getDerivation(EvalState &st, Value &v, composite::MutableSeries<DrvInfo> &d
   d.drvPath = st.coerceToString(*dp->value, ctx, false, false);
   d.outputName = "out";
   if (const Attr *on = v.attrs->get(st.s.outputName)) d.outputName = composite::Text(st.forceStringNoCtx(*on->value));
+  auto field = [&](Value &s, const char *n) { st.forceValue(s); const Attr *a = s.type == VType::Attrs ? s.attrs->get(st.symbols.create(n)) : nullptr; return a ? a->value : nullptr; };
+  Value *specified = nixCli ? field(v, "outputSpecified") : nullptr, *meta = nixCli ? field(v, "meta") : nullptr; // Nix's queryOutputs:
+  Value *list = !nixCli || (specified && st.forceBool(*specified, nullptr)) ? nullptr : meta && field(*meta, "outputsToInstall") ? field(*meta, "outputsToInstall") : field(v, "outputs");
+  nixstore::SortedSet names; // the one specified, else meta.outputsToInstall, else every output
+  for (size_t i = 0; list && i < list->listSize(); i++) names.insert(st.forceStringNoCtx(*list->list.elems[i]));
+  if (!list) names.insert(d.outputName);
+  for (auto &n : names) d.installs.append(n.clone());
   drvs.append(composite::mv(d));
   return false;
 }
@@ -380,6 +358,16 @@ int reportError(EvalState *st) {
     lineToStderr(composite::cat(formatError(st, e), "\nTry '", usageOf, " --help' for more information."));
   } catch (EvalError &e) {
     lineToStderr(formatError(st, e));
+  } catch (nixstore::BuildError &e) { // each failed build, then each that failed by it, as Nix reports them; its status
+    composite::Text t = composite::cat("error: ", e.what());
+    if (nixCli && !e.log.empty()) { // the nix command's report: the builder's last lines and where the rest is
+      t.put("\n       Last ").putInt(e.log.size()).put(" log lines:");
+      for (auto &l : e.log) t.put("\n       > ").put(l);
+      t.put("\n       For full logs, run:\n         nix log ").put(e.drvPath);
+    }
+    lineToStderr(t);
+    for (auto &m : e.more) lineToStderr(composite::cat("error: ", m));
+    return nixCli ? 1 : 100;
   } catch (nixstore::Error &e) {
     lineToStderr(composite::cat("error: ", e.what()));
   }
@@ -466,8 +454,8 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
     return handleParsed(composite::mv(text), nixstore::dirOf(resolved), resolved, resolved);
   };
 
-  int rootNr = 0;
-  composite::MutableSeries<composite::Text> buildOutputs;
+  int rootNr = 0, installNr = 0; // installNr: the installable (a root by an attribute path), as the nix command counts
+  composite::MutableSeries<DrvInfo> builds; // nix-build's derivations, built together after the evaluation
   for (uint32_t i = 0, nRoots = o.readStdin ? 1 : o.files.size(); i < nRoots; i++) {
     Value *root = rootOf(i);
     if (!root) continue;
@@ -475,6 +463,7 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
       Value &v = *findAlongAttrPath(st, ap, autoArgs, *root);
       st.forceValue(v);
       NixStringContext ctx;
+      installNr++;
       if (o.evalOnly) {
         Value vRes, applied;
         if (autoArgs.empty()) vRes = v;
@@ -528,26 +517,26 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
             } else gcWarning();
             if (d.outputName != "out") out.put('!').put(d.outputName);
             lineToStdout(out);
-          } else {
-            if (o.dryRun) {
-              lineToStderr(composite::cat("these derivations will be built:\n  ", d.drvPath));
-              continue;
-            }
-            auto outs = store->buildDerivation(d.drvPath);
-            composite::Text outPath = outs.at(d.outputName).clone();
-            if (!o.noOutLink) {
-              composite::Text link = o.outLink.clone();
-              if (++rootNr > 1) link.put('-').putInt(rootNr);
-              if (d.outputName != "out") link.put('-').put(d.outputName);
-              store->addPermRoot(outPath, absPath(link));
-            }
-            buildOutputs.append(composite::mv(outPath));
-          }
+          } else d.installable = installNr - 1, builds.append(composite::mv(d)); // built together, as Nix's buildPaths
         }
       }
     }
   }
-  for (auto &p : buildOutputs) lineToStdout(p);
+  if (!build) return 0;
+  composite::MutableSeries<composite::Text> drvPaths;
+  for (auto &d : builds) drvPaths.append(d.drvPath.clone());
+  store->buildPaths(drvPaths, o.dryRun);
+  for (uint32_t k = 0; !o.dryRun && k < builds.size(); k++) { // the links, once every build is done: nix-build's
+    auto outs = store->buildDerivation(builds[k].drvPath);      // result, result-2, ...; the nix command's result,
+    for (auto &name : builds[k].installs) {                     // result-1, each output not out by its name
+      const composite::Text &outPath = outs.at(name);
+      composite::Text link = o.outLink.clone();
+      if (nixCli ? builds[k].installable > 0 : k > 0) link.put('-').putInt(nixCli ? builds[k].installable : int64_t(k) + 1);
+      if (name != "out") link.put('-').put(name);
+      if (!o.noOutLink) store->addPermRoot(outPath, absPath(link));
+      if (!nixCli || o.printOutPaths) lineToStdout(outPath);
+    }
+  }
   return 0;
 }
 
@@ -569,6 +558,8 @@ int cmdInstantiate(int argc, char **argv, int start, bool build) {
     else if (a == "--indirect") {}
     else if (a == "-o" || a == "--out-link") { if (++i >= argc) usage(composite::cat("'", a, "' requires an argument")); o.outLink = argv[i]; }
     else if (a == "--no-out-link") o.noOutLink = true;
+    else if (a == "--nix-cli") nixCli = true, o.store.quietBuilds = true;
+    else if (a == "--print-out-paths") o.printOutPaths = true;
     else if (a == "-") o.readStdin = true;
     else if (a.size() > 1 && a[0] == '-') usage(composite::cat("unrecognised flag '", a, "'")); // an expression too (-E takes none)
     else o.files.append(composite::Text(a));
@@ -602,6 +593,7 @@ int cmdStore(int argc, char **argv, int start) {
     else if (a == "--include-outputs") includeOutputs = true;
     else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") recursive = true;
+    else if (a == "--dry-run") o.dryRun = true;
     else if (a.size() > 1 && a[0] == '-') bad = bad.empty() ? composite::Text(a) : composite::mv(bad); // Nix: the operation first, then "unknown flag"
     else args.append(composite::Text(a));
   });
@@ -633,15 +625,17 @@ int cmdStore(int argc, char **argv, int start) {
         if (struct stat st; lstat(src.c_str(), &st) != 0) throw nixstore::Error(composite::cat("opening file \"", src, "\": ", strerror(errno)));
         lineToStdout(store.addToStore(nixstore::baseNameOf(src), src, op == "--add" || recursive ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat, algo));
       }
-    } else if (op == "--realise") {
-      for (auto &a : args) {
-        composite::Text p = toStore(a);
-        if (p.ends_with(".drv")) {
-          auto outs = store.buildDerivation(p);
-          gcWarning(); // Nix's realisePath: after the build, before its paths
-          for (auto &[n, out] : outs) lineToStdout(out);
-        } else store.ensurePath(p), gcWarning(), lineToStdout(p);
-      }
+    } else if (op == "--realise") { // Nix's: what will be built, the builds, the warning, then each path's outputs
+      composite::MutableSeries<composite::Text> paths, drvPaths;
+      for (auto &a : args) paths.append(toStore(a));
+      for (auto &p : paths) if (p.ends_with(".drv")) drvPaths.append(p.clone());
+      store.buildPaths(drvPaths, o.dryRun);
+      for (auto &p : paths) if (!p.ends_with(".drv")) store.ensurePath(p);
+      if (o.dryRun) return 0;
+      gcWarning(); // Nix's realisePath: after the builds, before their paths
+      for (auto &p : paths)
+        if (!p.ends_with(".drv")) lineToStdout(p);
+        else for (auto &[n, out] : store.buildDerivation(p)) lineToStdout(out);
     } else if (op == "--query") {
       nixstore::SortedSet out;
       composite::MutableSeries<composite::Text> ordered;

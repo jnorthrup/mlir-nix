@@ -350,10 +350,17 @@ void EvalState::printStats() {
     if (w > (int64_t)sizeof room) { cp::Text t; t.resize(size_t(w)); nixev_ts_stats(kind, vals, wins, rows, nrows, t.begin(), w); llvm::errs() << llvm::StringRef(t.data(), size_t(w)); }
     else llvm::errs() << llvm::StringRef(room, size_t(w));
   };
+  auto rankedOut = [&](int32_t kind, auto &m, auto key, auto row, size_t limit) { // the table's entries, largest first, as rows
+    auto g = ranked(m, key);
+    cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
+    for (size_t i = 0; i < g.size() && i < limit; i++) rs.append(row(g[i]));
+    out(kind, rs.data(), int64_t(rs.size()));
+  };
+  auto opRow = [](auto *e) { return StatsRow{e->v.name.data(), e->v.name.size(), e->v.n[0], e->v.n[1], e->v.n[2], nullptr, 0, 0}; };
+  auto mb = [](uint64_t b) { return b / 1048576.0; };
   V({sizeof(Attr), attributePositions.size(), attributePositions.capacity() * sizeof(PosPtr)}); out(0);
   V({nFrames, nFrameBytes, nFrameSlots}); out(1);
   if (nFrames) {
-    auto mb = [](uint64_t b) { return b / 1048576.0; };
     struct rusage ru; getrusage(RUSAGE_SELF, &ru);
 #ifdef __APPLE__
     double rss = mb(ru.ru_maxrss);
@@ -392,7 +399,6 @@ void EvalState::printStats() {
 #endif
   if (!pools.empty()) {
     // What the per-file pools keep for deferred bodies: the Confix band tables, the lambda rows and their names, outside the arena.
-    auto mb = [](uint64_t b) { return b / 1048576.0; };
     V({pools.size(), pt.bandRows, pt.ends, pt.openingEntries, pt.poolRows});
     F("%.1f", {mb(pt.bandBytes), mb(pt.ends * 4), mb(pt.openingBytes), mb(pt.poolRowBytes), mb(pt.nameBytes), mb(pt.freeBytes), mb(pt.seenBytes)}); out(8);
   }
@@ -401,12 +407,7 @@ void EvalState::printStats() {
     F("%.1f", {nReturnBytes / 1048576.0, 100.0 * nRunDead / nReturns, nRunDeadBytes / 1048576.0, 100.0 * nSonDead / nReturns, nSonDeadBytes / 1048576.0}); out(9);
     V({nSonGap[1], nSonGap[2], nSonGap[3], nSonGap[4]}); out(10);
   }
-  if (nSonGap[2] + nSonGap[3] + nSonGap[4]) {
-    auto g = ranked(sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; });
-    cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
-    for (size_t i = 0; i < g.size() && i < 10; ++i) rs.append(StatsRow{g[i]->v.name.data(), g[i]->v.name.size(), g[i]->v.n[0], g[i]->v.n[1], g[i]->v.n[2], nullptr, 0, 0});
-    out(11, rs.data(), int64_t(rs.size()));
-  }
+  if (nSonGap[2] + nSonGap[3] + nSonGap[4]) rankedOut(11, sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; }, opRow, 10);
   V({nStackFrames}); out(12);
   V({nSelectorCalls}); out(13);
   V({nStackCells, nStackCells * sizeof(Value)}); out(14);
@@ -450,17 +451,12 @@ void EvalState::printStats() {
   }
   if (pre) { V({pre->adopted, pre->waited, pre->missed}); out(18); }
   V({symbols.creates, symbols.size()}); out(19);
-  { // the dynamic mix: what the run evaluated, by op kind
-    uint64_t tot = 0;
-    for (auto &e : evalsByKind) tot += e.v.n[0];
-    if (tot) {
-      auto ev = ranked(evalsByKind, [](auto &e) { return e.v.n[0]; });
-      char pb[16][16]; cp::MutableSeries<StatsRow> rs; rs.reserve(ev.size());
-      for (size_t i = 0; i < ev.size() && i < 16; i++) { int pn = snprintf(pb[i], 16, "%.1f", 100.0 * ev[i]->v.n[0] / tot);
-        rs.append(StatsRow{ev[i]->v.name.data(), ev[i]->v.name.size(), ev[i]->v.n[0], 0, 0, pb[i], (uint64_t)pn, 0}); }
-      V({tot}); out(20, rs.data(), int64_t(rs.size()));
-    }
-  }
+  uint64_t tot = 0; // the dynamic mix: what the run evaluated, by op kind, each kind's share of it
+  for (auto &e : evalsByKind) tot += e.v.n[0];
+  char pb[16][16]; size_t pi = 0;
+  if (tot) V({tot}), rankedOut(20, evalsByKind, [](auto &e) { return e.v.n[0]; }, [&](auto *e) {
+    int pn = snprintf(pb[pi], 16, "%.1f", 100.0 * e->v.n[0] / tot);
+    return StatsRow{e->v.name.data(), e->v.name.size(), e->v.n[0], 0, 0, pb[pi++], (uint64_t)pn, 0}; }, 16);
   V({total}); out(21);
   V({nUpdMerged, nUpdTop}); out(22);
   F("%.0f", {nsLower / 1e6, nsMint / 1e6}); out(23);
@@ -473,18 +469,12 @@ void EvalState::printStats() {
     V({pools.size(), pt.poolRows, pt.minted, pt.poolRows - pt.minted, nm}); out(25);
   }
   auto section = [&](int32_t kind, cp::TextTable<uint64_t> &m) {
-    auto g = ranked(m, [](auto &e) { return e.v; });
-    cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
-    for (auto *e : g) rs.append(StatsRow{e->p, e->n, e->v, 0, 0, nullptr, 0, 0});
-    V({m.size()}); out(kind, rs.data(), int64_t(rs.size()));
+    V({m.size()}); rankedOut(kind, m, [](auto &e) { return e.v; }, [](auto *e) { return StatsRow{e->p, e->n, e->v, 0, 0, nullptr, 0, 0}; }, SIZE_MAX);
   };
   section(26, perScope);
   section(27, perContinent);
   section(28, perDialect);
-  { auto o = ranked(opStats, [](auto &e) { return e.v.n[0]; });
-    cp::MutableSeries<StatsRow> rs; rs.reserve(o.size());
-    for (size_t i = 0; i < o.size() && i < 14; i++) rs.append(StatsRow{o[i]->v.name.data(), o[i]->v.name.size(), o[i]->v.n[0], 0, 0, nullptr, 0, 0});
-    out(29, rs.data(), int64_t(rs.size())); }
+  rankedOut(29, opStats, [](auto &e) { return e.v.n[0]; }, [](auto *e) { return StatsRow{e->v.name.data(), e->v.name.size(), e->v.n[0], 0, 0, nullptr, 0, 0}; }, 14);
 }
 
 EvalState::~EvalState() {

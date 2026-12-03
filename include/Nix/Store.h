@@ -27,6 +27,14 @@ struct Error : std::runtime_error {
   explicit Error(const composite::Text &m) : std::runtime_error(m.c_str()) {}
   template <class V> requires(composite::ByteView<V> && !composite::same<V, composite::Text>) explicit Error(const V &m) : std::runtime_error(composite::Text(m).c_str()) {}
 };
+/// A build that failed (Nix's "Cannot build '...'" with its reason and output paths), then each dependent's that failed by
+/// it ("1 dependency failed"), as Nix reports each; the commands exit 100 for it, as Nix's do.
+struct BuildError : Error {
+  using Error::Error;
+  composite::MutableSeries<composite::Text> more; // each dependent that failed by it, its own "Cannot build"
+  composite::MutableSeries<composite::Text> log;  // the failed builder's last lines (up to 25), the nix command's report
+  composite::Text drvPath;                        // whose log they are
+};
 
 /// A copy of a value, said out loud: a Text is cloned, anything else is copied.
 template <class T> T copyOf(const T &v) {
@@ -265,6 +273,10 @@ struct DerivationOutput {
   composite::Text methodAlgo() const;   // "r:sha256", "sha256", "text:sha256"
   composite::Text fixedPath(std::string_view storeDir, std::string_view drvName,
                             std::string_view output) const;
+  /// Its store path: the one recorded, else (a fixed output written without it) the one its hash makes.
+  composite::Text pathIn(std::string_view storeDir, std::string_view drvName, std::string_view output) const {
+    return kind == CAFixed && path.empty() ? fixedPath(storeDir, drvName, output) : path.clone();
+  }
 };
 
 struct Derivation {
@@ -332,13 +344,14 @@ struct StoreSettings {
   bool dummy = false;                    // dummy://: nothing is ever written, not even by a fetcher
   unsigned cores = 0;
   bool keepFailed = false;
+  bool quietBuilds = false;              // a builder's output kept for its failure's report, not shown as it comes (nix build's)
   composite::Text system;
   StoreSettings() = default;
   StoreSettings(StoreSettings &&) = default;
   StoreSettings &operator=(StoreSettings &&) = default;
   StoreSettings(const StoreSettings &o)
       : storeDir(o.storeDir.clone()), realRoot(o.realRoot.clone()), stateDir(o.stateDir.clone()), readOnly(o.readOnly), dummy(o.dummy), cores(o.cores),
-        keepFailed(o.keepFailed), system(o.system.clone()) {}
+        keepFailed(o.keepFailed), quietBuilds(o.quietBuilds), system(o.system.clone()) {}
   StoreSettings &operator=(const StoreSettings &o) {
     if (this != &o) { StoreSettings t(o); *this = static_cast<StoreSettings &&>(t); }
     return *this;
@@ -403,6 +416,10 @@ struct Store {
   /// Realise derivation outputs (building as necessary).  Returns the output
   /// paths by name.
   SortedMap<composite::Text> buildDerivation(std::string_view drvPath);
+  /// Nix's buildPaths, keep-going off: the derivations these need built (each with an output not valid, and so on through
+  /// its inputs) listed in printMissing's words and order (each after what it needs, from the paths in order), then built
+  /// in the order given; dryRun lists them alone.
+  void buildPaths(const composite::MutableSeries<composite::Text> &drvs, bool dryRun = false);
   void ensurePath(std::string_view path);
 
   /// Add a symlink GC root.
