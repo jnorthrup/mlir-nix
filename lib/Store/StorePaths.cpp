@@ -34,18 +34,19 @@ composite::Text readFile(std::string_view path) {
   return s;
 }
 
-void readChunks(std::string_view path, Sink each) {
+void readChunks(std::string_view path, Sink each, bool rawWords) {
   nixsys::CStr file(path);
   nixprefetch::note('F', file);
   int fd = open(file, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) throw Error(errno == ENOENT ? composite::cat("path '", path, "' does not exist") // Nix's source accessor
+  if (fd < 0) throw Error(rawWords ? composite::cat("opening file \"", path, "\": ", strerror(errno)) // nix-hash --flat's readFile
+                          : errno == ENOENT ? composite::cat("path '", path, "' does not exist") // Nix's source accessor
                                           : composite::cat("opening file '", path, "': ", strerror(errno)));
   char buf[65536];
   for (ssize_t n; (n = read(fd, buf, sizeof buf)) != 0;) {
     if (n < 0) {
       int e = errno;
       close(fd);
-      throw Error(composite::cat("reading file '", path, "': ", strerror(e)));
+      throw Error(rawWords ? composite::cat("read of 65536 bytes: ", strerror(e)) : composite::cat("reading file '", path, "': ", strerror(e)));
     }
     each({buf, size_t(n)});
   }

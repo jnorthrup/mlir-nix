@@ -166,7 +166,7 @@ struct HashSink {
 };
 
 Hash hashString(HashAlgo a, std::string_view s);
-Hash hashFile(HashAlgo a, std::string_view path);
+Hash hashFile(HashAlgo a, std::string_view path, bool rawWords = false); // rawWords: readChunks'
 /// Parse a hash in any supported encoding; `algo` is required when the string
 /// carries no algorithm prefix.  Throws Error.
 Hash parseHash(std::string_view s, composite::Maybe<HashAlgo> algo);
@@ -468,8 +468,9 @@ composite::Text rewritePlaceholders(std::string_view s, const SortedMap<composit
 
 /// Helpers.
 composite::Text readFile(std::string_view path);
-/// A file's bytes a buffer at a time (readFile's and hashFile's one reader), with Nix's words for a missing file.
-void readChunks(std::string_view path, Sink each);
+/// A file's bytes a buffer at a time (readFile's and hashFile's one reader), with Nix's words for a missing file (rawWords:
+/// those of Nix's plain readFile, as nix-hash --flat says them).
+void readChunks(std::string_view path, Sink each, bool rawWords = false);
 void writeFile(std::string_view path, std::string_view data, mode_t mode = 0644);
 bool pathExists(std::string_view path);
 /// The names in a directory, without "." and "..", in readdir's order; `ok` false (when given) when it cannot be opened.

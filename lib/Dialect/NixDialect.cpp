@@ -44,16 +44,15 @@ bool isFnType(Type t) { return t == fnType(t.getContext()); }
 
 /// An operand: `%v` for a !nix.value, `%v : type` for a value whose kind its maker fixed (a list: !trikeshed.series<!nix.value>).  The
 /// type is written at the use because a graph region reads values before their definition, where the parser cannot look it up.
-ParseResult parseNixValue(OpAsmParser &p, OpAsmParser::UnresolvedOperand &v, Type &t) {
-  if (p.parseOperand(v))
-    return failure();
+/// valueType is that type, after an operand already read.
+static ParseResult valueType(OpAsmParser &p, Type &t) {
   t = ValueType::get(p.getContext());
   return success(failed(p.parseOptionalColon()) || succeeded(p.parseType(t)));
 }
+ParseResult parseNixValue(OpAsmParser &p, OpAsmParser::UnresolvedOperand &v, Type &t) { return failure(p.parseOperand(v) || valueType(p, t)); }
 ParseResult parseNixValue(OpAsmParser &p, std::optional<OpAsmParser::UnresolvedOperand> &v, Type &t) {
   OpAsmParser::UnresolvedOperand one;
-  if (parseNixValue(p, one, t))
-    return failure();
+  if (parseNixValue(p, one, t)) return failure();
   v = one;
   return success();
 }
@@ -87,9 +86,8 @@ ParseResult parseNixValues(OpAsmParser &p, SmallVectorImpl<OpAsmParser::Unresolv
   if (failed(*first))
     return failure();
   for (;;) {
-    Type t = ValueType::get(p.getContext());
-    if (succeeded(p.parseOptionalColon()) && p.parseType(t))
-      return failure();
+    Type t;
+    if (valueType(p, t)) return failure();
     vs.push_back(v);
     ts.push_back(t);
     if (failed(p.parseOptionalComma()))
@@ -124,9 +122,8 @@ static ParseResult parseAttrPath(OpAsmParser &p, SmallVectorImpl<nixfe::Name> &p
         return p.emitError(p.getCurrentLocation(), "expected a string or an operand");
       if (failed(*r))
         return failure();
-      Type t = ValueType::get(p.getContext());
-      if (succeeded(p.parseOptionalColon()) && p.parseType(t))
-        return failure();
+      Type t;
+      if (valueType(p, t)) return failure();
       dyn.push_back(operand);
       dynTypes.push_back(t);
       path.push_back(nixfe::Name());

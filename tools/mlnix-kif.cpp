@@ -17,7 +17,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "NixDialect/Kif.h"
 #include "NixDialect/NixDialect.h"
 #include "NixDialect/Sumo.h"
 

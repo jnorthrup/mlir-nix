@@ -48,6 +48,17 @@ const char *usageOf = "mlnix"; // whose --help a usage error points to: the Nix 
   nixsys::toStderr(t.data(), t.size());
   exit(1);
 }
+/// --version, as Nix's printVersion: the command's name, then whose it is (mlnix's own, as Lix names itself), the version.
+[[noreturn]] void version() {
+  lineToStdout(composite::cat(usageOf, " (mlnix) 2.35.4"));
+  exit(0);
+}
+/// --type's algorithm, refused as Nix's parseHashAlgo refuses: blake3 (its experimental feature off) and an unknown name.
+nixstore::HashAlgo algoOf(std::string_view s) {
+  if (s == "blake3") lineToStderr("error: experimental Nix feature 'blake3-hashes' is disabled; add '--extra-experimental-features blake3-hashes' to enable it"), exit(1);
+  if (auto a = nixstore::parseHashAlgo(s)) return *a;
+  usage(composite::cat("unknown hash algorithm '", s, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"));
+}
 
 composite::Text absPath(std::string_view p) {
   return nixfe::canonPath(!p.empty() && p[0] == '/' ? composite::Text(p) : composite::cat(nixsys::cwd(), '/', p));
@@ -115,6 +126,8 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
     o.attrPaths.append(composite::Text(next()));
   } else if (arg == "-E" || arg == "--expr") {
     o.fromArgs = true;
+  } else if (arg == "--version") {
+    version();
   } else if (arg == "--show-trace" || arg == "--no-show-trace") {
     o.eval.showTrace = arg == "--show-trace";
   } else if (arg == "--trace-verbose") {
@@ -563,6 +576,8 @@ int cmdStore(int argc, char **argv, int start) {
   bool queryRefs = false, queryReqs = false, queryReferrers = false, queryDeriver = false, queryOutputs = false,
        queryHash = false, querySize = false, includeOutputs = false;
   int gcPrint = 0; // --gc --print-dead 1, --print-live 2
+  usageOf = "nix-store";
+  composite::Text bad; // the first flag no operation takes
   eachArg(o, argc, argv, start, [&](auto a, int &) {
     if (a == "--add" || a == "--add-fixed" || a == "--realise" || a == "-r" || a == "--query" || a == "-q" ||
         a == "--dump" || a == "--gc" || a == "--delete" || a == "--verify-path" || a == "--print-env" ||
@@ -578,8 +593,11 @@ int cmdStore(int argc, char **argv, int start) {
     else if (a == "--include-outputs") includeOutputs = true;
     else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") {}
+    else if (a.size() > 1 && a[0] == '-') bad = bad.empty() ? composite::Text(a) : composite::mv(bad); // Nix: the operation first, then "unknown flag"
     else args.append(composite::Text(a));
   });
+  if (op.empty()) usage("no operation specified");
+  if (!bad.empty()) usage(composite::cat("unknown flag '", bad, "'"));
   finishOptions(o);
   nixstore::Store store(o.store);
   auto toStore = [&](std::string_view p) {
@@ -602,10 +620,9 @@ int cmdStore(int argc, char **argv, int start) {
       for (auto &a : args) lineToStdout(store.addToStore(nixstore::baseNameOf(absPath(a)), absPath(a)));
     } else if (op == "--add-fixed") {
       if (args.empty()) usage("--add-fixed requires an algorithm");
-      auto algo = nixstore::parseHashAlgo(args[0]);
-      if (!algo) usage(composite::cat("unknown hash algorithm '", args[0], "'"));
+      nixstore::HashAlgo algo = algoOf(args[0]);
       for (size_t i = 1; i < args.size(); i++)
-        lineToStdout(store.addToStore(nixstore::baseNameOf(absPath(args[i])), absPath(args[i]), nixstore::FileIngestionMethod::Flat, *algo));
+        lineToStdout(store.addToStore(nixstore::baseNameOf(absPath(args[i])), absPath(args[i]), nixstore::FileIngestionMethod::Flat, algo));
     } else if (op == "--realise") {
       for (auto &a : args) {
         composite::Text p = toStore(a);
@@ -694,7 +711,7 @@ int cmdStore(int argc, char **argv, int start) {
         nixsys::toStdout(drained([&](char *p, int64_t cap) { return mlnix_ts_printenv(envs.data(), d.env.size(), xs.data(), d.args.size(), p, cap); }));
       }
     } else {
-      usage("no operation specified");
+      usage(composite::cat("operation '", op, "' is not supported by mlnix")); // --read-log, --dump-db
     }
   } catch (...) {
     return reportError(nullptr);
@@ -702,47 +719,41 @@ int cmdStore(int argc, char **argv, int start) {
   return 0;
 }
 
+/// nix-hash as Nix's compatNixHash, and `nix hash path|file` (cli.nix passes `mlnix hash path|file ...`): each path's
+/// hash, of its NAR serialisation or with --flat (`file`) of its bytes, in --type's algorithm (nix-hash: MD5 when none;
+/// nix hash: SHA-256), in the last of --base16, --base32, --base64 and --sri given (nix-hash: base16 when none; nix hash:
+/// SRI), a digest past 20 bytes XOR-folded to 20 with --truncate.  With --to-base16/32/64/sri each argument is a hash, rewritten.
 int cmdHash(int argc, char **argv, int start) {
-  std::string_view mode;
-  nixstore::HashAlgo algo = nixstore::HashAlgo::SHA256;
-  nixstore::HashFormat fmt = nixstore::HashFormat::Base16;
-  bool flat = false, sri = false;
+  usageOf = "nix-hash";
+  std::string_view mode = start == 2 && argc > 2 && (std::string_view(argv[2]) == "path" || std::string_view(argv[2]) == "file") ? argv[start++] : "";
+  composite::Maybe<nixstore::HashAlgo> algo;
+  nixstore::HashFormat fmt = mode.empty() ? nixstore::HashFormat::Base16 : nixstore::HashFormat::SRI;
+  bool flat = mode == "file", truncate = false, to = false;
   composite::MutableSeries<composite::Text> args;
-  bool algoGiven = false;
   for (int i = start; i < argc; i++) {
-    std::string_view a = argv[i];
-    if (a == "--type") {
-      if (++i >= argc) usage("'--type' requires an argument");
-      auto t = nixstore::parseHashAlgo(argv[i]);
-      if (!t) usage(composite::cat("unknown hash algorithm '", argv[i], "'"));
-      algo = *t;
-      algoGiven = true;
-    } else if (a == "--flat") flat = true;
-    else if (a == "--base32" || a == "--nix32") fmt = nixstore::HashFormat::Nix32;
-    else if (a == "--base16") fmt = nixstore::HashFormat::Base16;
-    else if (a == "--base64") fmt = nixstore::HashFormat::Base64;
-    else if (a == "--sri") sri = true;
-    else if (a == "--truncate") {}
-    else if (a == "--to-base32" || a == "--to-nix32" || a == "--to-base16" || a == "--to-base64" || a == "--to-sri")
-      mode = a;
-    else if (a == "path" || a == "file") mode = a;
+    std::string_view a = argv[i], f = a.substr(a.rfind('-') + 1); // --base16, --to-base16: base16
+    if (a == "--version") version();
+    else if (a == "--type") algo = i + 1 < argc ? algoOf(argv[++i]) : (usage("'--type' requires an argument"), nixstore::HashAlgo());
+    else if (a == "--flat" || a == "--truncate") (a == "--flat" ? flat : truncate) = true;
+    else if ((a == composite::cat("--", f) || a == composite::cat("--to-", f)) && (f == "base16" || f == "base32" || f == "base64" || f == "sri")) {
+      to = to || a.rfind("--to-", 0) == 0;
+      fmt = f == "base16" ? nixstore::HashFormat::Base16 : f == "base32" ? nixstore::HashFormat::Nix32 : f == "base64" ? nixstore::HashFormat::Base64 : nixstore::HashFormat::SRI;
+    } else if (!a.empty() && a[0] == '-') usage(composite::cat("unrecognised flag '", a, "'"));
     else args.append(composite::Text(a));
   }
+  nixstore::HashAlgo ha = algo.value_or(mode.empty() && !to ? nixstore::HashAlgo::MD5 : nixstore::HashAlgo::SHA256);
   try {
     for (auto &a : args) {
-      if (mode.rfind("--to-", 0) == 0) {
-        if (!algoGiven && a.find(':') == composite::npos && a.find('-') == composite::npos)
+      if (to) {
+        if (!algo && a.find(':') == composite::npos && a.find('-') == composite::npos)
           throw nixstore::Error(composite::cat("hash '", a, "' does not include a type, nor is the type otherwise known from context"));
-        auto h = nixstore::parseHash(a, algo);
-        nixstore::HashFormat f = mode == "--to-base16" ? nixstore::HashFormat::Base16
-                                 : mode == "--to-base64" ? nixstore::HashFormat::Base64
-                                 : mode == "--to-sri" ? nixstore::HashFormat::SRI : nixstore::HashFormat::Nix32;
-        lineToStdout(h.to_string(f, f == nixstore::HashFormat::SRI));
+        lineToStdout(nixstore::parseHash(a, ha).to_string(fmt, fmt == nixstore::HashFormat::SRI));
         continue;
       }
-      nixstore::Hash h = (flat || mode == "file") ? nixstore::hashFile(algo, absPath(a))
-                                                  : nixstore::hashPath(absPath(a), nullptr, algo).a;
-      lineToStdout(sri ? h.to_string(nixstore::HashFormat::SRI, true) : h.to_string(fmt, false));
+      composite::Text p = absPath(a); // a path's NAR: Nix opens it first (a symlink itself), its words when it is not there
+      if (struct stat st; !flat && lstat(p.c_str(), &st) != 0) throw nixstore::Error(composite::cat("opening file \"", p, "\": ", strerror(errno)));
+      nixstore::Hash h = flat ? nixstore::hashFile(ha, a, true) : nixstore::hashPath(p, nullptr, ha).a; // --flat: the path as given, as Nix reads it
+      lineToStdout((truncate && h.size() > 20 ? nixstore::compressHash(h, 20) : h).to_string(fmt, fmt == nixstore::HashFormat::SRI));
     }
   } catch (...) {
     return reportError(nullptr);

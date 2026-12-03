@@ -99,6 +99,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B70 | the Nix package (default.nix) builds mlnix as kali-gen.sh does | pass 58: kali-gen.sh's builds link with ThinLTO across the C++ and the lowered modules (MLNIX_THINLTO=AUTO, on where clang matches the LLVM), default.nix passes `-DMLNIX_THINLTO=OFF` because that build has not been gated with it | `nix build` of default.nix with ThinLTO on, in nixref or Kali's Nix, then the language suite exact on both schedules with its binary | **closed** (pass 69) for x86_64-linux: default.nix leaves MLNIX_THINLTO at AUTO there (on: the stdenv's clang 23 is the modules' LLVM); built by Kali's Nix 2.35.4 in its sandbox, exact 488/488 both schedules, -6.71%/-6.04% instructions against the same package without it.  Other platforms keep OFF until a Nix build there is gated |
 | B71 | the hollowed error paths read only their own buffers (TomlError.mlir, JsonError.mlir, FlakeRefOps.mlir: lowered from MLIR with no bounds checks of their own) | pass 57: one run in ~300 of probes-p36toml #37 died of SIGBUS (crash report: te_floc, a read at a region's first byte - 1).  Under Guard Malloc (each malloc at a page start, the page before it protected) every run of it died: te_take read the byte before a line that begins the text, arena[-1] (TomlError keeps its copy of the text at its arena's start), because te_at checked p < hi but not p >= 0 | the probe sets run under Guard Malloc (scratch gaps/p49/gm-sweep.sh) the same as without it; test/mlir/toml-error-guard.mlir (its own malloc puts every allocation after a PROT_NONE page) | **closed** (pass 57): te_at compares unsigned.  toml-error-guard.mlir dies of SIGBUS on the old module (3/3) and passes on the new; under Guard Malloc p36toml 544/544, p48toml 88/88, p35json 211/211, p28json 30/30, p40flake 138/138, p46query 30/30, p47enc 14/14, p47frag 17/17 |
 | B72 | a GC keeps what Nix 2.35.4's keeps from the same roots: its defaults gc-keep-derivations (a live path's deriver is live) and not gc-keep-outputs (a rooted derivation keeps no output) | pass 67: collectGarbage took the roots' closure with includeOutputs and no derivers, the opposite of Nix's defaults: on Kali (scratch gaps/p49/gc-keep.sh, two derivations, one output rooted, one .drv rooted) Nix keeps A.drv, A.out, B.drv and calls B.out dead; mlnix called A.drv dead and kept B.out | gc-keep.sh, each side's `--gc --print-dead` | **closed** (pass 67): computeFSClosure takes includeDerivers (StoreGraph.mlir's closure walk pushes a path's valid deriver, nixstore_walk_next 4), and the GC's live set is the roots' closure with derivers and without outputs, as Nix's markAlive; 4/4 the same as Nix |
+| B73 | nix-hash and `nix hash path|file` hash as Nix's: nix-hash's default algorithm MD5 (`nix hash`'s SHA-256, SRI), the fold of a long digest to 20 bytes, the last format flag winning, --to-* rewriting with --type, a dangling symlink hashed as a NAR symlink; usage errors and --version in each command's words | pass 70, Kali against Nix 2.35.4 (scratch gaps/p49/hash-forms.sh, 53 argument lists): 22/50 at the start: mlnix hashed with SHA-256 where nix-hash means MD5 (every default hash wrong), ignored the fold flag, took --nix32 (Nix refuses it), took an unknown flag as a file, said other words for missing files, --type nope and blake3; hash-new.sh (`nix hash`, 12): 4/12, plain base16 where Nix prints SRI | hash-forms.sh, hash-new.sh, version-forms.sh | **closed** (pass 70): 51/53 (left: --help, which Nix answers with man, and --version's "(mlnix)", by design), `nix hash` 11/12 (the --help hint names `nix`'s path), version-forms.sh 10/10 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1956,3 +1957,29 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Decided: ThinLTO is a build choice with nothing to weigh but its gate, so default.nix leaves MLNIX_THINLTO at AUTO
   where it was gated (x86_64-linux) and keeps OFF elsewhere (B70 closed there).  Hardening is a security policy: it
   stays the stdenv's, with the numbers in U8 for the maintainer.
+
+### Pass 70 (2026-12-03, from `f4bbe8c`): nix-hash and `nix hash` as Nix's (B73)
+
+- Found by a probe set of nix-hash's forms against Kali's Nix 2.35.4 (scratch gaps/p49/hash-forms.sh: files of known
+  bytes, a directory with a file, a symlink and an executable, a dangling symlink; 53 argument lists): 22/50 at
+  f4bbe8c.  The largest: nix-hash's default algorithm is MD5 (Nix's compatNixHash), mlnix's was SHA-256, so every
+  `nix-hash PATH` without --type printed another hash.  Also: the flag that folds a digest to 20 bytes was ignored,
+  --nix32 taken (Nix refuses it), an unknown flag read as a file name, a missing file and `--flat DIR` in other words,
+  --type nope without Nix's list and blake3 without its experimental-feature error, `--version` refused.  `nix hash
+  path|file` (hash-new.sh, 12 forms): mlnix printed base16 where Nix prints SRI by default.
+- Done: cmdHash as Nix's compatNixHash and `nix hash path|file`: the algorithm by --type else MD5 (nix-hash) or SHA-256
+  (`nix hash`, the --to-* forms), the format the last of --base16/--base32/--base64/--sri (default base16, `nix hash`
+  SRI), the fold flag's compressHash to 20 bytes, flags it does not know refused, a path lstat'ed first (a dangling
+  symlink is a NAR symlink, as Nix hashes it), --flat read through readChunks with Nix's plain readFile's words
+  (rawWords).  --type's algorithm (algoOf) is shared with nix-store --add-fixed.  The legacy commands answer --version
+  as "NAME (mlnix) 2.35.4" (the parentheses are each implementation's own, as Lix's say Lix), and nix-store checks for
+  an operation before it refuses a flag ("unknown flag"), as Nix's does; an operation mlnix lacks (--read-log,
+  --dump-db) says so instead of "no operation specified".
+- Measured: hash-forms.sh 51/53 (left: --help, which Nix answers by running man, and --version's name), hash-new.sh
+  11/12 (the --help hint names Nix's binary path), version-forms.sh 10/10; gc-ab2.sh 3/3 and cli-forms.sh 72/72 still.
+  An `access()` in place of the lstat was tried first and lost the dangling-symlink probe (Nix hashes the link); the
+  probe set caught it.  Mac gate unchanged (exact 488/488 both schedules, mlir 64/0, native-check 125/16/0, every probe
+  set, the parse corpus IDENTICAL).
+- Paid: readChunks' error words by a flag instead of a second reader in cmdHash; includes that Kif.h, KifTerms.h and
+  Sumo.h already make (mlnix-kif.cpp, KifChase.cpp, KifTrikeShed.cpp); NixDialect.cpp's operand-type parse shared by
+  its three readers.  C++ 22,198 -> 22,197.
