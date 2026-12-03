@@ -1,7 +1,16 @@
 // confix.index and confix.columns: a JSON text's index as TrikeShed's cursor and series, its Columns facet, and the
+<<<<<<< HEAD
 // series ops that read it (slice, compare, sorted, bisect, first, second, j), lowered by trikeshed-lower-cursors (the two
 // confix ops into calls of their bodies, lowered/confix/ConfixIndex.mlir's functions), taken to LLVM by the stock pipeline
 // and run with those bodies and confix.ll's scanner (build/lib's TrikeShedRuntime carries both).  The text is
+||||||| fc2924b
+// series ops that read it (slice, compare, sorted, bisect, first, second, j), lowered by trikeshed-lower-cursors, taken to
+// LLVM by the stock pipeline and run with confix.ll's scanner.  The text is
+=======
+// series ops that read it (slice, compare, sorted, bisect, first, second, j), lowered by trikeshed-lower-cursors
+// (confix.index into a call of its body, lowered/confix/ConfixIndex.mlir's confix_index), taken to LLVM by the stock
+// pipeline and run with that body and confix.ll's scanner (build/lib's TrikeShedRuntime carries both).  The text is
+>>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f
 //   {"options":[{"path":["a","b"],"kind":"bool x","state":"set"},{"state":"none","path":["c"]},7,{"kind":"str","kind":"int"}],"etc":{"p":1}}
 // The expected values come from a separate reader of the text (rows in the order they open, a span's close inclusive,
 // an object's children its keys and values alternating), not from the scanner:
@@ -73,6 +82,7 @@
 
 // LOWERED-NOT: trikeshed.
 // LOWERED-NOT: confix.
+<<<<<<< HEAD
 // the names are data: one text of them, and each one's (start, length) in it
 // LOWERED-DAG: memref.global "private" constant @confix_names_{{[0-9]+}} : memref<10xi8> = dense<[111, 112, 116, 105, 111, 110, 115, 101, 116, 99]>
 // LOWERED-DAG: memref.global "private" constant @confix_names_{{[0-9]+}} : memref<2xi64> = dense<[7, 30064771075]>
@@ -83,6 +93,12 @@
 // LOWERED: call @confix_column(%[[TOP]], %{{.*}}, %{{.*}})
 // LOWERED: call @confix_columns(
 // LOWERED-COUNT-4: call @confix_column(
+||||||| fc2924b
+// LOWERED: llvm.func @confix_scan_json(!llvm.ptr, !llvm.ptr) -> i32
+=======
+// LOWERED: func.func private @confix_index(memref<?xi8, strided<[1], offset: ?>>, i32) -> (memref<?xi64, strided<[1], offset: ?>>, memref<?xi8, strided<[1], offset: ?>>, memref<?xi64, strided<[1], offset: ?>>, memref<?xi32, strided<[1], offset: ?>>, i32, i32)
+// LOWERED: call @confix_index(
+>>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f
 
 !text = !trikeshed.series<i8>
 !s32 = !trikeshed.series<i32>

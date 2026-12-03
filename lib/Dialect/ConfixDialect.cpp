@@ -4,8 +4,15 @@
 // confix_scan_json, confix_scan_cbor or confix_scan_yaml, `confix.bands` to a call of ConfixScan.mlir's confix_scan_nix (the Nix delimiter
 // scan, lowered at build time), and the reads of a Flat record (include/NixDialect/Confix.td) to loads from it.
 // `confix.index`, `confix.columns` and `confix.unescape` make and read TrikeShed's series and cursors; trikeshed-lower-cursors lowers
+<<<<<<< HEAD
 // them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h), into calls of their
 // bodies, the functions of lowered/confix/ConfixIndex.mlir, as it lowers
+||||||| fc2924b
+// them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h), as it lowers
+=======
+// them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h): `confix.index` into a
+// call of its body, lowered/confix/ConfixIndex.mlir's confix_index, as it lowers
+>>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f
 // `confix.checked` (builtins.fromJSON's scan) to a call of its body, JsonRead.mlir's confix_scan_checked.
 
 #include "NixDialect/Confix.h"
@@ -80,9 +87,53 @@ LogicalResult ColumnsOp::verify() {
 
 namespace {
 
+<<<<<<< HEAD
 // ---- confix.index, confix.columns and confix.unescape, lowered in trikeshed-lower-cursors' conversion: each a call of
 // its body, a function of lowered/confix/ConfixIndex.mlir (the confix dialect's reads of the scan's record and
 // TrikeShed's ops), over the buffers its operands lowered to
+||||||| fc2924b
+// ---- confix.index and confix.columns, lowered in trikeshed-lower-cursors' conversion
+=======
+// ---- confix.index, confix.columns and confix.unescape, lowered in trikeshed-lower-cursors' conversion.  confix.index is
+// a call of its body, a function of lowered/confix/ConfixIndex.mlir (the confix dialect's reads of the scan's record and
+// TrikeShed's ops), over the buffer its operand lowered to; the other two are still built here, op by op.
+>>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f
+
+<<<<<<< HEAD
+/// A call of `name`, a function of ConfixIndex.mlir (declared when the module does not define it): its results.
+ResultRange body(ConversionPatternRewriter &rw, Operation *op, StringRef name, ArrayRef<Type> results, ArrayRef<Value> args) {
+  auto module = op->getParentOfType<ModuleOp>();
+  if (!module.lookupSymbol(name)) {
+    OpBuilder::InsertionGuard g(rw);
+    rw.setInsertionPointToStart(module.getBody());
+    func::FuncOp::create(rw, module.getLoc(), name, rw.getFunctionType(ValueRange(args).getTypes(), results)).setPrivate();
+  }
+  return func::CallOp::create(rw, op->getLoc(), name, results, args)->getResults();
+||||||| fc2924b
+Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
+Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
+Value asIndex(OpBuilder &b, Location loc, Value v) {
+  return v.getType().isIndex() ? v : arith::IndexCastUIOp::create(b, loc, b.getIndexType(), v).getResult();
+}
+Value load(OpBuilder &b, Location loc, Value buffer, Value i) { return memref::LoadOp::create(b, loc, buffer, ValueRange{asIndex(b, loc, i)}); }
+void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
+  memref::StoreOp::create(b, loc, v, buffer, ValueRange{asIndex(b, loc, i)});
+}
+/// (a << 32) | b, of two i32
+Value pack(OpBuilder &b, Location loc, Value hi, Value lo) {
+  Type i64 = b.getI64Type();
+  Value h = arith::ShLIOp::create(b, loc, arith::ExtUIOp::create(b, loc, i64, hi), cInt(b, loc, i64, 32));
+  return arith::OrIOp::create(b, loc, h, arith::ExtUIOp::create(b, loc, i64, lo));
+=======
+Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
+Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
+Value asIndex(OpBuilder &b, Location loc, Value v) {
+  return v.getType().isIndex() ? v : arith::IndexCastUIOp::create(b, loc, b.getIndexType(), v).getResult();
+}
+Value load(OpBuilder &b, Location loc, Value buffer, Value i) { return memref::LoadOp::create(b, loc, buffer, ValueRange{asIndex(b, loc, i)}); }
+void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
+  memref::StoreOp::create(b, loc, v, buffer, ValueRange{asIndex(b, loc, i)});
+}
 
 /// A call of `name`, a function of ConfixIndex.mlir (declared when the module does not define it): its results.
 ResultRange body(ConversionPatternRewriter &rw, Operation *op, StringRef name, ArrayRef<Type> results, ArrayRef<Value> args) {
@@ -93,8 +144,10 @@ ResultRange body(ConversionPatternRewriter &rw, Operation *op, StringRef name, A
     func::FuncOp::create(rw, module.getLoc(), name, rw.getFunctionType(ValueRange(args).getTypes(), results)).setPrivate();
   }
   return func::CallOp::create(rw, op->getLoc(), name, results, args)->getResults();
+>>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f
 }
 
+<<<<<<< HEAD
 /// `data` as a constant of the module, seen as a series' buffer.
 Value constant(ConversionPatternRewriter &rw, Operation *op, DenseElementsAttr data) {
   auto module = op->getParentOfType<ModuleOp>();
@@ -111,6 +164,13 @@ Value constant(ConversionPatternRewriter &rw, Operation *op, DenseElementsAttr d
 }
 
 /// confix_index(text, syntax): the rows' three columns, the kid series, the fault and where it was.
+||||||| fc2924b
+/// The text's scan: confix.ll's scanner fills arrays sized for the text (room = n + 1 rows, which a JSON or CBOR text of n
+/// bytes cannot outgrow), given through a Flat record and a CharSeries on the stack; then the columns of the rows found are
+/// made, and the arrays are left to the deallocation pass.
+=======
+/// confix_index(text, syntax): the rows' three columns, the kid series, the fault and where it was.
+>>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f
 struct IndexLowering : OpConversionPattern<IndexOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(IndexOp op, OpAdaptor a, ConversionPatternRewriter &rw) const override {
