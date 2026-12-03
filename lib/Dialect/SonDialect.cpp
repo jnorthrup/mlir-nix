@@ -33,6 +33,33 @@ void SonDialect::initialize() {
 
 RegionKind BodyOp::getRegionKind(unsigned) { return RegionKind::Graph; }
 
+/// The first demand entering the body, or none proven. Do not skip a constant or a branch: unlike MustForce,
+/// a later operand is not safe to move before the first, even on a path that will throw or diverge.
+static int64_t firstDemand(BodyOp body) {
+  if (auto lam = dyn_cast_or_null<DictionaryAttr>(body.getLambda()); lam && lam.get("formals")) return body.getCaptures();
+  Block &b = body.getBody().front();
+  auto ret = b.empty() ? nix::ReturnOp() : dyn_cast<nix::ReturnOp>(b.back());
+  if (!ret) return -1;
+  auto *core = body.getContext()->getLoadedDialect<nix::NixDialect>();
+  Value v = ret.getValue();
+  for (unsigned fuel = 4096; fuel; --fuel) { // graph-region cycles yield no order certificate
+    if (auto arg = dyn_cast<BlockArgument>(v)) return arg.getOwner() == &b ? int64_t(arg.getArgNumber()) : -1;
+    Operation *o = v.getDefiningOp();
+    if (!o || o->getBlock() != &b) break;
+    // These ops evaluate the selected operand before type checks, effects or any other force.
+    unsigned first = 0;
+    if (isa<nix::UpdateOp>(o)) first = 2;
+    else if (isa<nix::IfOp, nix::AssertOp, nix::NotOp, nix::AndOp, nix::OrOp, nix::ImplOp, nix::EqOp, nix::NeqOp,
+                 nix::ConcatListsOp, nix::ConcatStringsOp, nix::InterpolateOp, nix::SelectOp, nix::HasAttrOp,
+                 nix::FormalOp, nix::WithVarOp, nix::ApplyOp>(o)) first = 1;
+    else if (const auto *prim = core ? core->primOf(o) : nullptr; prim && o->getNumOperands() == prim->arity)
+      first = core->modesOf(o->getName()).first; // 'nix.first', not the unordered 'nix.strict' mask
+    if (!first || first > o->getNumOperands()) break;
+    v = o->getOperand(first - 1);
+  }
+  return -1;
+}
+
 LogicalResult BodyOp::verify() {
   Block &entry = getBody().front();
   if (entry.getNumArguments() != getCaptures() + 1)
@@ -40,6 +67,8 @@ LogicalResult BodyOp::verify() {
   for (BlockArgument a : entry.getArguments())
     if (!isa<nix::ValueType>(a.getType()))
       return emitOpError("takes only !nix.value arguments");
+  if (auto first = getFirstDemandAttr(); first && first.getInt() != firstDemand(*this))
+    return emitOpError("first_demand does not name the first forced block argument");
   return success();
 }
 
@@ -328,7 +357,7 @@ struct NixDeferPass : PassWrapper<NixDeferPass, OperationPass<ModuleOp>> {
       llvm::SmallString<16> nameBuf;
       (llvm::Twine("row") + llvm::Twine(thisRow)).toVector(nameBuf);
       llvm::StringRef name(nameBuf);
-      auto bodyOp = BodyOp::create(b, lambda.getLoc(), name, captured.size(), props, /*arg_forced=*/false, /*forced_captures=*/{});
+      auto bodyOp = BodyOp::create(b, lambda.getLoc(), name, captured.size(), props, false, {}, /*first_demand=*/{});
       Type value = nix::ValueType::get(&getContext());
       SmallVector<Type> types(captured.size() + 1, value);
       SmallVector<Location> locs(captured.size() + 1, lambda.getLoc());
@@ -427,6 +456,10 @@ struct SonReleasePass : PassWrapper<SonReleasePass, OperationPass<ModuleOp>> {
         for (unsigned i = 0; !on.never && i < body.getCaptures(); ++i) if (on.forced.contains(b.getArgument(i))) caps.push_back(i);
         body.setArgForced((lam && lam.get("formals")) || (!on.never && on.forced.contains(b.getArguments().back()))); // a call checks a pattern's set first
         if (caps.empty()) body.removeForcedCapturesAttr(); else body.setForcedCaptures(caps);
+        if (int64_t first = firstDemand(body); first >= 0)
+          body.setFirstDemandAttr(IntegerAttr::get(IntegerType::get(&getContext(), 32), first));
+        else
+          body.removeFirstDemandAttr();
       }
     });
   }
