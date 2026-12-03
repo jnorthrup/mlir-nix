@@ -91,9 +91,14 @@ struct Options {
 /// Parse options shared by all evaluating commands. Returns false if `arg`
 /// was not recognised.
 bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv) {
+  // A flag's values, as Nix's Args::processFlag counts them: "flag '--arg' requires 2 argument(s), but only 1 were
+  // given" (-A is nix-instantiate's own, by getArg: "'-A' requires an argument")
+  int took = 0, arity = arg == "--arg" || arg == "--argstr" || arg == "--option" ? 2 : 1;
   auto next = [&]() -> std::string_view {
-    if (i + 1 >= argc) usage(composite::cat("flag '", arg, "' requires an argument"));
-    return argv[++i];
+    if (i + 1 >= argc)
+      usage(arg == "-A" || arg == "--attr" ? composite::cat("'", arg, "' requires an argument")
+                                           : composite::cat("flag '", arg, "' requires ", arity, " argument(s), but only ", took, " were given"));
+    return took++, argv[++i];
   };
   if (arg == "-I" || arg == "--include") {
     std::string_view v = next();
@@ -262,7 +267,8 @@ Value *findAlongAttrPath(EvalState &st, std::string_view path, const AutoArgs &a
         throw TypeError(composite::cat("the expression selected by the selection path '", path, "' should be a set but is ",
                                        EvalState::showType(*v)));
       const Attr *a = v->attrs->get(st.symbols.create(c));
-      if (!a) throw EvalError(composite::cat("attribute '", c, "' in selection path '", path, "' not found"));
+      if (!a) throw EvalError(composite::cat("attribute '", c, "' in selection path '", path, "' not found"), nullptr,
+                              st.didYouMean(c, v->attrs->begin(), sizeof(Attr), v->attrs->size()));
       v = a->value;
     } else {
       if (v->type != VType::List)
@@ -277,17 +283,15 @@ Value *findAlongAttrPath(EvalState &st, std::string_view path, const AutoArgs &a
 }
 
 struct DrvInfo {
-  composite::Text drvPath, outputName, attrPath;
-  nixstore::SortedMap<composite::Text> outputs;
+  composite::Text drvPath, outputName;
 };
 
-bool getDerivation(EvalState &st, Value &v, std::string_view attrPath, composite::MutableSeries<DrvInfo> &drvs,
-                   composite::WordTable<bool> &done) {
+/// v as Nix's getDerivation sees it: a derivation is kept (each set once) and false is returned; true for anything else.
+bool getDerivation(EvalState &st, Value &v, composite::MutableSeries<DrvInfo> &drvs, composite::WordTable<bool> &done) {
   st.forceValue(v);
   if (!st.isDerivation(v)) return true;
   if (!done.insert(uint64_t(uintptr_t(v.attrs)), true)) return false;
   DrvInfo d;
-  d.attrPath = composite::Text(attrPath);
   const Attr *dp = v.attrs->get(st.s.drvPath);
   if (!dp) throw EvalError("derivation does not contain a 'drvPath' attribute");
   NixStringContext ctx;
@@ -298,28 +302,21 @@ bool getDerivation(EvalState &st, Value &v, std::string_view attrPath, composite
   return false;
 }
 
-void getDerivations(EvalState &st, Value &vIn, std::string_view prefix, const AutoArgs &autoArgs,
-                    composite::MutableSeries<DrvInfo> &drvs, composite::WordTable<bool> &done) {
+void getDerivations(EvalState &st, Value &vIn, const AutoArgs &autoArgs, composite::MutableSeries<DrvInfo> &drvs, composite::WordTable<bool> &done) {
   Value v;
   st.autoCallFunction(autoArgs, vIn, v);
-  if (!getDerivation(st, v, prefix, drvs, done)) return;
+  if (!getDerivation(st, v, drvs, done)) return;
   if (v.type == VType::Attrs) {
     if (!done.insert(uint64_t(uintptr_t(v.attrs)), true)) return;
     for (const Attr *a : v.attrs->lexicographicOrder(st.symbols)) {
-      composite::Text p2 = prefix.empty() ? composite::Text(st.symbols[a->name]) : composite::cat(prefix, '.', st.symbols[a->name]);
-      if (getDerivation(st, *a->value, p2, drvs, done)) {
-        if (a->value->type == VType::Attrs) {
-          const Attr *r = a->value->attrs->get(st.symbols.create("recurseForDerivations"));
-          if (r && st.forceBool(*r->value, nullptr)) getDerivations(st, *a->value, p2, autoArgs, drvs, done);
-        }
+      if (getDerivation(st, *a->value, drvs, done) && a->value->type == VType::Attrs) {
+        const Attr *r = a->value->attrs->get(st.symbols.create("recurseForDerivations"));
+        if (r && st.forceBool(*r->value, nullptr)) getDerivations(st, *a->value, autoArgs, drvs, done);
       }
     }
   } else if (v.type == VType::List) {
-    for (size_t i = 0; i < v.listSize(); i++) {
-      composite::Text p2 = prefix.empty() ? composite::str(i) : composite::cat(prefix, '.', i);
-      if (getDerivation(st, *v.list.elems[i], p2, drvs, done))
-        getDerivations(st, *v.list.elems[i], p2, autoArgs, drvs, done);
-    }
+    for (size_t i = 0; i < v.listSize(); i++)
+      if (getDerivation(st, *v.list.elems[i], drvs, done)) getDerivations(st, *v.list.elems[i], autoArgs, drvs, done);
   } else {
     throw TypeError("expression does not evaluate to a derivation (or a set or list of those)");
   }
@@ -439,6 +436,7 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
   };
 
   int rootNr = 0;
+  bool gcWarned = false;
   composite::MutableSeries<composite::Text> buildOutputs;
   for (uint32_t i = 0, nRoots = o.readStdin ? 1 : o.files.size(); i < nRoots; i++) {
     Value *root = rootOf(i);
@@ -484,7 +482,7 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
       } else {
         composite::MutableSeries<DrvInfo> drvs;
         composite::WordTable<bool> done; // the sets met, by address
-        getDerivations(st, v, "", autoArgs, drvs, done);
+        getDerivations(st, v, autoArgs, drvs, done);
         for (auto &d : drvs) {
           if (!build) {
             composite::Text out = d.drvPath.clone();
@@ -493,6 +491,8 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
               if (++rootNr > 1) rootName.put('-').putInt(rootNr);
               store->addPermRoot(d.drvPath, rootName);
               out = composite::mv(rootName);
+            } else if (!gcWarned) { // Nix's printGCWarning, once a process
+              gcWarned = true, lineToStderr("warning: you did not specify '--add-root'; the result might be removed by the garbage collector");
             }
             if (d.outputName != "out") out.put('!').put(d.outputName);
             lineToStdout(out);
@@ -533,9 +533,9 @@ int cmdInstantiate(int argc, char **argv, int start, bool build) {
     else if (a == "--no-location") o.location = false;
     else if (a == "--find-file") o.findFile = true;
     else if (a == "--dry-run") o.dryRun = true;
-    else if (a == "--add-root") { if (++i >= argc) usage("--add-root requires an argument"); o.addRoot = argv[i]; }
+    else if (a == "--add-root") { if (++i >= argc) usage("'--add-root' requires an argument"); o.addRoot = argv[i]; }
     else if (a == "--indirect") {}
-    else if (a == "-o" || a == "--out-link") { if (++i >= argc) usage("--out-link requires an argument"); o.outLink = argv[i]; }
+    else if (a == "-o" || a == "--out-link") { if (++i >= argc) usage(composite::cat("'", a, "' requires an argument")); o.outLink = argv[i]; }
     else if (a == "--no-out-link") o.noOutLink = true;
     else if (a == "-") o.readStdin = true;
     else if (a.size() > 1 && a[0] == '-') usage(composite::cat("unrecognised flag '", a, "'")); // an expression too (-E takes none)
@@ -698,7 +698,7 @@ int cmdHash(int argc, char **argv, int start) {
   for (int i = start; i < argc; i++) {
     std::string_view a = argv[i];
     if (a == "--type") {
-      if (++i >= argc) usage("--type requires an argument");
+      if (++i >= argc) usage("'--type' requires an argument");
       auto t = nixstore::parseHashAlgo(argv[i]);
       if (!t) usage(composite::cat("unknown hash algorithm '", argv[i], "'"));
       algo = *t;
