@@ -24,6 +24,7 @@ namespace nd = mlir::nix;
 namespace nixev {
 
 void registerStoreBuiltins(EvalState &state);
+bool importDerivation(EvalState &st, std::string_view path, Value &v, PosPtr pos);
 void registerFormatBuiltins(EvalState &state);
 
 // The list primops' algebra is hollowed into lowered/nixeval/ListOps.mlir (trikeshed.size / at / series / fold), version
@@ -1037,7 +1038,9 @@ void registerBuiltins(EvalState &state) {
 
   // -- Import ----------------------------------------------------------------
   S.addPrimOp("import", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    Value *r = st.evalFile(st.realisedPath(*args[0], pos));
+    composite::Text path = st.realisedPath(*args[0], pos);
+    if (importDerivation(st, path, v, pos)) return; // a store derivation: its outputs (StoreBuiltins.cpp)
+    Value *r = st.evalFile(path);
     st.forceValue(*r, pos);
     v = *r;
   });

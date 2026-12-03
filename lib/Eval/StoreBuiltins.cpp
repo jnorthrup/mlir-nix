@@ -53,6 +53,17 @@ static void addOutputsToResult(EvalState &st, EvalState::BindingsBuilder &bb, st
     st.mkString(bb.alloc(name), o.pathIn(st.store->storeDir(), drv.name, name), NixStringContext{st.copyString(drvMsg(DM_OUTCTX, name, drvPath))});
 }
 
+/// `import` of a valid store derivation: <nix/imported-drv-to-derivation.nix> on its path; false for any other path.
+bool importDerivation(EvalState &st, std::string_view path, Value &v, PosPtr pos) {
+  if (!path.ends_with(".drv") || !nixstore::isInStore(st.store->storeDir(), path) || !st.store->isValidPath(path)) return false;
+  Value *p = st.allocValue();
+  st.mkString(*p, path);
+  st.callFunction(*st.evalFile("/__corepkgs__/imported-drv-to-derivation.nix"), *p, v, pos);
+  return st.forceAttrs(v, pos, "while calling imported-drv-to-derivation.nix.gen.hh"), true;
+}
+
+static composite::MutableSeries<composite::Text> wordsOf(EvalState &st, Value &list, PosPtr pos);
+
 static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
   st.forceAttrs(*args[0], pos, "while evaluating the argument passed to builtins.derivationStrict");
   Bindings *attrs = args[0]->attrs;
@@ -143,13 +154,7 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
           else if (i->name == st.s.outputHash) outputHash = composite::Text(st.forceStringNoCtx(*i->value, pos));
           else if (i->name == st.s.outputHashAlgo) outputHashAlgo = parseAlgo(st.forceStringNoCtx(*i->value, pos));
           else if (i->name == st.s.outputHashMode) handleHashMode(st.forceStringNoCtx(*i->value, pos));
-          else if (i->name == st.s.outputs) {
-            st.forceList(*i->value, pos, "");
-            auto strs = i->value->values() |cp::α| [&](Value &e) { return composite::Text(st.forceStringNoCtx(e, pos)); };
-            composite::MutableSeries<composite::Text> ss;
-            for (uint32_t k = 0, n = strs.size(); k < n; k++) ss.append(strs[k]);
-            handleOutputs(ss);
-          }
+          else if (i->name == st.s.outputs) handleOutputs(wordsOf(st, *i->value, pos));
           if (nixev_ts_drv_word(key.data(), int64_t(key.size()), 5, 11) >= 0) st.warn(drvMsg(DM_LEGACY, drvName, key)); // structuredAttrs disables it
         } else {
           const StringContext *own = nullptr;
@@ -409,28 +414,23 @@ static void corepkgCall(EvalState &st, const char *attr, A args, Value &v, PosPt
 
 static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
   composite::Text url, ref, rev, name("source");
-  bool submodules = false, shallow = false, allRefs = false;
+  bool submodules = false, shallow = false;
+  auto urlOf = [&](Value &x) { NixStringContext ctx; return st.coerceToString(x, ctx, false, false, pos); };
   st.forceValue(*args[0], pos);
   if (args[0]->type == VType::Attrs) {
     for (auto &a : *args[0]->attrs) {
       auto n = st.symbols[a.name];
-      if (n == "url") {
-        NixStringContext ctx;
-        url = st.coerceToString(*a.value, ctx, false, false, pos);
-      } else if (n == "ref") ref = composite::Text(st.forceStringNoCtx(*a.value, pos));
+      if (n == "url") url = urlOf(*a.value);
+      else if (n == "ref") ref = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else if (n == "rev") rev = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else if (n == "name") name = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else if (n == "submodules") submodules = st.forceBool(*a.value, pos);
       else if (n == "shallow") shallow = st.forceBool(*a.value, pos);
-      else if (n == "allRefs") allRefs = st.forceBool(*a.value, pos);
+      else if (n == "allRefs") st.forceBool(*a.value, pos); // every ref is fetched anyway
       else if (n == "narHash" || n == "lastModified" || n == "revCount" || n == "exportIgnore") {
       } else throw EvalError(composite::cat("unsupported argument '", n, "' to 'fetchGit'"), pos);
     }
-  } else {
-    NixStringContext ctx;
-    url = st.coerceToString(*args[0], ctx, false, false, pos);
-  }
-  (void)allRefs;
+  } else url = urlOf(*args[0]);
   if (st.settings.pureEval && rev.empty())
     throw EvalError("in pure evaluation mode, 'fetchGit' requires a Git revision", pos);
   composite::Text tmp = nixsys::tempDir("mlnix-git");

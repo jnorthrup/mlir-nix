@@ -110,6 +110,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B81 | the programs and sub-commands left: nix-prefetch-url, nix-collect-garbage, `nix why-depends`, `nix flake metadata` and `nix flake show` (a flake in a local directory) as Nix 2.35.4's | pass 78, Kali against Nix 2.35.4 (scratch gaps/p49/misc-forms.sh: 39 forms on chroot stores holding the same paths, file:// URLs only): nix-prefetch-url and nix-collect-garbage ran mlnix's usage, why-depends and flake metadata/show were "not a recognised command" | misc-forms.sh | **closed** (pass 78): 39/39 but nix-prefetch-url --version's "(mlnix)", as every program's (B57) |
 | B82 | `nix profile` as Nix 2.35.4's: a version is a store path (`profile`: Nix's buildProfile tree of links and manifest.json, referring to its packages) rooted by PROFILE-N-link, so a GC keeps what a profile holds; add (names, --priority, conflicts in Nix's words), list (--json), remove (names, store paths, --regex, --all), upgrade, history, diff-closures, rollback (--to, --dry-run), wipe-history (--older-than, --dry-run) | pass 79, Kali against Nix 2.35.4 (scratch gaps/p49/profile-forms.sh: each side in its own user and mount namespace with its own store at /nix, scratch HOME and profiles; 33 forms): 3/33 at 44c8b88 — mlnix wrote a profile as a plain directory of links outside the store, no GC root, so `nix-store --gc` deleted every installed package (the profile's links dangled); history, diff-closures, rollback, wipe-history and upgrade "not supported"; the manifest kept the installable's text, not its flake attribute and locked URL | profile-forms.sh | **closed** (pass 79): 33/33 |
 | B83 | `nix shell` / `nix env shell` and `nix run` as Nix 2.35.4's: PATH, outputs, apps, arguments and the environment flags | pass 80, Kali against Nix 2.35.4 (scratch gaps/p49/shell-forms.sh, each side in its own namespace with its own /nix; 56 forms): 2/56 at b82867f — `nix shell` and `nix env` were "not a recognised command"; `nix run` ignored apps (type "app", program), its arguments, and refused -i/-k/-u/-s; an installable's `^OUTPUTS` was read as part of the attribute name; a plain flake installable built every output where Nix builds `out` (or meta.outputsToInstall); a directory without flake.nix was not searched up; an empty argument ended a child's argv (nixstore_ts_argv took an empty Text's null pointer for the end) | shell-forms.sh | **closed** (pass 80): 56/56 |
+| B84 | `import` of a store derivation gives its outputs as Nix 2.35.4's derivationToValue does (imported-drv-to-derivation.nix) | pass 81, Kali against Nix 2.35.4 (scratch gaps/p49/import-drv.sh: 13 forms on twin chroot stores, nothing built): 1/13 at a475883 — mlnix parsed the .drv's ATerm as a Nix expression ("syntax error, unexpected ','"); found by pass 80's `nix run` of an app whose program has a derivation's context | import-drv.sh, test/mlir/flake.mlir IMPORTDRV | **closed** (pass 81): 13/13 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2279,3 +2280,25 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   (and KifLean's now redundant SymbolTable include); fsMkdir's EEXIST check folded into its call.  C++ 22,145 ->
   22,142.
 - Found and left for its own pass: `import` of a .drv file (Nix gives the derivation's outputs) is not supported.
+
+### Pass 81 (2026-12-03, from `a475883`): `import` of a store derivation (B84)
+- Found in pass 80 (recorded there as left): realising an app's program context the way Nix's UnresolvedApp::build
+  does needs the derivation's outputs, and `import /nix/store/X.drv`, Nix's way to get them, parsed the ATerm as Nix.
+  Measured with a new probe set, scratch gaps/p49/import-drv.sh: 13 forms on twin chroot stores (attribute names, the
+  first output in name order, every output's path and context, drvPath's deep context, the name, toString, a .drv
+  outside the store, a missing one, `--raw`).  1/13 at a475883.
+- Done: Nix's src/libexpr/imported-drv-to-derivation.nix as lib/Corepkgs/imported-drv-to-derivation.nix, with the
+  part Nix does in C++ (derivationToValue: drvPath with the deep context, each output's path with its own, the output
+  names, the env's name) written in Nix in front of it, from builtins.storeDerivation's record and appendContext.  The
+  C++ import only recognises a valid store .drv and calls the file (importDerivation, 8 lines).
+- Shared rather than repeated: derivationStrict's structured `outputs` list read through wordsOf; fetchGit's URL
+  coercion once (and its unused allRefs flag forced, not stored).
+- Measured on Kali against Nix 2.35.4: import-drv 13/13 (from 1/13); shell-forms 56/56, profile-forms 33/33,
+  misc-forms 38/39, cli-forms 72/72, version-forms 10/10, hash-forms 52/53, store-forms 37/37, gc 3/3, build-forms
+  28/29, nstore-forms 40/40, drvshow-forms 7/7, neweval-forms 58/59, as before.  On the Mac: the language suite exact
+  488/488 both schedules, mlir 64/0 (flake.mlir gains SEARCHUP, OUTPUTS and IMPORTDRV for passes 80-81), prims
+  126/126, the gate's sets unchanged, the parse corpus IDENTICAL, the derivation escape probe identical.
+  C++ 22,142 -> 22,142.
+- Seen, not changed: printing a derivation whose `outputs` repeat a name.  Nix 2.35.4 prints the lazy value without
+  error (`{ ... outputName = "b"; ... }`), as HEAD does; pass 63's binary threw "duplicate derivation output".  Nix's
+  is the reference, so nothing to do.
