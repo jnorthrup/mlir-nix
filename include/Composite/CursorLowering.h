@@ -10,6 +10,7 @@
 #ifndef COMPOSITE_CURSORLOWERING_H
 #define COMPOSITE_CURSORLOWERING_H
 
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectInterface.h"
@@ -36,6 +37,13 @@ mlir::Value cIndex(mlir::OpBuilder &b, mlir::Location loc, int64_t v);
 mlir::Value cInt(mlir::OpBuilder &b, mlir::Location loc, mlir::Type t, int64_t v);
 mlir::Value load(mlir::OpBuilder &b, mlir::Location loc, mlir::Value buffer, mlir::Value i);
 void store(mlir::OpBuilder &b, mlir::Location loc, mlir::Value v, mlir::Value buffer, mlir::Value i);
+/// body(i) for i from lo to hi by step: an scf.for, the builder left after it
+template <class F> void forEach(mlir::OpBuilder &b, mlir::Location loc, mlir::Value lo, mlir::Value hi, mlir::Value step, F body) {
+  auto loop = mlir::scf::ForOp::create(b, loc, lo, hi, step);
+  b.setInsertionPoint(loop.getBody()->getTerminator());
+  body(loop.getInductionVar());
+  b.setInsertionPointAfter(loop);
+}
 
 /// A dialect whose ops make or read series and cursors adds the patterns that lower them to buffers, with the TypeConverter
 /// of trikeshed-lower-cursors, and marks those ops illegal.

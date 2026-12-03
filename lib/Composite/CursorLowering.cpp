@@ -100,13 +100,6 @@ Value load(OpBuilder &b, Location loc, Value buffer, Value i) {
 void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
   memref::StoreOp::create(b, loc, v, buffer, ValueRange{toIndex(b, loc, i)});
 }
-/// body(i) for i from lo to hi by step: an scf.for, the builder left after it
-template <class F> void forEach(OpBuilder &b, Location loc, Value lo, Value hi, Value step, F body) {
-  auto loop = scf::ForOp::create(b, loc, lo, hi, step);
-  b.setInsertionPoint(loop.getBody()->getTerminator());
-  body(loop.getInductionVar());
-  b.setInsertionPointAfter(loop);
-}
 
 namespace {
 

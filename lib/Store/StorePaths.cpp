@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -182,6 +183,41 @@ int runProgram(std::string_view prog, const composite::MutableSeries<composite::
   waitpid(pid, &status, 0);
   if (WIFEXITED(status)) return WEXITSTATUS(status);
   return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
+
+// A download, failing in Nix's words (filetransfer.cc's FileTransferError): an HTTP status that is not a success is "HTTP
+// error N", the response body after it when short (< 1 KiB) or HTML; a transfer that failed is libcurl's words for its
+// code, the code, and curl's message.  curl's own line comes back on its stdout (--stderr -), never on ours; the -w line
+// ends that output with the exit code and the status.  A failure is retried unless hopeless, as Nix's: a 4xx (but 408 and
+// 429), a 501, 505 or 511, or a curl code of kMisc; it is tried five times in all (download-attempts), each retry after a
+// warning and a random delay of up to 100 ms doubled each attempt (Nix 2.35.4's, measured: 0-99, 0-199, 0-399, 0-799 ms).
+// dest is removed on a failure.
+void download(std::string_view url, std::string_view dest) {
+  static constexpr int kMisc[] = {1, 2, 3, 4, 9, 23, 37, 41, 42, 43, 45, 47, 48, 77}; // curl's codes Nix never retries
+  for (int attempt = 1;; attempt++) {
+    composite::Text out, body;
+    runProgram("curl", {"-sSL", "--stderr", "-", "-w", "\n%{exitcode} %{http_code}", "-o", composite::Text(dest), composite::Text(url)}, &out);
+    int code = 0, status = 0;
+    sscanf(out.data() + out.rfind('\n') + 1, "%d %d", &code, &status);
+    bool good = status == 0 || status == 200 || status == 201 || status == 204 || status == 206 || status == 304; // Nix's successfulStatuses
+    if (code == 0 && good) return;
+    const char *words = code == 7 ? "Could not connect to server" : code == 18 ? "Transferred a partial file" : code == 37 ? "Could not read a file:// file"
+                        : code == 52 ? "Server returned nothing (no headers, no data)" : code == 56 ? "Failure when receiving data from the peer" : "Unknown error";
+    size_t at = out.find("curl: ("), from = at == composite::npos ? 0 : out.find(") ", at) + 2;
+    if (!good && pathExists(dest)) body = readFile(dest); // Nix keeps a body only under a status it does not take
+    composite::Text msg = status ? composite::cat("unable to download '", url, "': HTTP error ", status, code ? composite::cat(" (curl error: ", words, ")") : composite::Text())
+                                 : composite::cat("unable to download '", url, "': ", words, " (", code, ") ", out.substr(from, out.find('\n', from) - from));
+    if (!body.empty() && (body.size() < 1024 || body.find("<html>") != composite::npos)) { // and one came
+      while (!body.empty() && (body.ends_with('\n') || body.ends_with('\r') || body.ends_with(' ') || body.ends_with('\t'))) body.pop_back();
+      msg.put("\n\nresponse body:\n\n").put(body);
+    }
+    bool transient = !(status / 100 == 4 && status != 408 && status != 429) && status != 501 && status != 505 && status != 511;
+    for (int m : kMisc) transient &= m != code;
+    if (!transient || attempt == 5) unlink(nixsys::CStr(dest)), throw Error(msg);
+    uint32_t ms = arc4random_uniform(100u << (attempt - 1));
+    nixsys::lineToStderr(composite::cat("warning: ", msg, "; retrying in ", ms, " ms (attempt ", attempt, "/5)"));
+    usleep(ms * 1000);
+  }
 }
 
 //===----------------------------------------------------------------------===//

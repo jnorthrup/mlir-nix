@@ -80,7 +80,7 @@ namespace {
 
 // ---- confix.index and confix.columns, lowered in trikeshed-lower-cursors' conversion
 
-using composite::cIndex, composite::cInt; // CursorLowering.h's builder words; the reads below cast unsigned, Confix's own
+using composite::cIndex, composite::cInt, composite::forEach; // CursorLowering.h's builder words; the reads below cast unsigned, Confix's own
 Value asIndex(OpBuilder &b, Location loc, Value v) {
   return v.getType().isIndex() ? v : arith::IndexCastUIOp::create(b, loc, b.getIndexType(), v).getResult();
 }
@@ -161,18 +161,14 @@ struct IndexLowering : OpConversionPattern<IndexOp> {
     // the columns: span (open, close) and kids (first, count) as pairs, the tag as it is
     Value spanCol = composite::newSeriesBuffer(rw, loc, i64, rows), tagCol = composite::newSeriesBuffer(rw, loc, i8, rows);
     Value kidsCol = composite::newSeriesBuffer(rw, loc, i64, rows);
-    {
-      auto loop = scf::ForOp::create(rw, loc, zero, rows, one);
-      rw.setInsertionPoint(loop.getBody()->getTerminator());
-      Value r = loop.getInductionVar();
+    forEach(rw, loc, zero, rows, one, [&](Value r) {
       Value r2 = arith::MulIOp::create(rw, loc, r, cIndex(rw, loc, 2));
       Value open = load(rw, loc, span, r2), close = load(rw, loc, span, arith::AddIOp::create(rw, loc, r2, one));
       store(rw, loc, pack(rw, loc, open, close), spanCol, r);
       store(rw, loc, load(rw, loc, tag, r), tagCol, r);
       Value first = load(rw, loc, start, r), next = load(rw, loc, start, arith::AddIOp::create(rw, loc, r, one));
       store(rw, loc, pack(rw, loc, first, arith::SubIOp::create(rw, loc, next, first)), kidsCol, r);
-      rw.setInsertionPointAfter(loop);
-    }
+    });
     // the kid series: start[total] rows, every row but the root
     auto counted = scf::IfOp::create(rw, loc, TypeRange{idx}, ok, /*withElseRegion=*/true);
     rw.setInsertionPointToStart(counted.thenBlock());
@@ -182,12 +178,7 @@ struct IndexLowering : OpConversionPattern<IndexOp> {
     rw.setInsertionPointAfter(counted);
     Value nk = counted.getResult(0);
     Value kids = composite::newSeriesBuffer(rw, loc, i32, nk);
-    {
-      auto loop = scf::ForOp::create(rw, loc, zero, nk, one);
-      rw.setInsertionPoint(loop.getBody()->getTerminator());
-      store(rw, loc, load(rw, loc, kid, loop.getInductionVar()), kids, loop.getInductionVar());
-      rw.setInsertionPointAfter(loop);
-    }
+    forEach(rw, loc, zero, nk, one, [&](Value k) { store(rw, loc, load(rw, loc, kid, k), kids, k); });
     SmallVector<SmallVector<Value>> results{{spanCol, tagCol, kidsCol}, {kids}, {fault}, {at}};
     rw.replaceOpWithMultiple(op, std::move(results));
     return success();
@@ -211,9 +202,7 @@ struct ColumnsLowering : OpConversionPattern<ColumnsOp> {
     SmallVector<Value> columns;
     for (size_t c = 0; c < names.size(); c++) columns.push_back(composite::newSeriesBuffer(rw, loc, i32, m));
     Value none = cInt(rw, loc, i32, -1), mask = cInt(rw, loc, i64, 0xffffffff), c32 = cInt(rw, loc, i64, 32);
-    auto rowsLoop = scf::ForOp::create(rw, loc, zero, m, one);
-    rw.setInsertionPoint(rowsLoop.getBody()->getTerminator());
-    Value r = rowsLoop.getInductionVar();
+    forEach(rw, loc, zero, m, one, [&](Value r) {
     for (Value column : columns) store(rw, loc, none, column, r);
     Value obj = load(rw, loc, objects, r);
     Value isObject = arith::CmpIOp::create(rw, loc, arith::CmpIPredicate::eq, load(rw, loc, tagCol, obj),
@@ -223,9 +212,8 @@ struct ColumnsLowering : OpConversionPattern<ColumnsOp> {
     Value fc = load(rw, loc, kidsCol, obj);
     Value first = arith::IndexCastUIOp::create(rw, loc, rw.getIndexType(), arith::ShRUIOp::create(rw, loc, fc, c32));
     Value count = arith::IndexCastUIOp::create(rw, loc, rw.getIndexType(), arith::AndIOp::create(rw, loc, fc, mask));
-    auto members = scf::ForOp::create(rw, loc, zero, arith::DivUIOp::create(rw, loc, count, two), one);
-    rw.setInsertionPoint(members.getBody()->getTerminator());
-    Value at = arith::AddIOp::create(rw, loc, first, arith::MulIOp::create(rw, loc, members.getInductionVar(), two));
+    forEach(rw, loc, zero, arith::DivUIOp::create(rw, loc, count, two), one, [&](Value member) {
+    Value at = arith::AddIOp::create(rw, loc, first, arith::MulIOp::create(rw, loc, member, two));
     Value key = load(rw, loc, kids, at), value = load(rw, loc, kids, arith::AddIOp::create(rw, loc, at, one));
     Value isString = arith::CmpIOp::create(rw, loc, arith::CmpIPredicate::eq, load(rw, loc, tagCol, key),
                                            cInt(rw, loc, i8, int64_t(TagKind::String)));
@@ -251,7 +239,8 @@ struct ColumnsLowering : OpConversionPattern<ColumnsOp> {
       store(rw, loc, value, columns[c], r);
       rw.setInsertionPointAfter(ifSized);
     }
-    rw.setInsertionPointAfter(rowsLoop);
+    });
+    });
     SmallVector<SmallVector<Value>> results{SmallVector<Value>(columns.begin(), columns.end())};
     rw.replaceOpWithMultiple(op, std::move(results));
     return success();

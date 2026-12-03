@@ -758,12 +758,7 @@ void Store::builtinFetchurl(const Derivation &drv, const SortedMap<composite::Te
   composite::Text real = toReal(out);
   createDirs(toReal(settings.storeDir));
   composite::Text tmp = real + ".tmp";
-  composite::Text curlOut;
-  int rc = runProgram("curl", {"-fsSL", "--retry", "3", "-o", tmp.clone(), url.clone()}, &curlOut);
-  if (rc != 0) {
-    unlink(tmp.c_str());
-    throw Error(composite::cat("unable to download '", url, "': curl exited with code ", rc));
-  }
+  download(url, tmp);
   if (get("unpack") == "1") {
     composite::Text nar = readFile(tmp);
     unlink(tmp.c_str());

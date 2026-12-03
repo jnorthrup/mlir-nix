@@ -308,17 +308,7 @@ static composite::Text downloadToTemp(std::string_view url, PosPtr pos) {
   int fd = mkstemp(tmpl);
   if (fd < 0) throw EvalError("cannot create temporary file", pos);
   close(fd);
-  composite::Text out;
-  int rc;
-  if (url.rfind("file://", 0) == 0) {
-    rc = nixstore::runProgram("cp", progArgs(url.substr(7), tmpl), &out);
-  } else {
-    rc = nixstore::runProgram("curl", progArgs("-fsSL", "--retry", "3", "-o", tmpl, url), &out);
-  }
-  if (rc != 0) {
-    unlink(tmpl);
-    throw EvalError(composite::cat("unable to download '", url, "': HTTP error (curl exit code ", rc, ")"), pos);
-  }
+  try { nixstore::download(url, tmpl); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
   return composite::Text(tmpl);
 }
 

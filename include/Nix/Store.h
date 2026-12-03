@@ -489,6 +489,8 @@ composite::Text jsonFloat(double d);
 int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args,
                composite::Text *out, const composite::Text *input = nullptr,
                std::string_view cwd = "");
+/// url's bytes into the file dest (curl; file:// too); a failure throws Error in Nix's words (StorePaths.cpp)
+void download(std::string_view url, std::string_view dest);
 
 } // namespace nixstore
 
