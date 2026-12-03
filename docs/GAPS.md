@@ -1835,3 +1835,27 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - What Kali's own default exposed: with no nix.conf, Nix 2.35.4 refuses the flake builtins (flakes is experimental),
   and mlnix allows them always: 77 of p40flake, 6 of p47enc, 2 of p40prim.  Whether mlnix should refuse them by default
   is the maintainer's: the Mac's `nix` is mlnix, with no nix.conf (U7, blocked).
+
+### Pass 64 (2026-12-03, from `e968705`): a byte compare skips its common prefix a word at a time (B69, part)
+
+- Which areas the month's cost is in, by perf on Kali (skill scripts/kali-prof-buckets.sh: each symbol's share of the
+  event count, summed by area, so a cost moved between symbols by hollowing or ThinLTO stays in its area; nixpkgs-73,
+  `MLNIX_DEFER=1`, `ed817cba8` against 69f16d4): store 2,011 -> 2,301 M instructions (+290 M), eval 3,534 -> 3,778 M
+  (+244 M), libc 836 -> 947 M (+111 M), frontend 2,308 -> 2,356 M (+48 M), mlir 969 -> 915 M (-54 M); total 10,004 ->
+  10,667 M (+6.6%).  The store's growth by symbol: nixstore_ts_unparse (the ATerm writer) 286 M where unparseTo,
+  escapeInto, appendBase16 and the SortedMaps were 302 M, so the writer is paid; derivationStrict's lowered parts and
+  sameDerivation's token walk (nixstore_ts_samecontent 64 M, drvTokens 32 M) are the new cost.
+- trikeshed.compare walked its two series a byte at a time; the derivations' scripts and a set's names it compares share
+  long prefixes.  Its lowering now first skips eight bytes at a time while two 64-bit loads agree (byte series in one
+  buffer of unit stride each, read through the buffer's address and its descriptor's offset), then walks the bytes to
+  the one that decides; one `skip` builder makes both walks.  test/mlir/compare-words.mlir: views at offsets 0 and 3,
+  every length 0..40 against every length 0..40, and each of 40 positions changed up and down: 0 wrong of 3,442 against
+  a reference order, as the byte-at-a-time lowering (0 of 3,442 too).
+- Result (Kali, 5 alternating runs against 69f16d4, perf user instructions): nixos-toplevel 12.572 -> 12.502 G (-0.56%),
+  nixpkgs-73 10.636 -> 10.553 G (-0.78%), outputs identical.  Mac gate: exact 488/488 both schedules, mlir 64/0 (the
+  new test), prims 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe set as at pass 62, the
+  parse corpus IDENTICAL.  Live on Kali against Nix 2.35.4: all 19,478 probes byte-identical again (flakes on).
+- Harness: the live probe keeps a stdout as its sha256 and its first 64 KiB; two --xml probes of a cyclic value print
+  800 MB each and had filled Kali's /tmp (a 7.8 GB tmpfs) mid-run, so that later sets read "same 0, differ 0".
+- Paid: the compare's tail tightened (C++ 22,218 -> 22,217 for the whole pass, the new path and the moveBlock address
+  helper it shares with block moves included).
