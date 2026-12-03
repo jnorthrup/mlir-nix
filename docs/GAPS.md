@@ -102,6 +102,8 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B73 | nix-hash and `nix hash path|file` hash as Nix's: nix-hash's default algorithm MD5 (`nix hash`'s SHA-256, SRI), the fold of a long digest to 20 bytes, the last format flag winning, --to-* rewriting with --type, a dangling symlink hashed as a NAR symlink; usage errors and --version in each command's words | pass 70, Kali against Nix 2.35.4 (scratch gaps/p49/hash-forms.sh, 53 argument lists): 22/50 at the start: mlnix hashed with SHA-256 where nix-hash means MD5 (every default hash wrong), ignored the fold flag, took --nix32 (Nix refuses it), took an unknown flag as a file, said other words for missing files, --type nope and blake3; hash-new.sh (`nix hash`, 12): 4/12, plain base16 where Nix prints SRI | hash-forms.sh, hash-new.sh, version-forms.sh | **closed** (pass 70): 51/53 (left: --help, which Nix answers with man, and --version's "(mlnix)", by design), `nix hash` 11/12 (the --help hint names `nix`'s path), version-forms.sh 10/10 |
 | B74 | `nix-store --delete` deletes only what Nix's would: a path no root keeps (Nix's gcDeleteSpecific), refused otherwise with Nix's words and report | pass 71, Kali against Nix 2.35.4 (scratch gaps/p49/store-forms.sh): mlnix's --delete removed a GC-rooted path (Nix: "Cannot delete path ... since it is still alive", rc 1); it checked referrers only, printed none of Nix's progress lines or its "N store paths deleted, X freed", and a derivation went without its outputs | store-forms.sh's delete forms (a rooted path, a referenced one, an output, a derivation with an output left, all named together, an invalid path, a path outside the store) | **closed** (pass 71): --delete is the GC restricted to the named paths: the roots' closure is live, each path goes with its referrers and a derivation with its outputs, all named and none live, or the command fails with Nix's message; the report as the GC's (after an error too) |
 | B75 | mlnix builds into a chroot store (`--store ROOT`), as Nix does by building in a sandbox whose /nix/store is ROOT's | pass 71: `nix-store --store ROOT -r DRV` builds with Nix; mlnix refuses ("the store directory '/nix/store' is not physically accessible (chroot store ...)"): 7 of store-forms.sh's 37 forms (the queries of a built output, realise) differ for that alone | store-forms.sh with the build done on both sides | open: needs a build sandbox (mount namespace on Linux) that mlnix does not have |
+| B76 | `nix eval` (the new CLI, lib/Corepkgs/cli.nix) as Nix 2.35.4's: its printer, -f/--file, --apply, options before the command, pure --expr, and its usage errors | pass 72, Kali against Nix 2.35.4 with nix-command and flakes on (scratch gaps/p49/neweval-forms.sh, 50 forms): 24/50.  `-f`, `--apply` and `--extra-experimental-features` were refused ("unsupported option"), an option before the command was taken for the command, `path:./rel` was not resolved, the printer was nix-instantiate's (<LAMBDA>, a derivation as its attributes, a nested throw fatal where Nix prints «error: ...»), `--expr` ran impure, every error carried cli.nix's own frames | neweval-forms.sh | **closed** (pass 72): 54/59 (forms added for pure mode); left: --version's "(mlnix)" by design and B77's four |
+| B77 | pure evaluation forbids what Nix's forbids: an absolute path outside the store read, imported or tested (`access to absolute path '...' is forbidden in pure evaluation mode`) | pass 72: under `nix eval --expr` (pure, as Nix's) mlnix reads /etc/hostname, imports ./f.nix, answers pathExists /etc true; Nix refuses the first two and answers false | neweval-forms.sh's pure forms (4) | open: every path-reading builtin and import need the check, with Nix's allowed set (the store, the flake's source, the expression's own file's directory for -f) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2008,3 +2010,29 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   Mac gate unchanged.
 - Paid: --gc and --delete one branch; the query branch's forms one statement each; --add and --add-fixed one loop;
   printGCWarning one function for nix-instantiate and realise.  C++ 22,197 -> 22,191.
+
+### Pass 72 (2026-12-03, from `8ae576e`): the new CLI's `nix eval` as Nix's (B76); pure mode's paths (B77)
+
+- Found by a probe set of `nix eval` against Kali's Nix 2.35.4 with nix-command and flakes on (scratch
+  gaps/p49/neweval-forms.sh: a file of attributes, a function file, a path flake; 50 forms, now 59): 24/50 at 8ae576e.
+  cli.nix refused -f/--file, --apply and the experimental-features options ("unsupported option '-f' for 'nix eval'"),
+  took an option before the command for the command ("'nix --extra-experimental-features' is not supported"), passed
+  `path:./flake` on unresolved, printed with nix-instantiate's printer (`<LAMBDA>`; a derivation as its attributes; a
+  nested `throw` fatal), evaluated --expr impure (Nix 2.35's is pure: currentSystem missing, getEnv ""), and every error
+  showed cli.nix's and installable.nix's frames, which in Nix are C++ and show nothing.
+- Done: cli.nix parses options by Nix's arity anywhere on the line (before the command too), says Nix's usage words
+  through `mlnix __usage` ("flag '-f' requires 1 argument(s), but only 0 were given", "unrecognised flag", "'bogus'
+  is not a recognised command", "no subcommand specified", "unexpected argument"), takes -f/--file and --apply (the
+  function applied to the result, as Nix's), resolves `path:REL` against the working directory, runs --expr pure
+  unless --impure, and names the attribute candidates as Nix does ("'a', 'b' or 'c'").  `mlnix eval` (what `nix eval`
+  runs) prints by Nix's ValuePrinter, the TracePrinter mlnix already had for traces, unelided and forcing as it goes
+  (`«lambda f @ file:l:c»`, `«derivation /nix/store/...drv»`, `«error: x»` inside a value); --raw's coercion error
+  carries Nix's "while generating the eval command output".  formatError drops the frames and the position of mlnix's
+  own corepkgs (<nix/cli.nix>, installable.nix, flake.nix, substitute.nix), which stand for Nix's C++.
+- Measured: neweval-forms.sh 54/59 (left: --version's "(mlnix)" by design; four of pure mode, B77: mlnix's
+  --pure-eval does not refuse an absolute path outside the store, which Nix's does for readFile, import and
+  pathExists).  The language suite exact 488/488 on both schedules (it runs `mlnix instantiate`, whose printer is
+  unchanged); store-forms 30/37, gc-ab2 3/3, hash-forms 51/53, version-forms 10/10, cli-forms 72/72 still.  Mac gate
+  unchanged.
+- Paid: mlnix.cpp's realMain answers help, --version and `derivation` in one statement each, useHugePages' second-image
+  branch one statement.  C++ 22,191 -> 22,190.

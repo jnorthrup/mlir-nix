@@ -19,44 +19,68 @@ let
   quote = s: replaceStrings [ "\${" ] [ "\\\${" ] (toJSON s); # a Nix string literal: JSON, with ${ not left to interpolate
 
   # -- the argument vector ----------------------------------------------------------------------------------------
-  ignored = [ "--print-out-paths" "--impure" "--refresh" "--no-write-lock-file" "--accept-flake-config" "--quiet" "-L" "--print-build-logs" ];
+  # Nix's options by arity; any may come before the command (`nix --extra-experimental-features 'nix-command flakes'
+  # eval ...`).  Experimental features are all on in mlnix, so their options are taken and ignored.
+  ignored = [ "--print-out-paths" "--refresh" "--no-write-lock-file" "--accept-flake-config" "--quiet" "-L" "--print-build-logs"
+    "--no-warn-dirty" "--offline" "-v" "--verbose" "--debug" ];
+  ignored1 = [ "--extra-experimental-features" "--experimental-features" "--log-format" "-j" "--max-jobs" "--cores" ];
   kept0 = [ "--raw" "--json" "--strict" "--show-trace" ];
-  kept1 = [ "-o" "--out-link" "-I" "--store" "--system" ];
-  kept2 = [ "--arg" "--argstr" ];
+  kept1 = [ "-o" "--out-link" "-I" "--store" "--system" "--apply" ];
+  kept2 = [ "--arg" "--argstr" "--option" ];
+  arity = a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" ]) then 1 else if elem a kept2 then 2 else 0;
+  # Nix's usage error: its words, then "Try 'nix --help'", status 1 (mlnix's __usage prints them)
+  usageError = msg: procExec { prog = self; args = [ "__usage" msg ]; };
 
   parse = cmd: acc: xs:
     if xs == [ ] then acc
     else
-      let a = head xs; r = tail xs; in
+      let a = head xs; r = tail xs; n = arity a; in
       if acc.dashes then parse cmd (acc // { after = acc.after ++ [ a ]; }) r
       else if a == "--" then parse cmd (acc // { dashes = true; }) r
+      else if n > length r then usageError "flag '${a}' requires ${toString n} argument(s), but only ${toString (length r)} were given"
       else if a == "--no-substitute" then parse cmd (acc // { noSubstitute = true; kept = acc.kept ++ [ a ]; }) r
       else if a == "--no-link" then parse cmd (acc // { kept = acc.kept ++ [ "--no-out-link" ]; }) r
+      else if a == "--impure" then parse cmd (acc // { impure = true; }) r
       else if elem a ignored then parse cmd acc r
+      else if elem a ignored1 then parse cmd acc (tail r)
       else if elem a kept0 then parse cmd (acc // { kept = acc.kept ++ [ a ]; }) r
-      else if elem a kept1 then
-        (if r == [ ] then throw "${a} requires an argument" else parse cmd (acc // { kept = acc.kept ++ [ a (head r) ]; }) (tail r))
-      else if elem a kept2 then
-        (if length r < 2 then throw "${a} requires two arguments" else parse cmd (acc // { kept = acc.kept ++ [ a (head r) (elemAt r 1) ]; }) (tail (tail r)))
-      else if a == "--expr" then
-        (if r == [ ] then throw "--expr requires an argument" else parse cmd (acc // { expr = head r; }) (tail r))
-      else if a == "--profile" then
-        (if r == [ ] then throw "--profile requires an argument" else parse cmd (acc // { profile = head r; }) (tail r))
-      else if hasPrefix "-" a && a != "-" then throw "unsupported option '${a}' for 'nix ${cmd}'"
+      else if elem a kept1 then parse cmd (acc // { kept = acc.kept ++ [ a (head r) ]; }) (tail r)
+      else if elem a kept2 then parse cmd (acc // { kept = acc.kept ++ [ a (head r) (elemAt r 1) ]; }) (tail (tail r))
+      else if a == "--expr" then parse cmd (acc // { expr = head r; }) (tail r)
+      else if a == "-f" || a == "--file" then parse cmd (acc // { file = head r; }) (tail r)
+      else if a == "--profile" then parse cmd (acc // { profile = head r; }) (tail r)
+      else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
       else parse cmd (acc // { positional = acc.positional ++ [ a ]; }) r;
-  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; profile = null; noSubstitute = false; positional = [ ]; } xs;
+  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; noSubstitute = false; impure = false; positional = [ ]; } xs;
+  # the command: the first argument that is neither an option nor an option's argument; the options before it go after it
+  splitCommand = pre: xs:
+    if xs == [ ] then usageError "no subcommand specified"
+    else let a = head xs; n = arity a; in
+      if a == "--version" || !(hasPrefix "-" a) then { cmd = a; rest = pre ++ tail xs; }
+      else if n >= length xs then usageError "flag '${a}' requires ${toString n} argument(s), but only ${toString (length xs - 1)} were given"
+      else splitCommand (pre ++ genList (i: elemAt xs i) (n + 1)) (genList (i: elemAt xs (i + n + 1)) (length xs - n - 1));
 
   # -- installables -----------------------------------------------------------------------------------------------
   # REF#ATTR; REF as Nix's parseFlakeRefWithFragment reads it with the working directory as its base: a flake id
   # (`nixpkgs`, `nixpkgs/ref`) or a URL with a scheme as written, anything else a path from there (canonical: `..`)
   refOf = r:
-    if match "[a-zA-Z][a-zA-Z0-9_-]*(/[a-zA-Z0-9@][a-zA-Z0-9_./@+-]*)?|[a-zA-Z][a-zA-Z0-9+.-]*:.*" r != null then r
+    let pm = match "path:([^/?#][^?#]*)(.*)" r; in # path:REL: relative to the working directory, as Nix resolves it
+    if pm != null then "path:${toString (cwd + "/${head pm}")}${elemAt pm 1}"
+    else if match "[a-zA-Z][a-zA-Z0-9_-]*(/[a-zA-Z0-9@][a-zA-Z0-9_./@+-]*)?|[a-zA-Z][a-zA-Z0-9+.-]*:.*" r != null then r
     else toString (if hasPrefix "/" r then /. + r else cwd + "/${r}");
   installable = s: let m = match "([^#]*)#?(.*)" s; in { ref = refOf (if head m == "" then "." else head m); attr = elemAt m 1; original = s; };
   drvOf = i: (import <nix/installable.nix>) ({ inherit (i) ref; } // (if i.attr == "" then { } else { inherit (i) attr; }));
   exprOf = i: "((import <nix/installable.nix>) { ref = ${quote i.ref}; ${if i.attr == "" then "" else "attr = ${quote i.attr};"} })";
   installablesOf = p: if p.positional == [ ] then [ (installable ".") ] else map installable p.positional;
-  exprArgs = p: if !isNull p.expr then [ "-E" p.expr ] else concatMap (i: [ "-E" (exprOf i) ]) (installablesOf p);
+  # -E for an expression or each installable; with -f the file itself (its function called with --arg, as Nix's
+  # autoCallFunction); with either, the positionals are attribute paths into it (`nix eval` takes one: a second is
+  # "unexpected").  An expression is evaluated in pure mode unless --impure, as Nix 2.35 evaluates it; a file is not.
+  exprArgs = p:
+    let attrs = concatMap (a: [ "-A" a ]) p.positional; in
+    if !isNull p.expr then (if p.impure then [ ] else [ "--pure-eval" ]) ++ [ "-E" p.expr ] ++ attrs
+    else if !isNull p.file then [ p.file ] ++ attrs
+    else concatMap (i: [ "-E" (exprOf i) ]) (installablesOf p);
+  oneInstallable = p: if length p.positional > 1 then usageError "unexpected argument '${elemAt p.positional 1}'" else p;
 
   # the substituter: caches are used unless --no-substitute; ensure fetches what a cache holds of a derivation's closure
   substituter = noSubstitute: import <nix/substitute.nix> (if noSubstitute then { caches = [ ]; } else { });
@@ -165,9 +189,9 @@ let
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
     else if cmd == "build" then
-      let p = parsed cmd rest; in seq (builtins.all (fetched p) (if isNull p.expr then installablesOf p else [ ])) (procExec { prog = self; args = [ "build" ] ++ p.kept ++ exprArgs p; })
+      let p = parsed cmd rest; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then installablesOf p else [ ])) (procExec { prog = self; args = [ "build" ] ++ p.kept ++ exprArgs p; })
     else if cmd == "eval" then
-      let p = parsed cmd rest; in procExec { prog = self; args = [ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p; }
+      let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = [ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p; }
     else if cmd == "run" then
       let
         p = parsed cmd rest;
@@ -179,7 +203,7 @@ let
     else if cmd == "profile" then
       (if rest == [ ] then throw "a subcommand of 'nix profile' is required: add, list, remove" else profile (head rest) (tail rest))
     else if cmd == "derivation" || cmd == "hash" || cmd == "store" then procExec { prog = self; args = [ cmd ] ++ rest; }
-    else throw "'nix ${cmd}' is not supported by mlnix (build, eval, run, profile, derivation, hash, store)";
+    else usageError "'${cmd}' is not a recognised command";
+  line = splitCommand [ ] args;
 in
-if args == [ ] then throw "a subcommand is required: build, eval, run, profile, derivation, hash, store, --version"
-else command (head args) (tail args)
+command line.cmd line.rest

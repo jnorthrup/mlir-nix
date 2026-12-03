@@ -2388,9 +2388,10 @@ struct TracePrinter {
 };
 } // namespace
 
-cp::Text EvalState::printValueForTrace(Value &v) {
+cp::Text EvalState::printValueForTrace(Value &v, bool full) {
   cp::Text t;
-  TracePrinter p{*this, t, false};
+  TracePrinter p{*this, t, full};
+  if (full) p.maxDepth = p.maxAttrs = p.maxList = p.maxStr = SIZE_MAX;
   p.print(v, 0);
   return t;
 }
@@ -2837,18 +2838,25 @@ static cp::Text errorText(const cp::MutableSeries<ErrRec> &rs) {
 
 cp::Text formatError(EvalState *state, const EvalError &e) {
   // The header, every trace outermost first, the note that traces were cut, then the error; each position's source is
-  // read here and kept for the call.
-  size_t nt = state ? e.traces.size() : 0;
+  // read here and kept for the call.  mlnix's own corepkgs stand for Nix's C++ (the nix command, installables, flakes,
+  // the substituter): no frame of theirs is shown and an error raised in them has no position, as Nix's C++ has none.
+  auto own = [](const cp::Maybe<nd::SrcPos> &f) {
+    return f && (f->file == "<nix/cli.nix>" || f->file == "<nix/installable.nix>" || f->file == "<nix/flake.nix>" || f->file == "<nix/substitute.nix>");
+  };
+  cp::MutableSeries<const Trace *> ts; // the frames shown, outermost first
   cp::MutableSeries<cp::Maybe<nd::SrcPos>> at;
-  for (size_t i = nt; i > 0; i--) at.append(nd::decodePos(e.traces.begin()[i - 1].pos));
-  at.append(nullptr), at.append(nd::decodePos(e.pos)); // the note has no position
+  for (size_t i = state ? e.traces.size() : 0; i > 0; i--)
+    if (auto f = nd::decodePos(e.traces.begin()[i - 1].pos); !own(f)) ts.append(&e.traces.begin()[i - 1]), at.append(f);
+  size_t nt = ts.size();
+  auto ep = nd::decodePos(e.pos);
+  at.append(nullptr), at.append(own(ep) ? cp::Maybe<nd::SrcPos>() : ep); // the note has no position
   cp::MutableSeries<cp::Text> srcs;
   for (auto &f : at) srcs.append(f ? sourceFor(state, f->file) : cp::Text());
   cp::MutableSeries<ErrRec> rs;
   rs.append(ErrRec{.kind = 4, .flags = uint64_t(state && state->settings.showTrace)});
   cp::Text note("(stack trace truncated; use '--show-trace' to show the full, detailed trace)");
   for (size_t k = 0; k <= nt + 1; k++) {
-    const Trace *t = k < nt ? &e.traces.begin()[nt - 1 - k] : nullptr;
+    const Trace *t = k < nt ? ts.begin()[k] : nullptr;
     const cp::Text &m = t ? t->msg : k == nt ? note : e.msg;
     const auto &f = at.begin()[k];
     const cp::Text &src = srcs.begin()[k];

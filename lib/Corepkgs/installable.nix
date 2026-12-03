@@ -35,8 +35,13 @@ let
       let p = components attr; in [ ([ "packages" system ] ++ p) ([ "legacyPackages" system ] ++ p) p ];
 
   found = builtins.filter (p: has flake p) candidates;
+  # Nix's words: the reference as it resolved it (a path as path:...), each candidate quoted, the last after "or"
+  quoted = map (p: "'${builtins.concatStringsSep "." p}'") candidates;
+  n = builtins.length quoted;
+  listed = if n == 1 then builtins.head quoted
+    else "${builtins.concatStringsSep ", " (builtins.genList (builtins.elemAt quoted) (n - 1))} or ${builtins.elemAt quoted (n - 1)}";
 in
 if found == [ ] then
-  throw "flake '${ref}' does not provide attribute ${builtins.concatStringsSep ", " (map (p: builtins.concatStringsSep "." p) candidates)}"
+  throw "flake '${if builtins.substring 0 1 ref == "/" then "path:${ref}" else ref}' does not provide attribute ${listed}"
 else
   get flake (builtins.head found)

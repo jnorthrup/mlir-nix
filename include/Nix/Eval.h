@@ -660,7 +660,9 @@ struct EvalState {
 
   // -- Printing ---------------------------------------------------------------
   void printValue(composite::Text &out, Value &v, composite::WordTable<char> *seen, size_t depth = 0); // seen: a set by address
-  composite::Text printValueForTrace(Value &v);
+  /// The value in Nix's newer printer: the trace's (depth, attributes and items elided past 10, unforced parts as they
+  /// are), or with `full` the one nix eval prints by (everything, forced as it goes, a nested error «error: ...»).
+  composite::Text printValueForTrace(Value &v, bool full = false);
   void printValueAsJSON(JsonOut &out, Value &v, bool strict, NixStringContext &ctx,
                         bool copyToStore = true, PosPtr pos = nullptr);
   void printValueAsXML(composite::Text &out, Value &v, bool strict, bool location, NixStringContext &ctx);

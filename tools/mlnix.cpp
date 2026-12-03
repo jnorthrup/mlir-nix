@@ -41,6 +41,7 @@ void lineToStdout(std::string_view line) { nixsys::lineToStdout(line.data(), lin
 unsigned long toUnsigned(std::string_view v) { return nixsys::stoValue("stoul", nixsys::readUnsigned(v)); }
 
 const char *usageOf = "mlnix"; // whose --help a usage error points to: the Nix command a subcommand stands for
+bool nixEval = false; // `mlnix eval`, which nix eval runs: its printer (Nix's ValuePrinter: forced, derivations by path, lambdas by place)
 
 [[noreturn]] void usage(std::string_view msg) {
   composite::Text t;
@@ -98,7 +99,7 @@ struct Options {
   bool json = false, xml = false, raw = false, location = true, findFile = false;
   bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false;
   bool emitMLIR = false, noOpt = false;
-  composite::Text outLink = "result", addRoot;
+  composite::Text outLink = "result", addRoot, apply; // apply: --apply's function, called on the result (nix eval's)
   EvalSettings eval;
   nixstore::StoreSettings store;
   bool storeDirSet = false, storeRootSet = false;
@@ -131,6 +132,8 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
     o.attrPaths.append(composite::Text(next()));
   } else if (arg == "-E" || arg == "--expr") {
     o.fromArgs = true;
+  } else if (arg == "--apply") {
+    o.apply = composite::Text(next());
   } else if (arg == "--version") {
     version();
   } else if (arg == "--show-trace" || arg == "--no-show-trace") {
@@ -473,11 +476,14 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
       st.forceValue(v);
       NixStringContext ctx;
       if (o.evalOnly) {
-        Value vRes;
+        Value vRes, applied;
         if (autoArgs.empty()) vRes = v;
         else st.autoCallFunction(autoArgs, v, vRes);
+        if (!o.apply.empty()) st.callFunction(*handleParsed(o.apply.clone(), nixsys::cwd(), "«string»", ""), vRes, applied, nullptr), vRes = applied, st.forceValue(vRes);
         if (o.raw) {
-          composite::Text raw = st.coerceToString(vRes, ctx, false, true);
+          composite::Text raw;
+          try { raw = st.coerceToString(vRes, ctx, false, true); }
+          catch (EvalError &e) { if (nixEval) e.addTrace(nullptr, "while generating the eval command output"); throw; }
           nixsys::toStdout(raw.data(), raw.size());
         } else if (o.xml) {
           composite::Text xml;
@@ -494,11 +500,12 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
           nixsys::lineToStdout(js.view().data(), js.view().size());
           fflush(stdout);
         } else {
-          if (o.strict) st.forceValueDeep(vRes);
+          if (o.strict && !nixEval) st.forceValueDeep(vRes); // nix eval's printer forces as it goes, a nested error shown «error: ...»
           composite::WordTable<char> seen; // the sets and lists met, by address
           composite::Text shown;
           try {
-            st.printValue(shown, vRes, &seen);
+            if (nixEval) shown = st.printValueForTrace(vRes, true);
+            else st.printValue(shown, vRes, &seen);
           } catch (...) {
             nixsys::toStdout(shown.data(), shown.size()); // as above
             throw;
@@ -784,25 +791,17 @@ int realMain(int argc, char **argv) {
   if (prog == "nix-build") return cmdInstantiate(argc, argv, 1, true);
   if (prog == "nix-store") return cmdStore(argc, argv, 1);
   if (prog == "nix-hash") return cmdHash(argc, argv, 1);
-  if (argc < 2) {
-    printHelp();
-    return 1;
-  }
+  if (argc < 2) return printHelp(), 1;
   std::string_view cmd = argv[1];
-  if (cmd == "--help" || cmd == "-h" || cmd == "help") {
-    printHelp();
-    return 0;
-  }
-  if (cmd == "--version") {
-    static const char version[] = "mlnix (Nix-compatible) 2.35.4\n";
-    nixsys::toStdout(version, sizeof version - 1);
-    return 0;
-  }
+  if (cmd == "--help" || cmd == "-h" || cmd == "help") return printHelp(), 0;
+  if (cmd == "--version") return lineToStdout("mlnix (Nix-compatible) 2.35.4"), 0;
+  if (cmd == "__usage" && argc > 2) usageOf = "nix", usage(argv[2]); // cli.nix's usage errors, in Nix's words
   if (cmd == "instantiate") return cmdInstantiate(argc, argv, 2, false);
   if (cmd == "build") return cmdInstantiate(argc, argv, 2, true);
   if (cmd == "eval" || cmd == "parse" || cmd == "emit-mlir" || cmd == "run-mlir") { // argv[0], the command's flags, the rest
     composite::MutableSeries<char *> nargs(size_t(argc) + 1);
     int64_t n = mlnix_ts_args(argv, argc, cmd == "eval" ? 0 : cmd == "parse" ? 1 : cmd == "emit-mlir" ? 2 : 3, nargs.data());
+    nixEval = cmd == "eval";
     return cmdInstantiate(int(n), nargs.data(), 1, false);
   }
   if (cmd == "primops") {
@@ -828,10 +827,7 @@ int realMain(int argc, char **argv) {
   }
   if (cmd == "store") return cmdStore(argc, argv, 2);
   if (cmd == "hash") return cmdHash(argc, argv, 2);
-  if (cmd == "derivation") {
-    if (argc < 3 || std::string_view(argv[2]) != "show") usage("expected 'mlnix derivation show DRV...'");
-    return cmdDerivationShow(argc, argv, 3);
-  }
+  if (cmd == "derivation") return argc < 3 || std::string_view(argv[2]) != "show" ? usage("expected 'mlnix derivation show DRV...'"), 1 : cmdDerivationShow(argc, argv, 3);
   usage(composite::cat("unknown command '", cmd, "'"));
 }
 
@@ -846,11 +842,7 @@ int realMain(int argc, char **argv) {
 /// do not inherit them.  MLNIX_NO_HUGEPAGES=1 opts out, and a GLIBC_TUNABLES that is already set is
 /// left alone.
 static void useHugePages(char **argv) {
-  if (getenv("MLNIX_HUGEPAGES")) { // this is the second image
-    unsetenv("MLNIX_HUGEPAGES");
-    unsetenv("GLIBC_TUNABLES");
-    return;
-  }
+  if (getenv("MLNIX_HUGEPAGES")) return (void)unsetenv("MLNIX_HUGEPAGES"), (void)unsetenv("GLIBC_TUNABLES"); // this is the second image
   if (getenv("MLNIX_NO_HUGEPAGES") || getenv("GLIBC_TUNABLES")) return;
   setenv("GLIBC_TUNABLES", "glibc.malloc.hugetlb=1:glibc.malloc.top_pad=268435456", 1);
   setenv("MLNIX_HUGEPAGES", "1", 1);
