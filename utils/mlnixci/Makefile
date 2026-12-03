@@ -142,20 +142,24 @@ $(CONFIX_CALLERS:%=$(BUILD)/%.o): $(BUILD)/%.o: $(BUILD)/%.ll $(BUILD)/confix-in
 ||||||| fc2924b
 =======
 
-# confix.index (src/index.mlir) lowers into a call of its body: mlir-nix's lowered/confix/ConfixIndex.mlir, in the confix
-# dialect's reads of the scan's record and TrikeShed's ops, lowered as the TrikeShed modules are and then by
-# --confix-to-llvm (its confix.scan, confix.row and confix.kid).
+# confix.index (src/index.mlir), confix.columns and confix.unescape (src/columns.mlir) lower into calls of their bodies:
+# mlir-nix's lowered/confix/ConfixIndex.mlir, in the confix dialect's reads of the scan's record and TrikeShed's ops,
+# lowered as the TrikeShed modules are and then by --confix-to-llvm (its confix.scan, confix.row and confix.kid).
 $(BUILD)/confix-index.ll: $(MLIR_NIX)/lowered/confix/ConfixIndex.mlir
 	mkdir -p $(BUILD)
 	$(MLNIX_OPT) $< --trikeshed-lower-cursors --confix-to-llvm > $(BUILD)/confix-index.lowered.mlir
 	! grep -q -E '(trikeshed|confix)\.' $(BUILD)/confix-index.lowered.mlir
-	$(LLVM_BIN)/mlir-opt $(BUILD)/confix-index.lowered.mlir $(LOWER_BUFFERS) | $(LLVM_BIN)/mlir-translate --mlir-to-llvmir -o $@
+	$(LLVM_BIN)/mlir-opt $(BUILD)/confix-index.lowered.mlir --inline --symbol-dce $(LOWER_BUFFERS) | $(LLVM_BIN)/mlir-translate --mlir-to-llvmir -o $@
 
-# The module that lowers the op carries the body: the body's LLVM IR is linked into the module's and made internal to
-# it, so clang compiles the module's call with what it calls and no object of the body is linked apart.
-CONFIX_CALLERS = index
+# The two modules that lower those ops carry the bodies: the bodies' LLVM IR is linked into the module's and made
+# internal to it, so clang compiles a module's calls with what they call and no object of the bodies is linked apart.
+# confix_unescape is inlined wherever it is called: opt_text reads each row's two values in each of its combineAll's two
+# passes, and inlined (as when the op was expanded in place) the pass that only measures makes no cells.  As a call
+# into an object of its own it cost the columns of a corpus 19% more instructions (NixOS's 22,008 options: 437 M
+# against the expansion's 367 M; linked and inlined here, 365 M).
+CONFIX_CALLERS = index columns
 $(CONFIX_CALLERS:%=$(BUILD)/%.o): $(BUILD)/%.o: $(BUILD)/%.ll $(BUILD)/confix-index.ll
 	$(LLVM_BIN)/llvm-link --internalize $^ -o $(BUILD)/$*.linked.bc
-	$(LLVM_BIN)/clang -c -O2 -Wno-override-module $(BUILD)/$*.linked.bc -o $@
+	$(LLVM_BIN)/clang -c -O2 -Wno-override-module -mllvm -force-attribute=confix_unescape:alwaysinline $(BUILD)/$*.linked.bc -o $@
 	$(LLVM_BIN)/llvm-objcopy --localize-symbol=dealloc_helper $@
 >>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f

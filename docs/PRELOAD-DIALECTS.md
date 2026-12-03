@@ -178,7 +178,12 @@ Steps:
      trikeshed-lower-cursors' conversion, through CursorLoweringInterface (include/Composite/CursorLowering.h).  The
      index's lowering is a call of its body, lowered/confix/ConfixIndex.mlir's confix_index, written once in MLIR
      and not built op by op in C++: confix.scan into a record sized for the text, then each column a series over
-     confix.row and the kids a series over confix.kid.  The scan itself is still confix.ll.
+     confix.row and the kids a series over confix.kid.  The scan itself is still confix.ll.  The columns' lowering is
+     a call of confix_columns (one pass over the objects' members, the names data: one text and each name's start and
+     length, bucketed by length) and, for each column, of confix_column (its cells of its own).  `confix.unescape` is a
+     call of confix_unescape (one walk over the string: the bytes between two escapes drained into cells sized for the
+     text, an escape's value written after them); the modules that call these three link the runtime's IR into their
+     own and inline confix_unescape (utils/mlnixci/Makefile).
    - trikeshed-lower-cursors also lowers what the facets are read with: slice (a view: a series is now
      `memref<?xT, strided<[1], offset: ?>>`, the same descriptor, so a caller passing offset 0 sees no change), compare,
      sorted (stable) and bisect with a comparator region, and j/first/second on a pair of two equal halves, laid out by

@@ -5,6 +5,7 @@
 // scan, lowered at build time), and the reads of a Flat record (include/NixDialect/Confix.td) to loads from it.
 // `confix.index`, `confix.columns` and `confix.unescape` make and read TrikeShed's series and cursors; trikeshed-lower-cursors lowers
 <<<<<<< HEAD
+<<<<<<< HEAD
 // them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h), into calls of their
 // bodies, the functions of lowered/confix/ConfixIndex.mlir, as it lowers
 ||||||| fc2924b
@@ -13,6 +14,13 @@
 // them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h): `confix.index` into a
 // call of its body, lowered/confix/ConfixIndex.mlir's confix_index, as it lowers
 >>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f
+||||||| 28ef7e7
+// them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h): `confix.index` into a
+// call of its body, lowered/confix/ConfixIndex.mlir's confix_index, as it lowers
+=======
+// them, with the patterns this dialect gives it through CursorLoweringInterface (Composite/CursorLowering.h), into calls of their
+// bodies, the functions of lowered/confix/ConfixIndex.mlir, as it lowers
+>>>>>>> 03195132a376f061ff8406556b1620f20c039b4c
 // `confix.checked` (builtins.fromJSON's scan) to a call of its body, JsonRead.mlir's confix_scan_checked.
 
 #include "NixDialect/Confix.h"
@@ -88,6 +96,7 @@ LogicalResult ColumnsOp::verify() {
 namespace {
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 // ---- confix.index, confix.columns and confix.unescape, lowered in trikeshed-lower-cursors' conversion: each a call of
 // its body, a function of lowered/confix/ConfixIndex.mlir (the confix dialect's reads of the scan's record and
 // TrikeShed's ops), over the buffers its operands lowered to
@@ -134,6 +143,25 @@ Value load(OpBuilder &b, Location loc, Value buffer, Value i) { return memref::L
 void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
   memref::StoreOp::create(b, loc, v, buffer, ValueRange{asIndex(b, loc, i)});
 }
+||||||| 28ef7e7
+// ---- confix.index, confix.columns and confix.unescape, lowered in trikeshed-lower-cursors' conversion.  confix.index is
+// a call of its body, a function of lowered/confix/ConfixIndex.mlir (the confix dialect's reads of the scan's record and
+// TrikeShed's ops), over the buffer its operand lowered to; the other two are still built here, op by op.
+
+Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
+Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
+Value asIndex(OpBuilder &b, Location loc, Value v) {
+  return v.getType().isIndex() ? v : arith::IndexCastUIOp::create(b, loc, b.getIndexType(), v).getResult();
+}
+Value load(OpBuilder &b, Location loc, Value buffer, Value i) { return memref::LoadOp::create(b, loc, buffer, ValueRange{asIndex(b, loc, i)}); }
+void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
+  memref::StoreOp::create(b, loc, v, buffer, ValueRange{asIndex(b, loc, i)});
+}
+=======
+// ---- confix.index, confix.columns and confix.unescape, lowered in trikeshed-lower-cursors' conversion: each a call of
+// its body, a function of lowered/confix/ConfixIndex.mlir (the confix dialect's reads of the scan's record and
+// TrikeShed's ops), over the buffers its operands lowered to
+>>>>>>> 03195132a376f061ff8406556b1620f20c039b4c
 
 /// A call of `name`, a function of ConfixIndex.mlir (declared when the module does not define it): its results.
 ResultRange body(ConversionPatternRewriter &rw, Operation *op, StringRef name, ArrayRef<Type> results, ArrayRef<Value> args) {
@@ -148,6 +176,21 @@ ResultRange body(ConversionPatternRewriter &rw, Operation *op, StringRef name, A
 }
 
 <<<<<<< HEAD
+/// `data` as a constant of the module, seen as a series' buffer.
+Value constant(ConversionPatternRewriter &rw, Operation *op, DenseElementsAttr data) {
+  auto module = op->getParentOfType<ModuleOp>();
+  auto type = MemRefType::get(data.getType().getShape(), data.getElementType());
+  unsigned k = 0;
+  auto name = SymbolTable::generateSymbolName<32>("confix_names", [&](StringRef n) { return module.lookupSymbol(n) != nullptr; }, k);
+  {
+    OpBuilder::InsertionGuard g(rw);
+    rw.setInsertionPointToStart(module.getBody());
+    memref::GlobalOp::create(rw, module.getLoc(), name, rw.getStringAttr("private"), type, data, /*constant=*/true, IntegerAttr());
+  }
+  Value whole = memref::GetGlobalOp::create(rw, op->getLoc(), type, name);
+  return memref::CastOp::create(rw, op->getLoc(), composite::seriesBuffer(data.getElementType()), whole);
+}
+
 /// `data` as a constant of the module, seen as a series' buffer.
 Value constant(ConversionPatternRewriter &rw, Operation *op, DenseElementsAttr data) {
   auto module = op->getParentOfType<ModuleOp>();
