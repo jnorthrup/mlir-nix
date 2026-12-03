@@ -196,7 +196,7 @@ struct Lexer : public lex::Rules {
     const char *b = src.data() + from, *e = src.data() + src.size();
     auto *q = static_cast<const char *>(memchr(b, '\n', size_t(e - b)));
     if (!q) q = e;
-    auto *r = static_cast<const char *>(memchr(b, '\r', size_t(q - b))); // the first '\r' of the line: "\r\n" only as q's
+    auto *r = origin->text->lfOnly ? nullptr : static_cast<const char *>(memchr(b, '\r', size_t(q - b))); // the line's first '\r': "\r\n" only as q's
     return size_t((r && (q == e || r + 1 != q) ? r : q) - src.data());
   }
 

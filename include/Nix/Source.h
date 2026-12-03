@@ -42,6 +42,7 @@ struct Source {
   Source() = default;
   const char *data_ = nullptr;
   size_t size_ = 0;
+  bool lfOnly = false; // no '\r' in the bytes (set where they are made): a line ends at its '\n', one memchr a line
   composite::Text owned_;
   void *map_ = nullptr;
 };

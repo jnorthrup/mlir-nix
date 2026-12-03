@@ -94,7 +94,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B65 | values print as Nix 2.35.4 prints them (lazy and strict --eval, --json, --xml / builtins.toXML) | probes-p43print (105 values x 4 flag sets) against Nix 2.35.4: --xml of a cyclic value crashed mlnix (a bus error: the walk had no call-depth limit), an error inside left the XML unclosed, a corepkg's position file was <nix/X> or «nix-internal»/X where Nix gives /X | that set's same count, per flag set | **closed** (pass 43): the walk takes Nix's call-depth level per value (max-call-depth, then the same error after the same 40,007 lines), the open elements are closed on an error, a corepkg's file is /X in data; xml 11 -> 1 (the working directory), the lazy 5 are B63 |
 | B66 | a flake reference's tarball/file URL is written as Nix re-renders it (ParsedURL::to_string: the query decoded, sorted, re-encoded with unreserved and ":@/?" kept, an empty query dropped), and a fragment's malformed escape is the path step's percentDecode error | mlnix keeps the URL as written (`?b=c d`, `?b=%41`, `??`) and refuses `#%zz` as an unexpected fragment: 7 of probes-p46query (30) | that set's same count | **closed** (pass 47): p46query 30/30, and the new edge sets p47enc 14/14 and p47frag 17/17 |
 | B67 | a directory walk names each entry as Nix's CanonPath does (the root's children `/x`) | probes-p43print, `--json` probe 33 (`/.`: toJSON copies the root into the store): mlnix's error names `//.file` (the first entry of the Mac's root it cannot read); Nix's names `/dev/full` (another machine's root, so another first entry; the doubled slash is mlnix's alone) | a walk of `/` that fails on its first entry, on both sides | open (pass 49) |
-| B68 | a merge keeps the workloads' cost (README: mlnix is faster than Nix) | the D3M of 2026-12-02 measured on Kali (`MLNIX_DEFER=1`, three alternating rounds, the merged `2257008` against `a1dbd3a`): instructions +2.54% on nixos-toplevel (14.882 -> 15.260 G) and +2.00% on nixpkgs-73 (13.858 -> 14.135 G), outputs identical, not attributed to any of the 16 branches merged | instr-ab.sh of each merged branch's tip against `a1dbd3a`, then the commits of the one that costs | open (pass 49) |
+| B68 | a merge keeps the workloads' cost (README: mlnix is faster than Nix) | the D3M of 2026-12-02 measured on Kali (`MLNIX_DEFER=1`, three alternating rounds, the merged `2257008` against `a1dbd3a`): instructions +2.54% on nixos-toplevel (14.882 -> 15.260 G) and +2.00% on nixpkgs-73 (13.858 -> 14.135 G), outputs identical, not attributed to any of the 16 branches merged | instr-ab.sh of each merged branch's tip against `a1dbd3a`, then the commits of the one that costs | open (pass 49): the cost is gaps/loop's own parity passes (pass 49's table).  Pass 50 took back 0.6%: a source with no '\r' needs one memchr a line (pass 26 had made it two), and evalBool inlined into each operator (pass 11's helper cost about 20 instructions a condition) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1499,3 +1499,24 @@ to master and its worktree rebuilt there (scratch wt-gaps, 42 s).
   and only passes 39 and 45 were measured, each against its parent, by a mean that the run-to-run spread (up to 5%)
   swamps.  What was missed: a fixed baseline across passes, and the minimum of several runs.  B68 is the row; every pass
   that touches lib/Eval now reports its instructions against master's.
+
+### Pass 50 (2026-12-03, from `0b47ef3`): two of the parity passes' costs taken back (B68, part)
+
+- Pass 26 made Lexer::newlineFrom look for a lone '\r' on every line, a second memchr a line, for every token's
+  position.  A Source now says whether a '\r' is in its bytes at all (`lfOnly`, one memchr when the bytes are made, in
+  Source.cpp's `made`), and only a source that has one looks on each line.  (Computing it per Lexer instead cost +11% and
+  +31%: a Lexer is made for every body minted on demand, and each scanned the whole file.)
+- Pass 11's evalBool, Nix's context on any error of a condition or a Boolean operand, is a try around the operand: out of
+  line it cost about 20 instructions a condition (an `if`/`&&`/`||` microbenchmark of 2,000,000 iterations, 4.153 G
+  before pass 11, 4.297 G after).  Inlined into each operator ([[gnu::always_inline]]) it is 4.062 G on master's
+  measure (4.208 G).
+- Paid: the reserved words printIdentifier quotes are the syntax's keywords but `or` (NixSyntax.td's Keyword, through
+  symbolizeKeyword), not a second list in Source.cpp.  C++ 22,263 -> 22,261.
+- Tried and not kept: always_inline on composite::InRow's reads (the binary came out identical: they were inlined
+  already); dyn_pos read only for a select with computed keys (no difference on a select-heavy microbenchmark).
+Result (Mac, `MLNIX_DEFER=1`, the minimum of 7 alternating runs against master `b63d8ca`): nixos-toplevel 17.165 ->
+17.059 G (-0.62%), nixpkgs-73 14.542 -> 14.464 G (-0.54%), outputs identical.  Every gate as at pass 49: exact 488/488
+on both schedules, mlir 61/0, prims 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, and every probe set
+the same (the 145 with and without `--show-trace`, p7, p15, p19b, parse, p38lex, p28toml, p36toml, p48toml, p40prim,
+p42ops, p40flake, p43print in its four modes, p46query, p47enc, p47frag); the nixpkgs parse corpus (40,366 files)
+IDENTICAL.

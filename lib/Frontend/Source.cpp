@@ -1,6 +1,7 @@
 //===- Source.cpp - The immutable bytes of one input -------------------------===//
 
 #include "Nix/Source.h"
+#include "Nix/Confix.h" // the syntax's enums: Keyword
 #include <fcntl.h>
 #include <stdio.h>
 #include "Composite/Mutable.h"
@@ -23,13 +24,15 @@ template <class T> static T *retain(T *s) {
 
 Origin *newOrigin() { return retain(new Origin()); }
 Origin *newOrigin(composite::Chars path, composite::Chars baseDir) { Origin *o = newOrigin(); o->name.assign(path), o->path.assign(path), o->baseDir.assign(baseDir); return o; }
+/// A source made, kept, and told whether a '\r' is in it (only then does Lexer::newlineFrom look for one on each line)
+static const Source *made(Source *s) { s->lfOnly = !s->size_ || !memchr(s->data_, '\r', s->size_); return retain(s); }
 
 const Source *Source::fromString(composite::Text text) {
   Source *s = new Source();
   s->owned_ = composite::mv(text);
   s->data_ = s->owned_.data();
   s->size_ = s->owned_.size();
-  return retain(s);
+  return made(s);
 }
 
 const Source *Source::mapFile(std::string_view path) {
@@ -47,7 +50,7 @@ const Source *Source::mapFile(std::string_view path) {
   s->map_ = m;
   s->data_ = static_cast<const char *>(m);
   s->size_ = size_t(st.st_size);
-  return retain(s);
+  return made(s);
 }
 
 // The escaping of a Nix string literal is hollowed into lowered/nixfe/LiteralString.mlir (trikeshed.combineAll /
@@ -71,12 +74,8 @@ composite::Text fixedFloat(double d) {
   return composite::Text(buf, size_t(n) < sizeof buf ? size_t(n) : sizeof buf - 1);
 }
 
-static bool isReservedKeyword(std::string_view s) {
-  static const char *kws[] = {"if", "then", "else", "assert", "with", "let", "in", "rec", "inherit"};
-  for (auto *k : kws)
-    if (s == k) return true;
-  return false;
-}
+// The reserved words are the syntax's keywords (NixSyntax.td's Keyword) but `or`, which Nix prints bare
+static bool isReservedKeyword(std::string_view s) { return s != "or" && symbolizeKeyword(llvm::StringRef(s.data(), s.size())); }
 
 bool isValidIdentifier(std::string_view s) {
   if (s.empty() || isReservedKeyword(s)) return false;
