@@ -100,15 +100,16 @@ composite::MutableSeries<composite::Text> dirNames(std::string_view path, bool *
   return names;
 }
 
-void deletePathRecursive(std::string_view path) {
+void deletePathRecursive(std::string_view path, uint64_t *freed) {
   struct stat st;
   nixsys::CStr file(path);
   if (lstat(file, &st) != 0) return;
   if (S_ISDIR(st.st_mode)) {
     chmod(file, st.st_mode | S_IRWXU);
-    for (auto &n : dirNames(path)) deletePathRecursive(composite::cat(path, '/', n));
+    for (auto &n : dirNames(path)) deletePathRecursive(composite::cat(path, '/', n), freed);
     if (rmdir(file) != 0) throw Error(composite::cat("removing '", path, "': ", strerror(errno)));
   } else {
+    if (freed && st.st_nlink <= 2) *freed += uint64_t(st.st_size); // Nix's _deletePath: a last link frees, and a second likely does
     if (unlink(file) != 0) throw Error(composite::cat("removing '", path, "': ", strerror(errno)));
   }
 }

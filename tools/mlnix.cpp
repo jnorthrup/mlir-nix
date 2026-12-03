@@ -322,6 +322,16 @@ void getDerivations(EvalState &st, Value &vIn, const AutoArgs &autoArgs, composi
   }
 }
 
+/// Nix's renderSize: the bytes in KiB, then in each larger unit while the number is above 1024, one decimal ("0.0 KiB",
+/// "4.9 KiB", "1.9 MiB"); the same divisions as Nix's, so the same double rounds the same way.
+composite::Text renderSize(uint64_t bytes) {
+  double v = double(bytes) / 1024;
+  const char *unit = "KMGTPEZYR";
+  while (v > 1024 && unit[1]) v /= 1024, unit++;
+  char buf[48];
+  return composite::Text(buf, size_t(snprintf(buf, sizeof buf, "%.1f %ciB", v, *unit)));
+}
+
 composite::Text readStdin() {
   composite::Text text;
   nixsys::readInto(STDIN_FILENO, text);
@@ -643,14 +653,18 @@ int cmdStore(int argc, char **argv, int start) {
       nixstore::restorePath(absPath(args[0]), readStdin());
     } else if (op == "--gc") {
       composite::MutableSeries<composite::Text> deleted; // a sweep's paths, in its order; nothing is deleted when one prints
-      store.collectGarbage(gcPrint != 0, deleted);
-      // As nix-store prints them: --print-dead and --print-live the paths, sorted, on stdout; a sweep its paths on stderr
-      // and its count on stdout (Nix adds the bytes freed, which this store does not count).
+      uint64_t freed = 0;
+      lineToStderr("finding garbage collector roots...");
+      store.collectGarbage(gcPrint != 0, deleted, &freed);
+      // As nix-store 2.35 prints them: its progress lines on stderr; --print-dead and --print-live the paths, sorted, on
+      // stdout; a sweep its paths on stderr and, on stdout, the count and the bytes freed in renderSize's words (this store
+      // has no hard-link directory, so the links it deletes and what they save are none).
+      lineToStderr(gcPrint ? "determining live/dead paths..." : "deleting garbage...");
       nixstore::SortedSet dead(deleted.begin(), deleted.end()), live;
       if (gcPrint == 2) for (auto &p : store.allValidPaths()) if (!dead.count(p)) live.insert(p);
       if (gcPrint) for (auto &p : gcPrint == 2 ? live : dead) lineToStdout(p);
       else for (auto &d : deleted) lineToStderr(composite::cat("deleting '", d, "'"));
-      if (!gcPrint) lineToStdout(composite::cat(deleted.size(), " store paths deleted"));
+      if (!gcPrint) lineToStderr("deleting unused links...\nnote: hard linking is currently saving 0.0 KiB"), lineToStdout(composite::cat(deleted.size(), " store paths deleted, ", renderSize(freed), " freed"));
     } else if (op == "--delete") {
       for (auto &a : args) {
         composite::Text p = toStore(a);

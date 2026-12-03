@@ -19,23 +19,15 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "NixDialect/Kif.h"
-#include "NixDialect/Sumo.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallString.h"
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/StringMap.h"
-#include "llvm/Support/Allocator.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include "Composite/Series.h"
 #include "KifTerms.h"
 
 namespace mlir::kif {

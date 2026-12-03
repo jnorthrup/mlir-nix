@@ -476,6 +476,7 @@ struct Walk {
   composite::MutableSeries<composite::MutableSeries<GWin>> got;
   bool dryRun = false;
   composite::MutableSeries<composite::Text> *deleted = nullptr;
+  uint64_t freed = 0; // the sweep's bytes, as Nix counts them (deletePathRecursive)
 };
 } // namespace
 extern "C" {
@@ -510,7 +511,7 @@ const GWin *nixstore_walk_next(Walk *c, const char *p, int64_t n, int64_t which,
 }
 void nixstore_walk_gone(Walk *c, const char *p, int64_t n) {
   std::string_view path(p, size_t(n));
-  if (!c->dryRun) deletePathRecursive(c->st->toReal(path)), unlink(c->st->infoFile(path).c_str());
+  if (!c->dryRun) deletePathRecursive(c->st->toReal(path), &c->freed), unlink(c->st->infoFile(path).c_str());
   c->deleted->append(composite::Text(path));
 }
 }
@@ -790,7 +791,7 @@ bool Store::deletePath(std::string_view path) {
   return true;
 }
 
-bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted) {
+bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted, uint64_t *freed) {
   SortedSet roots;
   auto scanRoots = [&](auto &self, const composite::Text &dir) -> void {
     for (auto &n : dirNames(dir)) {
@@ -819,6 +820,7 @@ bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text
   SortedSet live = computeFSClosure(roots, false, true);
   Walk g{this, {}, {}, {}, dryRun, &deleted};
   nixstore_ts_gc(&g, wins(valid).data(), valid.size(), wins(live).data(), live.size());
+  if (freed) *freed = g.freed;
   return true;
 }
 
