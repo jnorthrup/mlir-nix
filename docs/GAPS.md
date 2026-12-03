@@ -1707,3 +1707,7 @@ nixos-toplevel 13.550 -> 12.714 G (-6.17%), nixpkgs-73 11.727 -> 10.869 G (-7.32
 2,210 -> 2,375 ms (+7.5%), where pass 51 found +12.4%/+17.3% instructions and +44%/+62% wall.  B69 stays open for
 what is left.  No C++.  (Pass 57's Mac gate ran on a build that already held this pass's Rows.mlir and CMake changes;
 the two are committed apart.)
+Generation 14 (`59a791b8d`, this commit, Kali, kali-gen.sh with ThinLTO on, Nix and Lix live in the same 5 rounds): lang
+488/488 exact both schedules, mlir 61/0 (toml-error-guard.mlir among them), prims 121/121, difftest 74/74 and 73/74;
+nixos-toplevel Nix 3.92 s (median 4.22), mlnix eager 3.04, demand 2.74 (2.84), demand / Nix ×0.67 by the median;
+nixpkgs-73 Nix 3.74 (3.91), eager 2.75, demand 2.37 (2.49), ×0.64.  Rendered into the README.
