@@ -190,7 +190,20 @@ bool moveBlock(OpBuilder &b, Location loc, Value src, Value srcOffset, Value dst
   };
   Value read = address(src, srcOffset), written = address(dst, dstOffset);
   Value length = arith::MulIOp::create(b, loc, arith::IndexCastOp::create(b, loc, i64, count), cInt(b, loc, i64, bytes));
-  LLVM::MemmoveOp::create(b, loc, written, read, length, /*isVolatile=*/false);
+  // A block of at most 16 bytes (a row of a set, a piece of an escape table: the common case) moves without a call: two
+  // loads of the widest unit that fits, from its two ends (they overlap when the block is shorter than two), then two
+  // stores; every load is made before any store, so the two blocks may overlap.  A longer block is one memmove.
+  OpBuilder::InsertionGuard g(b);
+  auto ifLength = [&](arith::CmpIPredicate p, int64_t n) { auto i = scf::IfOp::create(b, loc, arith::CmpIOp::create(b, loc, p, length, cInt(b, loc, i64, n)), true); return b.setInsertionPointToStart(i.thenBlock()), i; };
+  auto small = ifLength(arith::CmpIPredicate::ule, 16);
+  for (unsigned w : {8u, 4u, 2u, 1u}) { // 8..16, 4..7, 2..3 and 1 bytes (none when the block is empty)
+    auto wide = ifLength(w > 1 ? arith::CmpIPredicate::uge : arith::CmpIPredicate::eq, w);
+    auto end = [&, tail = Value(arith::SubIOp::create(b, loc, length, cInt(b, loc, i64, w)))](Value p) { return LLVM::GEPOp::create(b, loc, ptr, b.getI8Type(), p, ArrayRef<LLVM::GEPArg>{tail}).getResult(); };
+    Value h = LLVM::LoadOp::create(b, loc, b.getIntegerType(8 * w), read, 1), e = LLVM::LoadOp::create(b, loc, h.getType(), end(read), 1);
+    LLVM::StoreOp::create(b, loc, h, written, 1), LLVM::StoreOp::create(b, loc, e, end(written), 1);
+    b.setInsertionPointToStart(wide.elseBlock());
+  }
+  b.setInsertionPointToStart(small.elseBlock()), LLVM::MemmoveOp::create(b, loc, written, read, length, /*isVolatile=*/false);
   return true;
 }
 
@@ -1650,7 +1663,7 @@ struct LowerCursors : PassWrapper<LowerCursors, OperationPass<ModuleOp>> {
     CursorTypes types;
     ConversionTarget target(*ctx);
     target.addLegalDialect<arith::ArithDialect, memref::MemRefDialect, scf::SCFDialect>();
-    target.addLegalOp<LLVM::IntToPtrOp, LLVM::GEPOp, LLVM::MemmoveOp>(); // moveBlock's: a block's two addresses and its move
+    target.addLegalOp<LLVM::IntToPtrOp, LLVM::GEPOp, LLVM::MemmoveOp, LLVM::LoadOp, LLVM::StoreOp>(); // moveBlock's: addresses, move
     target.addIllegalDialect<TrikeShedDialect>();
     target.addLegalOp<KeyOp>(); // read by the patterns, erased below
     target.addLegalOp<ClusterOrderOp>(); // trikeshed-lower-clusters' business

@@ -95,7 +95,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B66 | a flake reference's tarball/file URL is written as Nix re-renders it (ParsedURL::to_string: the query decoded, sorted, re-encoded with unreserved and ":@/?" kept, an empty query dropped), and a fragment's malformed escape is the path step's percentDecode error | mlnix keeps the URL as written (`?b=c d`, `?b=%41`, `??`) and refuses `#%zz` as an unexpected fragment: 7 of probes-p46query (30) | that set's same count | **closed** (pass 47): p46query 30/30, and the new edge sets p47enc 14/14 and p47frag 17/17 |
 | B67 | a directory walk names each entry as Nix's CanonPath does (the root's children `/x`) | probes-p43print, `--json` probe 33 (`/.`: toJSON copies the root into the store): mlnix's error names `//.file` (the first entry of the Mac's root it cannot read); Nix's names `/dev/full` (another machine's root, so another first entry; the doubled slash is mlnix's alone) | a walk of `/` that fails on its first entry, on both sides | open (pass 49) |
 | B68 | a merge keeps the workloads' cost (README: mlnix is faster than Nix) | the D3M of 2026-12-02 measured on Kali (`MLNIX_DEFER=1`, three alternating rounds, the merged `2257008` against `a1dbd3a`): instructions +2.54% on nixos-toplevel (14.882 -> 15.260 G) and +2.00% on nixpkgs-73 (13.858 -> 14.135 G), outputs identical, not attributed to any of the 16 branches merged | instr-ab.sh of each merged branch's tip against `a1dbd3a`, then the commits of the one that costs | open (pass 49): the cost is gaps/loop's own parity passes (pass 49's table).  Pass 50 took back 0.6%: a source with no '\r' needs one memchr a line (pass 26 had made it two), and evalBool inlined into each operator (pass 11's helper cost about 20 instructions a condition) |
-| B69 | mlnix is faster than Nix (README's benchmark headline, ×0.57-0.59 of Nix's time at `ed817cba8`, 30 October) | generation 12 (`52fc03245`, pass 51, live on Kali): mlnix demand min 3.92 s on nixos-toplevel (2.53 s at `ed817cba8`) and 3.80 s on nixpkgs-73 (2.14 s), Nix 2.35.4 4.01 s and 3.78 s (4.44 and 3.71 then); eager 4.39 and 4.27 s (2.89 and 2.50).  On the Mac (`MLNIX_DEFER=1`, minimum of 3): instructions +18.0% on nixos-toplevel (14.48 -> 17.08 G) and +35.1% on nixpkgs-73 (10.71 -> 14.47 G), wall +16% and +28%, outputs identical | the two workloads' instructions (Mac) and minimum wall time (Kali) along master's history from `ed817cba8` to the tip; then the commits of each step that costs | open (pass 51) |
+| B69 | mlnix is faster than Nix (README's benchmark headline, ×0.57-0.59 of Nix's time at `ed817cba8`, 30 October) | generation 12 (`52fc03245`, pass 51, live on Kali): mlnix demand min 3.92 s on nixos-toplevel (2.53 s at `ed817cba8`) and 3.80 s on nixpkgs-73 (2.14 s), Nix 2.35.4 4.01 s and 3.78 s (4.44 and 3.71 then); eager 4.39 and 4.27 s (2.89 and 2.50).  On the Mac (`MLNIX_DEFER=1`, minimum of 3): instructions +18.0% on nixos-toplevel (14.48 -> 17.08 G) and +35.1% on nixpkgs-73 (10.71 -> 14.47 G), wall +16% and +28%, outputs identical | the two workloads' instructions (Mac) and minimum wall time (Kali) along master's history from `ed817cba8` to the tip; then the commits of each step that costs | open (pass 51).  Pass 52: located at Nov 19's hollowing series (3042c94 +15.5%/+29.5%; e192f43, the ATerm writer, +13.4%/+26.7% alone); two causes fixed, a Text filled a byte at a time and a memmove call for every small drain: -7.8%/-14.0% against master, now +12.6%/+17.4% against `ed817cba8` |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1554,3 +1554,32 @@ prose says the headline is gone.
 - The benchmark that would have caught B69 at once was never run because its script's defaults (two targets built, the
   references reused) made it fail or mislead quietly on a tree a month newer than its records.  A measuring tool's own
   defaults are part of the gap analysis.
+
+### Pass 52 (2026-12-03, from `515697d`): B69 bisected; two of its causes fixed (-7.8% and -14.0% instructions)
+
+- Bisect (scratch gaps/p49: bisect.sh builds each commit in one worktree; minab2.sh, `MLNIX_DEFER=1`, the minimum of 3-5
+  runs against `ed817cba8`).  On master's first-parent line: 3ab5025 (Nov 8) +2.6/+3.2%, 3e54d52 +1.7/+1.6%, 2d8cd28
+  (Nov 18) +0.2/+0.3%, 3042c94 (Nov 19's hollowing series) +15.5/+29.5%, later D3Ms and the lanes at about that level
+  (a159391 +17.8/+31.5%, a1dbd3a +18.4/+32.8%).  Inside Nov 19: 70882f2 (list primops) +0.7/+0.7%, fa2d569 (checked
+  arithmetic) +1.7/+4.5%, e61d896 +2.3/+4.8%, 8cb2bb7 +2.7/+5.6%, fe914b8 (lexer) +3.9/+6.9%, 8f5411c (eval-core
+  comparison) +4.6/+7.2%, **e192f43 (the derivation ATerm writer into DrvUnparse.mlir) +13.4/+26.7%**, 3ff88db
+  (DrvStrictOps) +16.6/+30.4%.  A microbenchmark of 2,000 derivations with 15 KB of strings each (gaps/p49/drv-bench.nix):
+  0.88 G instructions at `ed817cba8`, 6.24 G at pass 50.
+- Cause 1 (sample of that benchmark): composite::Text::put(n, c), which resize uses, filled a byte at a time, each byte a
+  put(c) with its own room check; the unparse bridge's `drained` resizes a Text to the ATerm's worst-case bound (twice the
+  strings' bytes) before every write.  Now one room() and one memset.
+- Cause 2: a drain of a small block was a memmove call: each byte of an escaped string (one piece of the escape table a
+  byte) and each 16-byte row of `//`'s union (Rows.mlir's union_into: 63 of the 172 memmove samples on nixpkgs-73).
+  moveBlock (CursorLowering.cpp) now moves a block of at most 16 bytes as two loads and two stores of its two ends (8, 4,
+  2 or 1 bytes wide; every load before any store, so overlap is still safe) and calls memmove past that.  With a constant
+  length the chain folds to the loads and stores (drain-block.mlir's FOLDED lines now check that form).
+- Tried and not kept: DrvUnparse's escape as runs between the escaped bytes (a fold, a where, and a part per run): 2.24
+  G on the benchmark against 2.14 G for the per-byte form once cause 2 was fixed, and +0.8% on the workloads; a compare
+  chain instead of the escape table (the vectorizer's cost model would not widen an i64 count of i8 compares): +17%.
+- Paid: isSeriesOf once (TrikeShed.h) for the confix and kif verifiers; the parser's select and has-attr share their path
+  IR (pathIR).  C++ 22,261 -> 22,260.
+Result (Mac, against master `b63d8ca`, `MLNIX_DEFER=1`, minimum of 5): nixos-toplevel 17.293 -> 15.943 G (-7.81%, wall
+1.39 -> 1.33 s), nixpkgs-73 14.630 -> 12.578 G (-14.03%, wall 1.15 -> 1.05 s), outputs identical.  Against `ed817cba8`
+it is now +12.6% and +17.4% (+18.0% and +35.1% before): B69 stays open.  The benchmark: 6.24 -> 2.15 G.  Every gate as at
+pass 49: exact 488/488 on both schedules, mlir 61/0, prims 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0,
+every probe set the same; the nixpkgs parse corpus IDENTICAL (1.43 -> 1.35 s).

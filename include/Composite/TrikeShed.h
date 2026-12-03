@@ -30,6 +30,8 @@ namespace composite {
 /// The dialect, plus the dialects its regions may hold (the nix values a series carries).
 void registerTrikeShedDialect(mlir::DialectRegistry &registry);
 void registerTrikeShedPasses();
+/// A !trikeshed.series of signless integers of this width (what the confix and kif ops' verifiers ask of their operands).
+inline bool isSeriesOf(mlir::Type t, unsigned width) { auto s = mlir::dyn_cast<SeriesType>(t); return s && s.getElement().isSignlessInteger(width); }
 } // namespace composite
 
 #endif // COMPOSITE_TRIKESHED_H

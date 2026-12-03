@@ -33,10 +33,7 @@
 namespace mlir::kif {
 
 namespace {
-bool isSeriesOf(Type t, unsigned width) {
-  auto s = dyn_cast<composite::SeriesType>(t);
-  return s && s.getElement().isSignlessInteger(width);
-}
+using composite::isSeriesOf;
 bool isPair(Type t) {
   auto p = dyn_cast<composite::TwinPackedType>(t);
   return p && p.getElement().isSignlessInteger(32);

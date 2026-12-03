@@ -9,7 +9,8 @@
 //   strided    cells of another stride: the element loop
 //   odd        elements whose bits are not whole bytes of value (i24): the element loop
 //   constant counts (the FOLDED lines, after the pipeline's --canonicalize): a slice of a constant length, a series
-//              of a constant size and a constant text reach the move as a constant length, which clang moves in registers
+//              of a constant size and a constant text reach the move as a constant length; a block of at most 16 bytes
+//              is then two loads and two stores of its two ends (no call), a longer one a memmove clang moves in registers
 //
 // RUN: mlnix-opt %s --trikeshed-lower-cursors | FileCheck %s
 // RUN: mlnix-opt %s --trikeshed-lower-cursors | mlir-opt --canonicalize | FileCheck %s --check-prefix=FOLDED
@@ -116,11 +117,15 @@ func.func @odd(%xs: !trikeshed.series<i24>, %into: memref<?xi24>) -> index {
   return %e : index
 }
 
-// a row of two words: a slice of a constant length into the cells at a constant place
+// a row of two words: a slice of a constant length into the cells at a constant place.  16 bytes move without a call:
+// the first and the last 8 bytes, both read before either is written
 // FOLDED-LABEL: func.func @two_words(
-// FOLDED:       %[[C16:.*]] = arith.constant 16 : i64
 // FOLDED-NOT:   arith.muli
-// FOLDED:       "llvm.intr.memmove"(%{{.*}}, %{{.*}}, %[[C16]]) <{isVolatile = false}>
+// FOLDED-NOT:   "llvm.intr.memmove"
+// FOLDED:       %[[H:.*]] = llvm.load %{{.*}} {alignment = 1 : i64} : !llvm.ptr -> i64
+// FOLDED:       %[[E:.*]] = llvm.load %{{.*}} {alignment = 1 : i64} : !llvm.ptr -> i64
+// FOLDED:       llvm.store %[[H]], %{{.*}} {alignment = 1 : i64} : i64, !llvm.ptr
+// FOLDED:       llvm.store %[[E]], %{{.*}} {alignment = 1 : i64} : i64, !llvm.ptr
 // FOLDED:       return
 func.func @two_words(%xs: !s, %into: !m, %at: index) -> index {
   %c2 = arith.constant 2 : index
@@ -146,11 +151,12 @@ func.func @three_made(%into: memref<?xi64>) -> index {
   return %e : index
 }
 
-// a constant text into cells of a static shape: 5 bytes
+// a constant text into cells of a static shape: 5 bytes, the first and the last 4 (they overlap), no call
 memref.global "private" constant @drain_word : memref<5xi8> = dense<[100, 114, 97, 105, 110]>
 // FOLDED-LABEL: func.func @text(
-// FOLDED:       %[[C5:.*]] = arith.constant 5 : i64
-// FOLDED:       "llvm.intr.memmove"(%{{.*}}, %{{.*}}, %[[C5]]) <{isVolatile = false}>
+// FOLDED-NOT:   "llvm.intr.memmove"
+// FOLDED:       llvm.load %{{.*}} {alignment = 1 : i64} : !llvm.ptr -> i32
+// FOLDED:       llvm.load %{{.*}} {alignment = 1 : i64} : !llvm.ptr -> i32
 // FOLDED:       return
 func.func @text(%into: memref<8xi8>) -> index {
   %g = memref.get_global @drain_word : memref<5xi8>

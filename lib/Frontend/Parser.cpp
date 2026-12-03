@@ -802,6 +802,14 @@ struct Parser {
     }
     return f;
   }
+  /// A select's or a has-attr's path in the IR: the names, and each computed key's value and place (Nix's getPos of it,
+  /// for its error)
+  struct PathIR { llvm::SmallVector<Name> comps; llvm::SmallVector<Value> dyn; llvm::SmallVector<int64_t> dynAt; };
+  PathIR pathIR(Path &path) {
+    PathIR r;
+    for (Comp &c : path) if (r.comps.push_back(c.name); c.computed()) r.dyn.push_back(val(c.expr)), r.dynAt.push_back(at(c.expr.pos));
+    return r;
+  }
   Node select(Pos p, Node &e, Path &path, Node *def) {
     if (mode == Mode::Show) {
       for (Comp &c : path)
@@ -812,15 +820,9 @@ struct Parser {
     }
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     Value base = val(e);
-    llvm::SmallVector<Name> comps;
-    llvm::SmallVector<Value> dyn;
-    llvm::SmallVector<int64_t> dynAt; // each computed key's place (Nix's getPos of it), for its error
-    for (Comp &c : path) {
-      comps.push_back(c.name);
-      if (c.computed()) dyn.push_back(val(c.expr)), dynAt.push_back(at(c.expr.pos));
-    }
+    PathIR q = pathIR(path);
     Value dv = def ? val(*def) : Value();
-    return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, dyn, dv, comps, dynAt, at(p)));
+    return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, q.dyn, dv, q.comps, q.dynAt, at(p)));
   }
   Node hasAttr(Pos p, Node &e, Path &path) {
     if (mode == Mode::Show) {
@@ -830,14 +832,8 @@ struct Parser {
     }
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     Value base = val(e);
-    llvm::SmallVector<Name> comps;
-    llvm::SmallVector<Value> dyn;
-    llvm::SmallVector<int64_t> dynAt;
-    for (Comp &c : path) {
-      comps.push_back(c.name);
-      if (c.computed()) dyn.push_back(val(c.expr)), dynAt.push_back(at(c.expr.pos));
-    }
-    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, dyn, comps, dynAt, at(p)));
+    PathIR q = pathIR(path);
+    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, q.dyn, q.comps, q.dynAt, at(p)));
   }
   Node not_(Pos p, Node e) {
     if (mode == Mode::Show) return text(composite::cat("(! ", txt(e), ")"), K_EXPR, p);
