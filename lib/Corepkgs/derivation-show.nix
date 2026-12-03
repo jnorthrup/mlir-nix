@@ -12,7 +12,8 @@
 { args, recursive ? false, storeArgs ? [ ], cwd ? "/" }:
 let
   inherit (builtins) attrNames convertHash elemAt filter fromJSON genericClosure head listToAttrs mapAttrs match
-    procRun procSelf removeAttrs split storeDerivation storeDir storeValid stringLength substring toJSON;
+    procRun procSelf removeAttrs split storeDerivation storeDir stringLength substring toJSON;
+  storeValid = p: builtins.storeInfo p != null;
 
   base = p: substring (stringLength storeDir + 1) (stringLength p) p;
   inStore = p: substring 0 (stringLength storeDir + 1) p == "${storeDir}/";

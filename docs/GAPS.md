@@ -108,6 +108,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B79 | building reports as Nix 2.35.4's: what will be built (printMissing), each failure as "Cannot build ... Reason ... Output paths" with each dependent that failed by it, nix-build's status 100, the nix command's log tail; nix-build's and the nix command's links and output | pass 76, Kali against Nix 2.35.4 (scratch gaps/p49/build-forms.sh, 29 forms of nix-build, nix-store -r and nix build: plain, with an input, multiple outputs, -o, --no-out-link, --dry-run, a builder that fails, one with no output, a failing input, 25+ log lines, mixed stdout/stderr): 3/19 of the first 19.  mlnix listed nothing before building, said "builder for ... failed with exit code N", exited 1, linked a chroot store's results to its physical paths, printed `nix build`'s paths, named its links result-2 (Nix: result-1) and built a multi-output derivation's out alone | build-forms.sh | **closed** (pass 76): 28/29; the 29th is the order Nix builds two failing inputs of one derivation in (by its goal addresses, not by their names or paths: measured, so not reproducible by rule) |
 | B80 | the nix command's store commands as Nix 2.35.4's: `nix store` and its sub-commands (path-info, ls, cat, dump-path, path-from-hash-part, info, verify, delete, gc, add, add-file, add-path, diff-closures), `nix path-info` (-r, -s, -S, -h, --json) and `nix log` (the build log, which mlnix now keeps where Nix keeps it) | pass 77, Kali against Nix 2.35.4 (scratch gaps/p49/nstore-forms.sh, 40 forms on chroot stores holding the same paths): every form refused ("no operation specified": cli.nix handed `nix store X` to nix-store), `nix path-info` and `nix log` "not a recognised command"; mlnix kept no build log at all | nstore-forms.sh | **closed** (pass 77): 40/40 |
 | B81 | the programs and sub-commands left: nix-prefetch-url, nix-collect-garbage, `nix why-depends`, `nix flake metadata` and `nix flake show` (a flake in a local directory) as Nix 2.35.4's | pass 78, Kali against Nix 2.35.4 (scratch gaps/p49/misc-forms.sh: 39 forms on chroot stores holding the same paths, file:// URLs only): nix-prefetch-url and nix-collect-garbage ran mlnix's usage, why-depends and flake metadata/show were "not a recognised command" | misc-forms.sh | **closed** (pass 78): 39/39 but nix-prefetch-url --version's "(mlnix)", as every program's (B57) |
+| B82 | `nix profile` as Nix 2.35.4's: a version is a store path (`profile`: Nix's buildProfile tree of links and manifest.json, referring to its packages) rooted by PROFILE-N-link, so a GC keeps what a profile holds; add (names, --priority, conflicts in Nix's words), list (--json), remove (names, store paths, --regex, --all), upgrade, history, diff-closures, rollback (--to, --dry-run), wipe-history (--older-than, --dry-run) | pass 79, Kali against Nix 2.35.4 (scratch gaps/p49/profile-forms.sh: each side in its own user and mount namespace with its own store at /nix, scratch HOME and profiles; 33 forms): 3/33 at 44c8b88 — mlnix wrote a profile as a plain directory of links outside the store, no GC root, so `nix-store --gc` deleted every installed package (the profile's links dangled); history, diff-closures, rollback, wipe-history and upgrade "not supported"; the manifest kept the installable's text, not its flake attribute and locked URL | profile-forms.sh | **closed** (pass 79): 33/33 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2207,3 +2208,36 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   into one kind; version() and manPage() into about(); the parser's select and hasAttr into one walk; three includes
   tools/mlnix.cpp no longer needs; --print-count dropped (the dry run counts --print-dead).  C++ 22,147 -> 22,146,
   dialect declarations +33 (the three new primitives).
+
+### Pass 79 (2026-12-03, from `44c8b88`): `nix profile` as Nix 2.35.4's (B82)
+- Found by re-reading the open surface after B81: `nix profile` had add/list/remove only, and its profile was a plain
+  directory of links outside the store.  Measured with a new probe set, scratch gaps/p49/profile-forms.sh: 33 forms,
+  Nix 2.35.4 and mlnix each in its own user and mount namespace with its own store bound at /nix (a profile's links
+  are logical store paths, so a chroot store cannot hold a working one), HOME and profiles in scratch directories, a
+  local flake whose packages a static busybox it carries builds.  3/33 at 44c8b88.  The worst finding: no GC root,
+  so `nix-store --gc` deleted every package a profile held and left its links dangling.
+- Done, in cli.nix (Nix, not C++), from Nix's src/nix/profile.cc, libstore/profiles.cc and builtins/buildenv.cc:
+  a version is the store path `profile` (Nix's buildProfile tree: packages by priority then path, a directory linked
+  whole until a second package has it, of two files the lower priority's, propagated-user-env-packages after, the
+  skipped names; and manifest.json version 3 with each element's flake attribute, original and locked URL), referring
+  to its packages; PROFILE-N-link is a GC root (nix-store -r --add-root), PROFILE switched by a rename; a version
+  equal to the newest is not made again.  add (an element's name by Nix's getNameFromURL, name-N on a clash,
+  --priority, "is already added", the conflict report with its fixes), list (--json, ANSI as Nix's), remove (names,
+  store paths, --regex, --all, Nix's matcher warnings and counts), upgrade (path flakes looked at again, locked refs
+  and non-flake elements warned), history (Nix's printDiff, the current version green, the date of each link),
+  diff-closures (the store's diff-closures between versions), rollback (--to, --dry-run, Nix's words), wipe-history
+  (--older-than with Nix's time spec, --dry-run).  Multi-line errors in Nix's printError form (errorWords).
+- Shared with pass 78's code rather than repeated: generationsOf, deleteGenerations and olderThan serve
+  nix-collect-garbage too; diffClosuresWith serves `nix store diff-closures`; pathLock and civil serve flake metadata.
+- The boundary gains `storeAddTree` (a tree added with references, as Nix adds a profile version); `storeValid` goes
+  (`storeInfo P != null` says the same, for substitute.nix and derivation-show.nix).  installable.nix can return the
+  attribute path it resolved (withPath), which a profile element records.
+- Measured on Kali against Nix 2.35.4: profile-forms 33/33 (from 3/33); misc-forms 38/39, cli-forms 72/72,
+  version-forms 10/10, hash-forms 52/53, store-forms 37/37, gc 3/3, build-forms 28/29, nstore-forms 40/40,
+  drvshow-forms 7/7, neweval-forms 58/59, all as before.  On the Mac: the language suite exact 488/488 both
+  schedules, mlir 64/0 (flake.mlir's nix-command cases among them), prims 125/125, fixbugs 27/27, native-check
+  125/16/0, the gate's probe sets unchanged, the nixpkgs parse corpus IDENTICAL.
+- Paid: storeValid's primop; the references loops of storeImportNar and storeAddTree as refsOf; fsWrite's and
+  fsUnlink's bodies one statement each; storeImportNar's existence check before a removal that tolerates absence.
+  C++ 22,146 -> 22,145.  docs/NIX-CLI.md updated (its parts table had storeValid and lacked passes 77-79).
+- Probe environment: Kali gained busybox-static (sudo, as authorized) so the flake can carry a static builder.

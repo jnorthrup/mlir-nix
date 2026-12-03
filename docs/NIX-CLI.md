@@ -2,7 +2,8 @@
 
 mlnix invoked as `nix` (a symlink: `ln -s mlnix ~/.local/bin/nix`) is a `nix` command over the evaluator.
 
-    nix build|eval|run REF#ATTR      nix profile add|list|remove REF#ATTR      nix derivation|hash|store ...
+    nix build|eval|run REF#ATTR    nix profile add|list|remove|upgrade|history|rollback|wipe-history|diff-closures
+    nix derivation|hash|store|path-info|log|why-depends    nix flake metadata|show    nix-collect-garbage    nix-prefetch-url
 
 ## Where each part lives
 
@@ -12,10 +13,10 @@ mlnix invoked as `nix` (a symlink: `ln -s mlnix ~/.local/bin/nix`) is a `nix` co
 | an installable `REF#ATTR` to a derivation (`packages.<system>.ATTR`, `legacyPackages`, the default package) | Nix | lib/Corepkgs/installable.nix |
 | the two primops that enter the Nix above, declared in the `nixstore` dialect (`fetch_tree`, `get_flake`) | IRDL + C++ | include/NixDialect/NixPrims.irdl.mlir, lib/Eval/StoreBuiltins.cpp |
 | binary cache substitution: narinfo, fingerprint, signature policy, the references first, `ensure` over a derivation's closure | Nix | lib/Corepkgs/substitute.nix |
-| the NAR restore with its hash check and registration (`storeImportNar`), `storeValid`, `storeDerivation`, the Ed25519 check (`cryptoVerify`) | IRDL + C++ | lib/Eval/StoreBuiltins.cpp, lib/Store/Ed25519.cpp |
-| the command: arguments, `build`/`eval`/`run`, profile generations (links + manifest.json) | Nix | lib/Corepkgs/cli.nix |
-| the boundary cli.nix stands on: `fsMkdir`, `fsSymlink`, `fsRename`, `fsWrite`, `fsLstat`, `fsUnlink`, `storeReal`, `storeInfo`, `procSelf`, `procRun`, `procExec`, declared in the `nixstore` dialect | IRDL + C++ | include/NixDialect/NixPrims.irdl.mlir, lib/Eval/StoreBuiltins.cpp |
-| `nix` as a program name: its argument vector becomes a Nix list handed to cli.nix | C++ | tools/mlnix.cpp |
+| the NAR restore with its hash check and registration (`storeImportNar`), `storeDerivation`, the Ed25519 check (`cryptoVerify`) | IRDL + C++ | lib/Eval/StoreBuiltins.cpp, lib/Store/Ed25519.cpp |
+| the command: arguments, `build`/`eval`/`run`, profiles as Nix 2.35.4's (each version a store path `profile` of links and manifest.json, Nix's buildProfile rules, `PROFILE-N-link` a GC root), the store commands, `why-depends`, `flake metadata`/`show`, and the legacy nix-collect-garbage and nix-prefetch-url | Nix | lib/Corepkgs/cli.nix |
+| the boundary cli.nix stands on: `fsMkdir`, `fsSymlink`, `fsRename`, `fsWrite`, `fsLstat`, `fsUnlink`, `fsNarHash`, `storeReal`, `storeInfo`, `storeAddTree`, `storePrefetch`, `utcOffset`, `procSelf`, `procRun`, `procExec`, declared in the `nixstore` dialect | IRDL + C++ | include/NixDialect/NixPrims.irdl.mlir, lib/Eval/StoreBuiltins.cpp |
+| `nix`, `nix-collect-garbage` and `nix-prefetch-url` as program names: the argument vector becomes a Nix list handed to cli.nix | C++ | tools/mlnix.cpp |
 
 The Nix files are embedded by lib/Corepkgs/Embed.cmake and found as `<nix/flake.nix>`, `<nix/installable.nix>`.
 The host supplies only bytes and processes: `curl`, `git`, `tar`, `xz`/`zstd`/`bzip2`.
@@ -25,7 +26,8 @@ The host supplies only bytes and processes: `curl`, `git`, `tar`, `xz`/`zstd`/`b
 `builtins.getFlake REF` fetches the source (`fetchTarball` for github/gitlab/sourcehut/tarball with the lock's `narHash`,
 `fetchGit` for git, a store copy for path), reads `flake.lock`, fetches each locked node and calls `outputs`.
 Without a lock file the declared inputs are fetched unpinned. Not done: writing a lock file, `rev` and dates for an
-unpinned github ref (they come from the lock), the flake registry beyond five built-in names, `nix flake ...` subcommands.
+unpinned github ref (they come from the lock), the flake registry beyond five built-in names, `nix flake` sub-commands but
+`metadata` and `show` of a local flake without inputs.
 
 ## Binary caches
 
@@ -49,3 +51,6 @@ and a derivation absent from every cache (pi, for one) is then built by `runBuil
 
     python3 scripts/run-mlir-tests.py substitute   # test/mlir/substitute.mlir, offline: a signed file:// cache; fetched with its key, refused with another's
     python3 scripts/run-mlir-tests.py flake     # test/mlir/flake.mlir, offline: path flakes, lock graph with follows, dir, installables, the nix command
+
+Compared against Nix 2.35.4 on Kali (scratch probe sets, see docs/GAPS.md): `nix profile` (profile-forms, 33 forms, B82),
+the store commands (nstore-forms, B80), the legacy programs, why-depends and flake metadata/show (misc-forms, B81).

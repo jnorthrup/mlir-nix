@@ -1070,6 +1070,17 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.operands(a0: %o0)
     irdl.results(r: %r)
   }
+  irdl.operation @store_add_tree attributes {nix.key = "storeAddTree", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
   irdl.operation @utc_offset attributes {nix.key = "utcOffset", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"
@@ -1137,17 +1148,6 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.results(r: %r)
   }
   irdl.operation @fs_unlink attributes {nix.key = "fsUnlink", nix.fx = "store"} {
-    %n = irdl.base "!nix.value"
-    %s = irdl.base "!trikeshed.series"
-    %t = irdl.base "!trikeshed.series2"
-    %j = irdl.base "!trikeshed.join"
-    %f = irdl.base "!builtin.function"
-    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
-    %r = irdl.any_of(%n, %s, %t, %j, %f)
-    irdl.operands(a0: %o0)
-    irdl.results(r: %r)
-  }
-  irdl.operation @store_valid attributes {nix.key = "storeValid", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"
     %t = irdl.base "!trikeshed.series2"

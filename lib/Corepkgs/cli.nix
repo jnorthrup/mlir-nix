@@ -1,9 +1,9 @@
 # The `nix` command, as Nix: mlnix invoked as `nix` evaluates this on its argument vector and prints the string it
 # answers.  Installables are lib/Corepkgs/installable.nix (flakes: lib/Corepkgs/flake.nix); building and
-# evaluating are mlnix's own commands, reached with procExec / procRun; a profile is directories of links to
-# store paths (fsMkdir, fsSymlink, fsWrite, fsRename) with a manifest.json in Nix's format.  Embedded as <nix/cli.nix>.
+# evaluating are mlnix's own commands, reached with procExec / procRun; a profile version is a store path of links
+# with a manifest.json, as Nix's.  Embedded as <nix/cli.nix>.
 #
-#   nix build|eval|run REF#ATTR    nix profile add|list|remove REF#ATTR    nix derivation|hash|store ...
+#   nix build|eval|run REF#ATTR    nix profile add|list|remove|upgrade|history|... REF#ATTR    nix derivation|store ...
 { args, cwd ? /. }:
 let
   inherit (builtins)
@@ -27,7 +27,7 @@ let
   kept0 = [ "--raw" "--json" "--strict" "--show-trace" "--print-out-paths" "--dry-run" ];
   kept1 = [ "-o" "--out-link" "-I" "--store" "--store-dir" "--system" "--apply" ];
   kept2 = [ "--arg" "--argstr" "--option" ];
-  arity = a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" ]) then 1 else if elem a kept2 then 2 else 0;
+  arity = a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" "--priority" "--regex" "--to" "--older-than" ]) then 1 else if elem a kept2 then 2 else 0;
   # Nix's usage error: its words, then "Try 'nix --help'", status 1 (mlnix's __usage prints them)
   usageError = msg: procExec { prog = self; args = [ "__usage" msg ]; };
 
@@ -49,10 +49,12 @@ let
       else if elem a kept2 then parse cmd (acc // { kept = acc.kept ++ [ a (head r) (elemAt r 1) ]; }) (tail (tail r))
       else if a == "--expr" then parse cmd (acc // { expr = head r; }) (tail r)
       else if a == "-f" || a == "--file" then parse cmd (acc // { file = head r; }) (tail r)
-      else if a == "--profile" then parse cmd (acc // { profile = head r; }) (tail r)
+      else if elem a [ "--profile" "--priority" "--to" "--older-than" ] then parse cmd (acc // { ${if a == "--older-than" then "olderThan" else substring 2 9 a} = head r; }) (tail r)
+      else if a == "--regex" then parse cmd (acc // { regex = acc.regex ++ [ (head r) ]; }) (tail r)
+      else if a == "--all" then parse cmd (acc // { all = true; }) r
       else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
       else parse cmd (acc // { positional = acc.positional ++ [ a ]; }) r;
-  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
+  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; olderThan = null; regex = [ ]; all = false; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
   # the command: the first argument that is neither an option nor an option's argument; the options before it go after it
   splitCommand = pre: xs:
     if xs == [ ] then usageError "no subcommand specified"
@@ -93,98 +95,257 @@ let
   fetched = p: i: (substituter p.noSubstitute).ensure (builtins.unsafeDiscardStringContext (drvOf i).drvPath);
   lines = s: filter (l: l != "" && !builtins.isList l) (split "\n" s);
 
-  # -- profiles ---------------------------------------------------------------------------------------------------
+  # -- profiles: Nix 2.35.4's nix profile (src/nix/profile.cc, libstore/profiles.cc, libstore/builtins/buildenv.cc) ----
+  # A version is a store path "profile": the packages' tree of links (buildProfile) and manifest.json, referring to
+  # every element's paths; PROFILE-N-link is its GC root (nix-store -r --add-root: Nix's addPermRoot) and PROFILE links
+  # to the current one.  Packages are read at their real paths (a chroot store's too) and linked at their store paths.
   home = getEnv "HOME";
   stateHome = let x = getEnv "XDG_STATE_HOME"; in if x != "" then x else "${home}/.local/state";
+  init = xs: genList (elemAt xs) (length xs - 1);
+  reverse = xs: genList (i: elemAt xs (length xs - 1 - i)) (length xs);
+  uniq = xs: attrNames (builtins.listToAttrs (map (x: { name = x; value = null; }) xs));
+  esc = fromJSON "\"\\u001b\"";
+  storeOpts = p: let k = p.kept; in concatMap (i: if elem (elemAt k i) [ "--store" "--store-dir" ] then [ (elemAt k i) (elemAt k (i + 1)) ] else [ ]) (genList (i: i) (length k));
+  pathName = p: substring 33 (builtins.stringLength (baseNameOf p)) (baseNameOf p);
+  showVersions = vs: if vs == [ ] then "∅" else concatStringsSep ", " (builtins.sort builtins.lessThan (uniq (map (v: if v == "" then "ε" else v) vs)));
+  # Nix's \"%F\" and \"%F %T\" (Howard Hinnant's civil_from_days)
+  civil = days: let z = days + 719468; era = (if z >= 0 then z else z - 146096) / 146097; doe = z - era * 146097;
+      yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+      mp = (5 * doy + 2) / 153; d = doy - (153 * mp + 2) / 5 + 1; m = if mp < 10 then mp + 3 else mp - 9; in
+    { y = yoe + era * 400 + (if m <= 2 then 1 else 0); inherit m d; };
+  two = n: if n < 10 then "0${toString n}" else toString n;
+  ymd = t: let c = civil (t / 86400); in "${toString c.y}-${two c.m}-${two c.d}";
+  # a path flake as Nix locks it: its tree's lastModified and NAR hash in the URL
+  pathLock = dir: let src = builtins.fetchTree { type = "path"; path = dir; }; in
+    { inherit src; url = "path:${dir}?lastModified=${toString src.lastModified}&narHash=${builtins.replaceStrings [ "+" "/" "=" ] [ "%2B" "%2F" "%3D" ] src.narHash}"; };
 
-  profileOf = p:
+  # Nix's findGenerations of profile NAME in DIR: its versions by number (n, path, t: the link's mtime) and the current one
+  generationsOf = dir: name:
+    let numOf = f: let m = match "${name}-0*([0-9]+)-link" f; in if isNull m then null else fromJSON (head m); l = fsLstat "${dir}/${name}"; in
+    { cur = if isNull l || isNull l.target then null else numOf l.target;
+      gens = builtins.sort (a: b: a.n < b.n) (concatMap (f: let n = numOf f; in if isNull n then [ ] else [ { inherit n; path = "${dir}/${f}"; t = (fsLstat "${dir}/${f}").mtime; } ])
+        (if pathExists dir then attrNames (readDir dir) else [ ])); };
+  # Nix's deleteOldGenerations (before null: every version but the current, oldest first) and deleteGenerationsOlderThan
+  # (the newest version older than `before` stays, it was current then; the older go, newest first): a line each
+  deleteGenerations = g: before: dryRun:
+    map (x: seq (if dryRun then null else builtins.fsUnlink x.path) "${if dryRun then "would remove" else "removing"} profile version ${toString x.n}\n")
+      (filter (x: x.n != g.cur) (if isNull before then g.gens else let o = filter (x: x.t < before) g.gens; in if o == [ ] then [ ] else reverse (init o)));
+  # Nix's parseOlderThanTimeSpec: "Nd", N an int (string2Int: leading zeros allowed, past INT_MAX refused) of at least 1;
+  # the time N days ago
+  olderThan = usage: spec:
+    let m = match "([0-9]+)d" spec; d = if isNull m then null else match "0*([0-9]+)" (head m);
+        digits = if isNull d then "" else head d; n = builtins.stringLength digits; in
+    if isNull (match ".*d" spec) then usage "invalid number of days specifier '${spec}', expected something like '14d'"
+    else if isNull m || n > 10 || (n == 10 && digits > "2147483647") || fromJSON digits < 1 then usage "invalid number of days specifier '${spec}'"
+    else builtins.currentTime - fromJSON digits * 86400;
+
+  # an element's identifier (its source, else its paths' names) and versions, as Nix's ProfileElement
+  hasSource = e: (e.url or "") != "";
+  identOf = e: if hasSource e then "${e.originalUrl}#${e.attrPath}${if e.outputs or null == null then "" else "^${concatStringsSep "," e.outputs}"}"
+    else concatStringsSep ", " (uniq (map (p: (builtins.parseDrvName (pathName p)).name) e.storePaths));
+  versionsOf = e: showVersions (map (p: (builtins.parseDrvName (pathName p)).version) e.storePaths);
+  # Nix's getNameFromURL of SOURCE#ATTRPATH: the last attribute unless `default`, else the path's last segment
+  nameOf = url: attrPath:
+    let a = match "(([a-zA-Z0-9_-]+\\.)*)([a-zA-Z0-9_-]+)(\\^.*)?" attrPath; u = match "[a-z+]*:([^?#]*).*" url;
+        s = match ".*/([a-zA-Z0-9_-]+)" (if isNull u then url else head u); in
+    if a != null && elemAt a 0 != "defaultPackage." && elemAt a 2 != "default" then elemAt a 2 else if s != null then head s else null;
+  # Nix's ProfileManifest::printDiff of two versions' elements, by name
+  printDiff = prev: cur:
     let
-      dir = if isNull p.profile then "${stateHome}/nix/profiles" else builtins.dirOf p.profile;
-      name = if isNull p.profile then "profile" else baseNameOf p.profile;
-      current = "${dir}/${name}";
-      manifest = "${current}/manifest.json";
-      generations = concatMap (n: let m = match "${name}-([0-9]+)-link" n; in if isNull m then [ ] else [ (fromJSON (head m)) ])
-        (if pathExists dir then attrNames (readDir dir) else [ ]);
-    in
-    {
-      inherit dir name current;
-      elements = if pathExists manifest then (fromJSON (readFile manifest)).elements else { };
-      next = 1 + foldl' (a: b: if b > a then b else a) 0 generations;
-    };
+      row = n: let a = prev.${n} or null; b = cur.${n} or null; in
+        if isNull a then "  ${identOf b}: ∅ -> ${versionsOf b}\n"
+        else if isNull b then "  ${identOf a}: ${versionsOf a} -> ∅\n"
+        else if versionsOf a != versionsOf b then "  ${identOf a}: ${versionsOf a} -> ${versionsOf b}\n" else "";
+      rows = concatStringsSep "" (map row (attrNames (prev // cur)));
+    in if rows == "" then "  No changes.\n" else rows;
 
+  # Nix's buildProfile: the active elements' paths by priority, then path; each one's entries linked into the profile
+  # (a directory linked whole until a second package has it too, then a directory of both; of two files the lower
+  # priority's), then propagated-user-env-packages at priorities from 1000.  A conflict is returned (__conflict).
+  profileTree = els:
+    let
+      skipped = [ "/propagated-build-inputs" "/nix-support" "/perllocal.pod" "/info/dir" "/log" "/manifest.nix" "/manifest.json" ];
+      skip = s: builtins.any (x: let l = builtins.stringLength s; k = builtins.stringLength x; in l >= k && substring (l - k) k s == x) skipped;
+      isDir = s: pathExists "${storeReal s}/.";
+      links = tree: src: prio: foldl' (t: n:
+          let s = "${src}/${n}"; d = t.${n} or null; sub = x: if x ? __conflict then x else t // { ${n} = { dir = x; }; }; in
+          if t ? __conflict || substring 0 1 n == "." || skip s || !(pathExists (storeReal s)) then t
+          else if isDir s && d != null && d ? dir then sub (links d.dir s prio)
+          else if isDir s && d != null then (if isDir d.link then sub (links (links { } d.link d.prio) s prio) else { __conflict = "collision between \"${s}\" and non-directory \"${d.link}\""; })
+          else if d == null then t // { ${n} = { link = s; inherit prio; }; }
+          else if d ? dir then { __conflict = "collision between non-directory '${s}' and directory '${n}'"; }
+          else if d.prio == prio then { __conflict = { a = d.link; b = s; inherit prio; }; }
+          else if d.prio < prio then t else t // { ${n} = { link = s; inherit prio; }; })
+        tree (attrNames (readDir (storeReal src)));
+      pkgs = builtins.sort (a: b: a.prio < b.prio || (a.prio == b.prio && a.path < b.path))
+        (concatMap (n: let e = els.${n}; in if e.active then map (path: { inherit path; prio = e.priority; }) e.storePaths else [ ]) (attrNames els));
+      propagated = p: let f = "${storeReal p}/nix-support/propagated-user-env-packages"; in
+        if pathExists f then filter (x: builtins.isString x && x != "") (split "[ \n]+" (readFile f)) else [ ];
+      add = st: path: prio: if elem path st.done then st else { tree = links st.tree path prio; done = st.done ++ [ path ]; post = st.post ++ propagated path; };
+      rounds = st: n: let todo = filter (q: !(elem q st.done)) (uniq st.post); in
+        if todo == [ ] then st.tree else rounds (foldl' (acc: k: add acc (elemAt todo k) (n + k)) (st // { post = [ ]; }) (genList (k: k) (length todo))) (n + length todo);
+    in rounds (foldl' (st: k: add st k.path k.prio) { tree = { }; done = [ ]; post = [ ]; } pkgs) 1000;
+  emit = dst: tree: seqAll ([ (fsMkdir dst) ] ++ mapAttrsToList (n: node: if node ? dir then emit "${dst}/${n}" node.dir else fsSymlink { target = node.link; link = "${dst}/${n}"; }) tree);
   mkdirs = path:
     let parts = filter (x: x != "" && !builtins.isList x) (split "/" path);
     in seqAll (genList (i: fsMkdir "/${concatStringsSep "/" (genList (j: elemAt parts j) (i + 1))}") (length parts));
-
-  # the files below a store path as a tree of directories and links; a link to a directory is a directory
-  treeOf = path:
-    mapAttrs (n: t: if t == "directory" || (t == "symlink" && pathExists "${path}/${n}/.") then { dir = treeOf "${path}/${n}"; } else { link = "${path}/${n}"; })
-      (readDir path);
-  mergeTrees = owner: a: b:
-    a // mapAttrs
-      (n: nb:
-        if !(a ? ${n}) then nb
-        else if a.${n} ? dir && nb ? dir then { dir = mergeTrees owner a.${n}.dir nb.dir; }
-        else if a.${n} ? link && nb ? link && a.${n}.link == nb.link then a.${n}
-        else throw "packages conflict at '${n}' (while installing '${owner}')")
-      b;
-  emit = dst: tree:
-    seqAll ([ (fsMkdir dst) ] ++ mapAttrsToList
-      (n: node: if node ? dir then emit "${dst}/${n}" node.dir else fsSymlink { target = storeReal node.link; link = "${dst}/${n}"; })
-      tree);
-
-  # generation N+1 from the elements; the profile link is switched last, by a rename
-  commit = pr: els:
+  # Nix's switchLink: PROFILE to the version (by its base name when they share a directory), by a rename
+  switchLink = pr: gen: let tmp = "${pr.dir}/.0_${pr.name}"; in
+    seqAll [ (builtins.fsUnlink tmp) (fsSymlink { target = if builtins.dirOf gen == pr.dir then baseNameOf gen else gen; link = tmp; }) (fsRename { from = tmp; to = pr.path; }) ];
+  # Nix's updateProfile: the version made (or `onConflict` of a conflict), a new PROFILE-N-link unless it is the newest
+  # version's path, then PROFILE switched to it
+  commit = p: pr: els: onConflict:
     let
-      gen = "${pr.dir}/${pr.name}-${toString pr.next}-link";
-      tree = foldl' (acc: n: foldl' (t: p: mergeTrees n t (treeOf p)) acc els.${n}.storePaths) { } (attrNames els);
+      tree = profileTree els;
+      tmp = head (lines (procRun { prog = "mktemp"; args = [ "-d" ]; }).stdout);
+      path = seq (seqAll [ (emit tmp tree) (fsWrite { path = "${tmp}/manifest.json"; text = toJSON { version = 3; elements = els; }; }) ])
+        (builtins.storeAddTree { name = "profile"; path = tmp; references = uniq (concatMap (n: els.${n}.storePaths) (attrNames els)); });
+      last = if pr.gens == [ ] then null else elemAt pr.gens (length pr.gens - 1);
+      same = last != null && (fsLstat last.path).target == path;
+      gen = if same then last.path else "${pr.dir}/${pr.name}-${toString ((if isNull last then 0 else last.n) + 1)}-link";
       user = "${home}/.nix-profile";
     in
-    deepSeq els (seqAll [
-      (mkdirs pr.dir)
-      (emit gen tree)
-      (fsWrite { path = "${gen}/manifest.json"; text = toJSON { version = 3; elements = els; }; })
-      (fsSymlink { target = baseNameOf gen; link = "${pr.current}.${toString pr.next}.tmp"; })
-      (fsRename { from = "${pr.current}.${toString pr.next}.tmp"; to = pr.current; })
-      (if pr.name == "profile" && isNull (fsLstat user) then fsSymlink { target = pr.current; link = user; } else null)
-    ]);
+    if tree ? __conflict then onConflict tree.__conflict
+    else seqAll [ (deepSeq path (builtins.fsUnlink tmp)) (mkdirs pr.dir)
+      (if same then null else runSelf ([ "store" ] ++ storeOpts p ++ [ "-r" path "--add-root" gen ]))
+      (switchLink pr gen)
+      (if isNull p.profile && isNull (fsLstat user) then fsSymlink { target = pr.path; link = user; } else null) ];
+  # Nix's printError of a message: "error: " before the first line, the rest indented as far (an empty line stays empty)
+  errorWords = msg: "error: ${concatStringsSep "\n" (genList (k: let l = elemAt (lines' msg) k; in if k == 0 || l == "" then l else "       ${l}") (length (lines' msg)))}\n";
+  lines' = s: filter builtins.isString (split "\n" s);
+  conflictWords = c: errorWords (if builtins.isString c then c else "Unable to build profile. There is a conflict for the following files:\n\n  ${c.a}\n  ${c.b}");
 
   profile = op: rest:
     let
       p = parsed "profile ${op}" rest;
-      pr = profileOf p;
+      path = if isNull p.profile then "${stateHome}/nix/profiles/profile" else if hasPrefix "/" p.profile then p.profile else "${toString cwd}/${p.profile}";
+      pr = { inherit path; dir = builtins.dirOf path; name = baseNameOf path; } // generationsOf (builtins.dirOf path) (baseNameOf path);
+      # a version's manifest, read where its store path really is (links into a chroot store resolve only inside it)
+      resolve = g: let l = fsLstat g; in if isNull l || isNull l.target then g else resolve (if hasPrefix "/" l.target then l.target else "${builtins.dirOf g}/${l.target}");
+      manifestOf = g: let r = resolve g; f = "${if hasPrefix "${builtins.storeDir}/" r then storeReal r else r}/manifest.json"; in if pathExists f then (fromJSON (builtins.unsafeDiscardStringContext (readFile f))).elements else { };
+      els = manifestOf path;
+      dry = elem "--dry-run" p.kept;
+      cur = if isNull pr.cur then 0 else pr.cur;
+      warnings = ws: concatStringsSep "" (map (w: "warning: ${w}\n") ws);
+      # the element an installable makes (Nix's build2, then its source and priority)
       elementOf = s:
         let
           i = installable s;
-          d = drvOf i;
-          name = d.pname or (builtins.parseDrvName d.name).name;
-          built = seq (fetched p i) (lines (runSelf [ "build" "--no-out-link" "-E" (exprOf i) ]));
-        in
-        { inherit name; value = { active = true; attrPath = i.attr; originalUrl = s; outputs = null; priority = 5; storePaths = built; url = s; }; };
+          dir = let m = match "path:(.*)" i.ref; in if isNull m then i.ref else head m;
+          attrPath = ((import <nix/installable.nix>) ({ inherit (i) ref; withPath = true; } // (if i.attr == "" then { } else { inherit (i) attr; }))).attrPath;
+          value = { active = true; inherit attrPath; originalUrl = "path:${dir}"; outputs = null; priority = if isNull p.priority then 5 else fromJSON p.priority;
+            storePaths = builtins.sort builtins.lessThan (seq (fetched p i) (lines (runSelf ([ "build" ] ++ storeOpts p ++ [ "--no-out-link" "-E" (exprOf i) ]))));
+            url = (pathLock dir).url; };
+          n = nameOf value.originalUrl attrPath;
+        in { name = if isNull n then identOf value else n; inherit value; };
+      # Nix's MixProfileElementMatchers: --all, --regex, names, store paths; a warning for each that matches nothing
+      matchers = (if p.all then [ { title = "--all"; m = n: true; } ] else [ ])
+        ++ map (re: { title = "Regex '${re}'"; m = n: match re (identOf els.${n}) != null; }) p.regex
+        ++ map (a: if match "[0-9]+" a != null then say "" "error: 'nix profile' no longer supports indices ('${a}')\n" 1
+          else if hasPrefix "/" a && builtins.dirOf a == builtins.storeDir then { title = "Store path '${baseNameOf a}'"; m = n: elem a els.${n}.storePaths; }
+          else { title = "Package name '${a}'"; m = n: n == a; }) p.positional;
+      matched = seq (if matchers == [ ] then usageError "No packages specified." else if p.all && length matchers > 1 then usageError "--all cannot be used with package names or regular expressions." else null)
+        (filter (n: builtins.any (m: m.m n) matchers) (attrNames els));
+      matchWarnings = if els == { } then [ "There are no packages in the profile." ]
+        else map (m: "${m.title} does not match any packages in the profile.") (filter (m: !(builtins.any m.m (attrNames els))) matchers);
+      noneWarning = what: note (warnings (matchWarnings ++ [ "No packages to ${what}. Use 'nix profile list' to see the current profile." ])) "";
+      plainConflict = c: say "" (conflictWords c) 1;
     in
     if op == "list" then
-      concatStringsSep "" (mapAttrsToList
-        (n: e: "Name:               ${n}\nFlake attribute:    ${e.attrPath}\nOriginal flake URL: ${e.originalUrl}\nStore paths:        ${concatStringsSep " " e.storePaths}\n\n")
-        pr.elements)
+      (if elem "--json" p.kept then "${toJSON { version = 3; elements = els; }}\n"
+      else concatStringsSep "\n" (mapAttrsToList (n: e:
+        "Name:               ${esc}[1m${n}${esc}[0m${if e.active then "" else " ${esc}[31;1m(inactive)${esc}[0m"}\n"
+        + (if hasSource e then "Flake attribute:    ${e.attrPath}\nOriginal flake URL: ${e.originalUrl}\nLocked flake URL:   ${e.url}\n" else "")
+        + "Store paths:        ${concatStringsSep " " (builtins.sort builtins.lessThan e.storePaths)}\n") els))
     else if op == "add" || op == "install" then
-      (if p.positional == [ ] then throw "'nix profile add' needs at least one installable"
+      (if p.positional == [ ] then usageError "'nix profile add' needs at least one installable"
       else
         let
-          added = map elementOf p.positional;
-          els = foldl' (acc: e: if acc ? ${e.name} then throw "package '${e.name}' is already installed; remove it first ('nix profile remove ${e.name}')" else acc // { ${e.name} = e.value; }) pr.elements added;
-        in
-        seq (commit pr els) "")
+          added = foldl' (acc: e:
+            let old = acc.els.${e.name} or null; in
+            if old != null && hasSource old && old.originalUrl == e.value.originalUrl && old.attrPath == e.value.attrPath && old.priority == e.value.priority
+            then acc // { warns = acc.warns ++ [ "'${e.name}' is already added" ]; }
+            else let k = head (filter (x: !(acc.els ? ${x})) ([ e.name ] ++ genList (j: "${e.name}-${toString (j + 1)}") (length (attrNames acc.els) + 1))); in
+              acc // { els = acc.els // { ${k} = e.value; }; })
+            { inherit els; warns = [ ]; } (map elementOf p.positional);
+          # Nix's add: which element has each conflicting file (the existing one first, the new one last), and the fixes
+          addConflict = c: if builtins.isString c then plainConflict c else
+            let
+              owner = ns: head (concatMap (n: concatMap (sp: if hasPrefix sp c.a then [ { file = c.a; inherit n; } ] else if hasPrefix sp c.b then [ { file = c.b; inherit n; } ] else [ ])
+                added.els.${n}.storePaths) ns);
+              o = owner (attrNames added.els); w = owner (reverse (attrNames added.els));
+              refs = let e = added.els.${w.n}; in if hasSource e then "${e.originalUrl}#${e.attrPath}" else concatStringsSep " " e.storePaths;
+            in say "" (errorWords ("An existing package already provides the following file:\n\n  \"${o.file}\"\n\nThis is the conflicting file from the new package:\n\n  \"${w.file}\"\n\n"
+              + "To remove the existing package:\n\n  nix profile remove ${o.n}\n\nThe new package can also be added next to the existing one by assigning a different priority.\n"
+              + "The conflicting packages have a priority of ${toString c.prio}.\nTo prioritise the new package:\n\n  nix profile add ${refs} --priority ${toString (c.prio - 1)}\n\n"
+              + "To prioritise the existing package:\n\n  nix profile add ${refs} --priority ${toString (c.prio + 1)}")) 1;
+        in note (warnings added.warns) (seq (commit p pr added.els addConflict) ""))
     else if op == "remove" || op == "uninstall" then
-      (if p.positional == [ ] then throw "'nix profile remove' needs the name of an element"
+      (if matched == [ ] then noneWarning "remove"
+      else let kept = builtins.removeAttrs els matched; in
+        note (warnings matchWarnings + concatStringsSep "" (map (n: "removing '${identOf els.${n}}'\n") matched)
+          + "removed ${toString (length matched)} packages, kept ${toString (length (attrNames kept))} packages\n")
+          (seq (commit p pr kept plainConflict) ""))
+    else if op == "upgrade" then
+      (if matched == [ ] then noneWarning "upgrade"
       else
         let
-          matches = t: n: n == t || pr.elements.${n}.originalUrl == t;
-          unknown = filter (t: !(builtins.any (matches t) (attrNames pr.elements))) p.positional;
-          keep = filter (n: !(builtins.any (t: matches t n) p.positional)) (attrNames pr.elements);
+          # a flake reference is locked when it names a revision or a NAR hash; a path flake's never is
+          lockedRef = e: !(hasPrefix "path:" e.originalUrl) && match ".*[?&](rev|narHash)=.*" e.originalUrl != null;
+          step = n: let e = els.${n}; in
+            if !(hasSource e) then { msg = "warning: Found package '${identOf e}', but it was not added from a flake, so it can't be checked for upgrades!\n"; }
+            else if lockedRef e then { msg = "warning: Found package '${identOf e}', but it was added from a locked flake reference so it can't be upgraded!\n"; }
+            else let r = (elementOf "${e.originalUrl}#${e.attrPath}").value // { inherit (e) priority active; }; in
+              { msg = "upgrading '${e.attrPath}' from flake '${e.url}' to '${r.url}'\n"; new = { name = n; value = r; }; };
+          steps = map step matched;
+          news = concatMap (s: if s ? new then [ s.new ] else [ ]) steps;
         in
-        if unknown != [ ] then throw "no profile element matches '${head unknown}'"
-        else seq (commit pr (builtins.listToAttrs (map (n: { name = n; value = pr.elements.${n}; }) keep))) "")
-    else throw "'nix profile ${op}' is not supported (add, list, remove)";
+        note (warnings matchWarnings + concatStringsSep "" (map (s: s.msg) steps) + (if news == [ ] then "warning: Found some packages but none of them could be upgraded.\n" else ""))
+          (if news == [ ] || dry then "" else seq (commit p pr (els // builtins.listToAttrs news) plainConflict) ""))
+    else if op == "history" then
+      concatStringsSep "\n" (genList (k:
+        let g = elemAt pr.gens k; prev = if k == 0 then null else elemAt pr.gens (k - 1); in
+        "Version ${esc}[${if g.n == pr.cur then "32;1" else "1"}m${toString g.n}${esc}[0m (${ymd g.t})${if isNull prev then "" else " <- ${toString prev.n}"}:\n"
+        + printDiff (if isNull prev then { } else manifestOf prev.path) (manifestOf g.path)) (length pr.gens))
+    else if op == "diff-closures" then
+      concatStringsSep "\n" (genList (k:
+        let a = elemAt pr.gens k; b = elemAt pr.gens (k + 1); in
+        "Version ${toString a.n} -> ${toString b.n}:\n" + concatStringsSep "" (map (l: "  ${l}\n")
+          (lines (diffClosuresWith (storeOpts p) (fsLstat a.path).target (fsLstat b.path).target))))
+        (if pr.gens == [ ] then 0 else length pr.gens - 1))
+    else if op == "rollback" then
+      (let
+        older = filter (g: g.n < cur && !(isNull pr.cur)) pr.gens;
+        to = filter (g: g.n == fromJSON p.to) pr.gens;
+        dst = if !(isNull p.to) then (if to == [ ] then null else head to) else if older == [ ] then null else elemAt older (length older - 1);
+      in
+      if isNull dst then say "" "error: ${if isNull p.to then "no profile version older than the current (${toString cur}) exists" else "profile version ${p.to} does not exist"}\n" 1
+      else note "switching profile from version ${toString cur} to ${toString dst.n}\n" (if dry then "" else seq (switchLink pr dst.path) ""))
+    else if op == "wipe-history" then
+      note (concatStringsSep "" (deleteGenerations pr (if isNull p.olderThan then null else olderThan usageError p.olderThan) dry)) ""
+    else usageError "'${op}' is not a recognised command";
+
+  # nix store diff-closures: each package name (an output suffix stripped, then parseDrvName) whose versions or size moved
+  diffClosuresWith = opts: before: after:
+    let
+      closure = ps: lines (runSelf ([ "store" ] ++ opts ++ [ "-q" "-R" ] ++ ps));
+      group = top: foldl' (acc: p:
+        let n = pathName p; m = match "(.*)-([a-z]+|lib32|lib64)" n;
+            d = builtins.parseDrvName (if isNull m then n else head m); g = acc.${d.name} or { };
+        in acc // { ${d.name} = g // { ${d.version} = (g.${d.version} or 0) + (builtins.storeInfo p).narSize; }; })
+        { } (closure [ top ]);
+      b = group before; a = group after;
+      line = n:
+        let
+          bv = b.${n} or { }; av = a.${n} or { };
+          size = vs: foldl' (s: v: s + vs.${v}) 0 (attrNames vs);
+          delta = size av - size bv; mag = if delta < 0 then 0 - delta else delta;
+          removed = filter (v: !(av ? ${v})) (attrNames bv); added = filter (v: !(bv ? ${v})) (attrNames av);
+          t = (20 * mag + 1024) / 2048;
+          items = (if removed != [ ] || added != [ ] then [ "${showVersions removed} → ${showVersions added}" ] else [ ])
+            ++ (if mag >= 8192 then [ "${esc}[${if delta > 0 then "31" else "32"};1m${if delta > 0 then "+" else "-"}${toString (t / 10)}.${toString (t - t / 10 * 10)} KiB${esc}[0m" ] else [ ]);
+        in if items == [ ] then "" else "${n}: ${concatStringsSep ", " items}\n";
+    in concatStringsSep "" (map line (attrNames (b // a)));
 
   # -- the store commands (nix store SUB, nix path-info, nix log) ------------------------------------------------
   # As Nix 2.35.4 answers them.  What goes to standard output is this evaluation's value (printed raw); errors and notes
@@ -252,28 +413,7 @@ let
         else if has [ "--json" ] then note "warning: '--json' without '--json-format' is deprecated; please specify '--json-format 1' or '--json-format 2'. This will become an error in a future release.\n"
           "${toJSON (builtins.listToAttrs (map (p: { name = p; value = json p; }) all))}\n"
         else concatStringsSep "" (map row all);
-      # nix store diff-closures: each package name (an output suffix stripped, then parseDrvName) whose versions or size moved
-      diffClosures = before: after:
-        let
-          group = top: foldl' (acc: p:
-            let n = substring 33 (builtins.stringLength (baseNameOf p)) (baseNameOf p); m = match "(.*)-([a-z]+|lib32|lib64)" n;
-                d = builtins.parseDrvName (if isNull m then n else head m); g = acc.${d.name} or { };
-            in acc // { ${d.name} = g // { ${d.version} = (g.${d.version} or 0) + (info p).narSize; }; })
-            { } (closure [ top ]);
-          b = group before; a = group after;
-          esc = fromJSON "\"\\u001b\"";
-          shown = vs: if vs == [ ] then "∅" else concatStringsSep ", " (builtins.sort builtins.lessThan (map (v: if v == "" then "ε" else v) vs));
-          line = n:
-            let
-              bv = b.${n} or { }; av = a.${n} or { };
-              size = vs: foldl' (s: v: s + vs.${v}) 0 (attrNames vs);
-              delta = size av - size bv; mag = if delta < 0 then 0 - delta else delta;
-              removed = filter (v: !(av ? ${v})) (attrNames bv); added = filter (v: !(bv ? ${v})) (attrNames av);
-              t = (20 * mag + 1024) / 2048;
-              items = (if removed != [ ] || added != [ ] then [ "${shown removed} → ${shown added}" ] else [ ])
-                ++ (if mag >= 8192 then [ "${esc}[${if delta > 0 then "31" else "32"};1m${if delta > 0 then "+" else "-"}${toString (t / 10)}.${toString (t - t / 10 * 10)} KiB${esc}[0m" ] else [ ]);
-            in if items == [ ] then "" else "${n}: ${concatStringsSep ", " items}\n";
-        in concatStringsSep "" (map line (attrNames (b // a)));
+      diffClosures = diffClosuresWith q.opts;
       abs = p: if hasPrefix "/" p then p else "${toString cwd}/${p}";
     in
     if isNull sub then say "" "error: nix store requires a sub-command. Available sub-commands:\n\n${concatStringsSep "" (map (s: "         · ${s}\n") storeSubs)}Try 'nix --help' for more information.\n" 1
@@ -319,19 +459,11 @@ let
       dir = if hasPrefix "path:" ref then substring 5 (builtins.stringLength ref) ref else ref;
       esc = fromJSON "\"\\u001b\"";
       bold = s: "${esc}[1m${s}${esc}[0m";
-      src = builtins.fetchTree { type = "path"; path = dir; };
+      lk = pathLock dir; src = lk.src; locked = lk.url;
       flake = builtins.getFlake dir;
       lock = "{\n  \"nodes\": {\n    \"root\": {}\n  },\n  \"root\": \"root\",\n  \"version\": 7\n}";
       fingerprint = builtins.hashString "sha256" "path:${src.narHash};;${lock};lastModified=${toString src.lastModified}";
-      enc = builtins.replaceStrings [ "+" "/" "=" ] [ "%2B" "%2F" "%3D" ];
-      locked = "path:${dir}?lastModified=${toString src.lastModified}&narHash=${enc src.narHash}";
       desc = (import "${dir}/flake.nix").description or null;
-      # Nix's "%F %T" of lastModified in local time
-      civil = days: let z = days + 719468; era = (if z >= 0 then z else z - 146096) / 146097; doe = z - era * 146097;
-          yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-          mp = (5 * doy + 2) / 153; d = doy - (153 * mp + 2) / 5 + 1; m = if mp < 10 then mp + 3 else mp - 9; in
-        { y = yoe + era * 400 + (if m <= 2 then 1 else 0); inherit m d; };
-      two = n: if n < 10 then "0${toString n}" else toString n;
       stamp = t: let l = t + builtins.utcOffset t; days = l / 86400; s = l - days * 86400; c = civil days; in
         "${toString c.y}-${two c.m}-${two c.d} ${two (s / 3600)}:${two (s / 60 - s / 3600 * 60)}:${two (s - s / 60 * 60)}";
       json = { lastModified = src.lastModified; locked = { __final = true; lastModified = src.lastModified; narHash = src.narHash; path = dir; type = "path"; };
@@ -480,7 +612,7 @@ let
       in
       procExec { prog = "${storeReal out}/bin/${d.meta.mainProgram or d.pname or (builtins.parseDrvName d.name).name}"; args = p.after; }
     else if cmd == "profile" then
-      (if rest == [ ] then throw "a subcommand of 'nix profile' is required: add, list, remove" else profile (head rest) (tail rest))
+      (if rest == [ ] then usageError "'nix profile' requires a sub-command." else profile (head rest) (tail rest))
     else if cmd == "derivation" then
       (if rest == [ ] || head rest != "show" then usageError "'nix derivation' requires a sub-command: show"
       else
@@ -504,41 +636,22 @@ let
       usage = msg: procExec { prog = self; args = [ "__usage" msg "nix-collect-garbage" ]; };
       older = let i = builtins.filter (k: elemAt argv k == "--delete-older-than") (genList (k: k) (length argv)); in
         if i == [ ] then null else if head i + 1 >= length argv then usage "'--delete-older-than' requires an argument" else elemAt argv (head i + 1);
-      # Nix's parseOlderThanTimeSpec: "Nd", N an int (string2Int: leading zeros allowed, past INT_MAX refused) of at least 1
-      days = if isNull older then null else
-        let m = match "([0-9]+)d" older; d = if isNull m then null else match "0*([0-9]+)" (head m);
-            digits = if isNull d then "" else head d; n = builtins.stringLength digits; in
-        if isNull (match ".*d" older) then usage "invalid number of days specifier '${older}', expected something like '14d'"
-        else if isNull m || n > 10 || (n == 10 && digits > "2147483647") || fromJSON digits < 1 then usage "invalid number of days specifier '${older}'"
-        else fromJSON digits;
+      before = if isNull older then null else olderThan usage older;
       removeOld = elem "-d" argv || elem "--delete-old" argv || !(isNull older);
-      before = if isNull days then null else builtins.currentTime - days * 86400;
       gcArgs = filter (a: !(elem a [ "-d" "--delete-old" "--dry-run" "--delete-older-than" ]) && a != older) argv;
       nsd = let x = getEnv "NIX_STATE_DIR"; in if x != "" then x else "/nix/var/nix";
       def = let l = fsLstat "${home}/.nix-profile"; in if isNull l || l.type != "symlink" then null else l.target;
       dirs = attrNames (builtins.listToAttrs (map (d: { name = d; value = null; }) [ "${stateHome}/nix/profiles" "${nsd}/profiles"
         (if isNull def then "${stateHome}/nix/profiles" else builtins.dirOf (if hasPrefix "/" def then def else "${home}/${def}")) ]));
-      genOf = name: f: let m = match "${name}-([0-9]+)-link" f; in if isNull m then null else fromJSON (head m);
       inDir = dir: if !(pathExists dir) then [ ] else concatMap (n:
-        let p = "${dir}/${n}"; s = fsLstat p; in
-        if s.type == "directory" then inDir p
+        let s = fsLstat "${dir}/${n}"; in
+        if s.type == "directory" then inDir "${dir}/${n}"
         else if s.type != "symlink" || isNull (match ".*link.*" s.target) then [ ]
-        else
-          let
-            gens = builtins.sort (a: b: a.n < b.n) (concatMap (g: let k = genOf n g; in if isNull k then [ ] else [ { n = k; t = (fsLstat "${dir}/${g}").mtime; } ]) (attrNames (readDir dir)));
-            cur = genOf n s.target;
-            # Nix's deleteGenerationsOlderThan: the newest generation older than `before` stays (it was current then)
-            olderIdx = filter (k: (elemAt gens k).t < before) (genList (k: k) (length gens));
-            keepFrom = if isNull before then length gens else if olderIdx == [ ] then 0 else foldl' (a: b: if b > a then b else a) 0 olderIdx;
-            gone = filter (g: g.n != cur) (genList (k: elemAt gens k) keepFrom);
-          in
-          [ "removing old generations of profile ${p}\n" ] ++ map (g:
-            seq (if dryRun then null else builtins.fsUnlink "${dir}/${n}-${toString g.n}-link")
-              "${if dryRun then "would remove" else "removing"} profile version ${toString g.n}\n") gone)
+        else [ "removing old generations of profile ${dir}/${n}\n" ] ++ deleteGenerations (generationsOf dir n) before dryRun)
         (attrNames (readDir dir));
     in
     # the arguments are checked before anything acts (a check left lazy never fires: the sweep would run regardless)
-    seq days (
+    seq before (
     if elem "--help" argv || elem "--version" argv then procExec { prog = self; args = [ "__legacy" "nix-collect-garbage" (if elem "--help" argv then "--help" else "--version") ]; }
     else note (concatStringsSep "" (if removeOld then concatMap inDir dirs else [ ]))
       (if dryRun then "${toString (length (lines (runSelf ([ "store" "--gc" "--print-dead" ] ++ gcArgs))))} store paths would be deleted\n"

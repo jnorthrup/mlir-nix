@@ -671,6 +671,7 @@ static composite::MutableSeries<composite::Text> wordsOf(EvalState &st, Value &l
   for (size_t i = 0; i < list.listSize(); i++) words.append(composite::Text(st.forceStringNoCtx(*list.list.elems[i], pos)));
   return words;
 }
+static nixstore::SortedSet refsOf(EvalState &st, Value &set, PosPtr pos) { auto w = wordsOf(st, *namedArg(st, set, "references", pos), pos); return {w.begin(), w.end()}; }
 
 static void fsEffect(EvalState &st, Value &v, PosPtr pos, const char *what, int rc, std::string_view path) {
   if (rc != 0) throw EvalError(composite::cat("cannot ", what, " '", path, "': ", strerror(errno)), pos);
@@ -693,13 +694,10 @@ static void registerBoundary(EvalState &S) {
     fsEffect(st, v, pos, "rename", rename(from.c_str(), to.c_str()), from);
   });
   S.addPrimOp("fsWrite", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    composite::Text path = pathArg(st, *args[0], "path", pos), text = pathArg(st, *args[0], "text", pos);
-    nixstore::writeFile(path, text);
-    st.mkNull(v);
+    nixstore::writeFile(pathArg(st, *args[0], "path", pos), pathArg(st, *args[0], "text", pos)), st.mkNull(v);
   });
   S.addPrimOp("fsUnlink", [](EvalState &st, A args, Value &v, PosPtr pos) { // a file, or a tree and all in it
-    nixstore::deletePathRecursive(st.forceStringNoCtx(*args[0], pos));
-    st.mkNull(v);
+    nixstore::deletePathRecursive(st.forceStringNoCtx(*args[0], pos)), st.mkNull(v);
   });
   // storePrefetch { url; name; algo; recursive; unpack; executable; expected (SRI or null); }: Nix's prefetchFile,
   // { path; hash (SRI); }
@@ -717,8 +715,11 @@ static void registerBoundary(EvalState &S) {
     st.mkString(bb.alloc(st.symbols.create("hash")), h.to_string(nixstore::HashFormat::SRI, true));
     st.mkAttrs(v, bb.finish());
   });
-  S.addPrimOp("storeValid", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.mkBool(v, st.store->isValidPath(st.forceStringNoCtx(*args[0], pos)));
+  // storeAddTree { name; path; references; }: a tree added as Nix adds a profile version (its NAR's SHA-256, referring
+  // to those paths and never to itself); its store path
+  S.addPrimOp("storeAddTree", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    nixstore::Store::FetchWrites writes(*st.store);
+    st.mkString(v, st.store->addToStore(pathArg(st, *args[0], "name", pos), pathArg(st, *args[0], "path", pos), nixstore::FileIngestionMethod::NixArchive, nixstore::HashAlgo::SHA256, nullptr, refsOf(st, *args[0], pos)));
   });
   // storeImportNar { path; nar; narHash; references; deriver; ca; }: restore the NAR file `nar` as store path `path`, check it
   // against `narHash`, and register it with its references (what a binary cache's narinfo says).
@@ -728,12 +729,12 @@ static void registerBoundary(EvalState &S) {
     info.path = path.clone();
     info.deriver = pathArg(st, *args[0], "deriver", pos);
     info.ca = pathArg(st, *args[0], "ca", pos);
-    for (auto &r : wordsOf(st, *namedArg(st, *args[0], "references", pos), pos)) info.references.insert(r);
+    info.references = refsOf(st, *args[0], pos);
     nixstore::Store::FetchWrites writes(*st.store);
     composite::Text real = st.store->toReal(path);
     nixstore::Hash want = nixstore::parseHash(pathArg(st, *args[0], "narHash", pos), nullptr);
     nixstore::createDirs(nixstore::dirOf(real));
-    if (nixstore::pathExists(real)) nixstore::deletePathRecursive(real);
+    nixstore::deletePathRecursive(real);
     nixstore::restorePath(real, nixstore::readFile(nar));
     auto [got, size] = nixstore::hashPath(real);
     if (!(got == want)) {

@@ -11,7 +11,8 @@
 let
   inherit (builtins) all any concatMap concatStringsSep elemAt filter fromJSON getEnv head isString listToAttrs mapAttrs match
     attrNames attrValues sort split substring baseNameOf seq;
-  inherit (builtins) cryptoVerify fsUnlink procRun storeDerivation storeImportNar storeValid;
+  inherit (builtins) cryptoVerify fsUnlink procRun storeDerivation storeImportNar;
+  storeValid = p: builtins.storeInfo p != null;
 
   words = s: filter (w: isString w && w != "") (split " " s);
   # MLNIX_SUBSTITUTERS names the caches (space separated; `none` for none), MLNIX_TRUSTED_KEYS the keys as name:base64

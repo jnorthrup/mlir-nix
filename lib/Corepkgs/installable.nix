@@ -5,7 +5,7 @@
 #
 # With no attribute the flake's default package is taken (packages.<system>.default, then defaultPackage.<system>);
 # with one, packages.<system>.ATTR, then legacyPackages.<system>.ATTR, then ATTR as written.
-{ ref, attr ? null, system ? builtins.currentSystem }:
+{ ref, attr ? null, system ? builtins.currentSystem, withPath ? false }:
 let
   flake = builtins.getFlake ref;
 
@@ -43,5 +43,6 @@ let
 in
 if found == [ ] then
   throw "flake '${if builtins.substring 0 1 ref == "/" then "path:${ref}" else ref}' does not provide attribute ${listed}"
+else if withPath then { attrPath = builtins.concatStringsSep "." (builtins.head found); value = get flake (builtins.head found); }
 else
   get flake (builtins.head found)
