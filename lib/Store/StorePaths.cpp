@@ -474,12 +474,12 @@ extern "C" int64_t nixstore_ts_storepath(const char *, int64_t, const char *, in
 extern "C" int64_t nixstore_ts_maketype(const char *, int64_t, const void *, int64_t, int64_t, char *, int64_t);
 static_assert(sizeof(composite::Text) == 16 && offsetof(composite::Growable<char>, n) == 8, "Text row layout the entry reads");
 namespace {
-// A Text drained by an entry that answers the bytes written, or -needed when the room (bound) is short.
+// A Text drained by an entry that answers the bytes written, or -needed when the room (bound) is short.  The room is not
+// filled first: the entry writes what it keeps (Text::extend).
 template <class F> composite::Text drained(size_t bound, F call) {
   composite::Text s;
-  s.resize(bound);
-  int64_t w = call(s.begin(), int64_t(bound));
-  if (w < 0) { s.resize(size_t(-w)); w = call(s.begin(), -w); }
+  int64_t w = call(s.extend(bound), int64_t(bound));
+  if (w < 0) s.clear(), w = call(s.extend(size_t(-w)), -w);
   s.truncate(size_t(w));
   return s;
 }
@@ -686,15 +686,15 @@ void marshalDrv(const Derivation &d, bool maskOutputs, const DrvInputs *actualIn
     addEnv(k, v);
   }
   if (json) addEnv(kJson, *d.structuredAttrs);
-  // A worst-case bound: every field quoted (2 + n) or escaped (2 + 2n), plus structural slack per element.  The entry
-  // also answers -needed when cap is short, so the bridge retries; the bound only keeps that to one call.
+  // A worst-case bound: every field quoted (2 + n) or escaped (2 + 2n), plus structural slack per element (an input's
+  // output a separator more): at least DrvUnparse's dr_worst, so the entry drains without sizing the views first.
   size_t bytes = b.platform.n + b.builder.n, fields = 2;
   for (const DrvOut &o : b.outs) { bytes += o.name.n + o.path.n + o.algo.n + o.hash.n; fields += 4; }
   for (const DrvIn &i : b.ins) { bytes += i.path.n; fields += 1; for (size_t j = 0; j < i.nouts; j++) { bytes += i.outs[j].n; fields += 1; } }
   for (const DrvWin &s : b.srcs) { bytes += s.n; fields += 1; }
   for (const DrvWin &a : b.args) { bytes += a.n; fields += 1; }
   for (const DrvEnv &e : b.env) { bytes += e.key.n + e.val.n; fields += 2; }
-  b.bound = 2 * bytes + 2 * fields + 16 * (b.outs.size() + b.ins.size() + b.srcs.size() + b.args.size() + b.env.size() + 1) + 64;
+  b.bound = 2 * bytes + 2 * fields + b.inouts.size() + 16 * (b.outs.size() + b.ins.size() + b.srcs.size() + b.args.size() + b.env.size() + 1) + 64;
 }
 } // namespace
 

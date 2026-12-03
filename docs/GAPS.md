@@ -29,7 +29,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B1i | elemAt out of bounds says "'builtins.elemAt' called with index N on a list of size M", as Nix does | mlnix says "list index N is out of bounds", and so does the LLVM arm, which copies mlnix's wording (graal/src/main/kotlin/borg/trikeshed/nixtruffle/Native.kt, its two elemAt paths): the two must change together, and nix-truffle's rebuild is a Gradle job | eval-fail-elemAt-2, -3; native-check's elemAt-oob, elemAt-neg, elemAt-list-oob | **closed** (pass 22): Nix's words in the evaluator and in Native.kt, the worktree's own nix-truffle rebuilt; elemAt-2, -3 exact, native-check 125/16/0 (the row's status was found stale at pass 35) |
 | B2 | the README's Tests list is how the suite is run | `native-check.py` (test/native, 141 cases), `fixbugs-check.py` (test/fixbugs, 27), `confix-corpus.py` (test/confix, 43 lexical hazards, plus the corpus) and the `scripts/*.cc` checks are in neither the README nor any harness of the repository (the gates live in the skill's mac-gates.sh); at `eae7ad5` they pass: 125 same / 16 refused / 0 wrong, 27/27, AGREE | each test directory under test/ named by a command in README's Tests | **closed** (pass 13): the three are in README's Tests with what each checks, and the `*-check.cc` programs are named there (each says at its top how it is built); every directory under test/ (confix, diff, fixbugs, kif, lang, mlir, native) is now reached by a command listed there (kif by the dialect tests) |
 | B3 | the README's benchmark block (mlnix demand ×0.57 of Nix's time on nixos-toplevel) | the newest generation is from 2026-10-30 (`ed817cba8`); the README says itself that the work merged since has not been through the host | a generation by `scripts/kali-gen.sh` | **closed** (pass 51): generation 12 (`52fc03245`), Nix and Lix timed live in the same rounds on Kali (the maintainer's Linux and Docker host since 2026-12-01; the D3M of 2026-12-02 built and measured there too), rendered into the README: the headline is gone, mlnix demand / Nix 2.35.4 is ×0.90 on nixos-toplevel and ×0.97 on nixpkgs-73 by the median (×0.59 and ×0.53 at `ed817cba8`).  B69 is that cost |
-| B4 | the dialect tests run | on the Mac 3 RUN lines are skipped: lean-checkers (nanoda_bin, con-leche, con-ron) and vampire are not installed here | `run-mlir-tests.py`'s skip count | **blocked**: the tools are on Kali (off machine); installing Lean's kernels and Vampire here is the maintainer's call |
+| B4 | the dialect tests run | on the Mac 3 RUN lines are skipped: lean-checkers (nanoda_bin, con-leche, con-ron) and vampire are not installed here | `run-mlir-tests.py`'s skip count | **closed on Kali** (pass 60): Kali has them (elan's Lean 4.36 toolchain: nanoda_bin, con-leche, con-ron; ~/vampire-test/opt/vampire-5.1.0), and kali-gen.sh puts them on PATH (PROVERS): there 61 passed, 0 failed, only cse-dynamic-ops' 4 RUN lines skipped (LLVM 22).  On the Mac they stay skipped; installing them here is the maintainer's call |
 | B5 | TrikeShed `mlirMain` (14975ac91, 2026-11-01): "a module on stdin prints as mlnix-opt prints it (byte-identical on five mlir-nix tests)" | not re-checked since; and a TrikeShed checkout without `../mlir-nix` beside it built macosMain without the cinterop and without `src/mlirMain`, silently (`build.gradle.kts`: `if (mlirNixLib.exists())`) | link `mlirMain.kexe` with `-PmlirNix.dir`, then mlnix-opt's and mlirMain's output on the test/mlir modules byte for byte | open.  The silent skip went to its owner, the core track (t_f4cb1c62): on `goal/gaps-20261127` the configuration now says the cinterop, `src/mlirMain` and the executable are out of the build, and names `-PmlirNix.dir` (their row C04) |
 | B6 | `mlnix store --gc --print-live` prints the live paths, as `nix-store --gc --print-live` does | it printed the dead ones: tools/mlnix.cpp's flag scan read `--print-live` as `--print-dead` (found by GAP-ANALYSIS's gc lane); and a sweep's paths went to stdout, its count to stderr, where Nix 2.35.4 has them the other way round | Nix 2.35.4 on a throwaway chroot store (scratch gaps/gc-nix.sh); live and dead partition the valid paths of a 1,000-path synthetic store, and a real sweep deletes the dead ones (gaps/gc-partition.sh) | **closed** (pass 5) |
 | B7 | the main checkout's tree is committed work | `graal/` holds uncommitted changes since 2026-11-26 10:23 (Main.kt, Prims.kt; Serve.kt and Teleports.kt new) over TrikeShed's `borg.trikeshed.vm` (SubVmProtocol, Teleported) | `git status` of the main checkout | open: not this track's to commit; left untouched, owner unknown |
@@ -1735,3 +1735,32 @@ IDENTICAL).  Paid: CursorLowering.cpp's nine hand-written loops (gathers, copies
 walks, copyRows, a lane's runs, a series drained in place) are one forEach; every lowered module's cursors output is
 byte-identical before and after it.  C++ 22,235 -> 22,218.  Under Guard Malloc (pass 57's sweep) the error sets that
 exercise ErrorText's selects: errors 145/145, p7 25/25, p15 50/52, p19b 34/34, parse 30/30, as without it.
+On Kali (kali-ab.sh with ThinLTO, against 59a791b): +0.09% and +0.23% instructions, and the derivation benchmark 3.594 ->
+3.638 G: there the select's branch costs what the table's dynamic move saved on the Mac.  Kept for the C++ it paid and the
+Mac's gain; pass 60 takes the writer's cost on both.
+
+### Pass 60 (2026-12-03, from `cf7bdbf`): the derivation writer drains without sizing first (B69, part); B4 on Kali
+
+- On Kali the derivation benchmark was 3.64 G at cf7bdbf against 3.06 G at `ed817cba8`; perf: 68% OpenSSL's
+  sha256_block_data_order_avx2 (this Skylake has no SHA extensions) and 27% nixstore_ts_unparse, whose hottest loops were
+  the size pass over each escaped string (a sum of 1 + escape in index, which SSE2 widens two bytes at a time) and then
+  the drain.  The bridge gives a worst-case room, so the size is not needed: DrvUnparse.mlir's dr_worst computes the
+  ATerm's worst case from the records (every byte escaped, every field's quotes, each element's parentheses, brackets
+  and separators: a pass over records, not bytes) and a room at least that large is drained into directly; a smaller
+  room still takes the sizing path and its -needed.  The bridge's bound now counts an input's output separator (3 bytes
+  an output, not 2), so it is never below dr_worst.  test/mlir/drv-unparse-room.mlir writes a derivation with every
+  escaped byte through both paths (the room that fits exactly, and a large one), prints both and checks the three answers.
+- Text::extend: drainInto, writeAt and StorePaths' `drained` took their room by resize, which filled it with NULs that
+  the entry then overwrote; extend grows a Text without writing it.
+- attrNames and attrValues read each row's name prefix once into the sort's keys (SetOps.mlir's set_key_order), where
+  set_name_order read the row and the symbol table's prefix on every comparison (Bindings::lexicographicOrder at
+  `ed817cba8` read them once).  An attrNames/attrValues microbenchmark (300 x a 3,000-name set): 821.7 -> 798.1 M.
+- kali-gen.sh puts the dialect tests' provers on PATH (PROVERS: elan's Lean 4.36 toolchain bin and the newest
+  ~/vampire-test/opt/vampire-*), which Kali has: there 61 passed, 0 failed, only cse-dynamic-ops' 4 RUN lines skipped
+  (B4 closed on Kali).
+Result (Kali, kali-ab.sh, 5 alternating runs, ThinLTO; outputs identical): against cf7bdbf nixos-toplevel 12.734 ->
+12.584 G (-1.18%), nixpkgs-73 10.893 -> 10.636 G (-2.36%); against `ed817cba8` now +4.15% and +6.29% instructions (pass
+58: +5.30% and +8.54%), wall minimum 2,531 -> 2,619 ms and 2,166 -> 2,344 ms.  The derivation benchmark 3.64 -> 3.18 G
+(Kali; `ed817cba8` 3.06 G) and 1.36 -> 1.03 G (Mac; 0.91 G).  The escape probe byte-identical.  Mac gate: exact 488/488
+both schedules, mlir 63/0 (the new test), prims 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe
+set the same, the parse corpus IDENTICAL.  C++ 22,218 -> 22,217.

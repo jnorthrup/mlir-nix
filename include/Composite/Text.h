@@ -88,6 +88,8 @@ struct Text {
   }
   /// n bytes: the new ones are c.
   void resize(size_t n, char c = 0) { if (n <= size()) truncate(n); else put(n - size(), c); }
+  /// n more bytes, not written here: where they start (the caller writes them, or truncates; an MLIR entry's room)
+  char *extend(size_t n) { room(size() + n); char *p = bytes.p + bytes.n; bytes.n += uint32_t(n); terminate(); return p; }
   void pop_back() { truncate(size() - 1); }
   /// Remove n bytes from pos (to the end by default).
   Text &erase(size_t pos, size_t n = npos) {
@@ -330,17 +332,16 @@ template <class Emit> void eachLine(const char *s, uint32_t n, Emit &&emit) {
 /// Appended to t, the text an MLIR fill-drain entry composes (lowered/*.mlir): entry(into, room) answers its size and writes
 /// only into room that holds it, so it is asked once for the size and once to write.  drainText(entry) is a new Text of it.
 template <class F> Text &drainInto(Text &t, F &&entry) {
-  size_t at = t.size(), n = size_t(entry(nullptr, int64_t(0)));
-  t.resize(at + n);
-  entry(t.begin() + at, int64_t(n));
+  size_t n = size_t(entry(nullptr, int64_t(0)));
+  entry(t.extend(n), int64_t(n));
   return t;
 }
 template <class F> Text drainText(F &&entry) { Text t; return mv(drainInto(t, entry)); }
 /// t from `at` as an entry writes it into `room` bytes there (the entry answers how many it wrote; t ends after them).
 /// written(room, entry) is a new Text of it.
 template <class F> Text &writeAt(Text &t, size_t at, size_t room, F &&entry) {
-  t.resize(at + room);
-  t.truncate(at + size_t(entry(t.begin() + at, room)));
+  t.resize(at);
+  t.truncate(at + size_t(entry(t.extend(room), room)));
   return t;
 }
 template <class F> Text written(size_t room, F &&entry) { Text t; return mv(writeAt(t, 0, room, entry)); }

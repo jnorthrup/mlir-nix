@@ -77,27 +77,23 @@ func.func private @set_copyval(%src: !llvm.ptr, %dst: !llvm.ptr) {
   return
 }
 
-// the order of two rows by their names' bytes: the prefix words first (unsigned), the bytes only on a tie
-// (SymbolTable::less / Bindings::lexicographicOrder).  The name windows are slices made and compared here, never returned.
-func.func private @set_name_order(%attrs: !llvm.ptr, %prefixes: !llvm.ptr, %names: !llvm.ptr, %a: i64, %b: i64) -> i32 {
+// row r's symbol
+func.func private @set_sym(%attrs: !llvm.ptr, %r: i64) -> i64 {
   %c16 = arith.constant 16 : i64
-  %oa = llvm.mul %a, %c16 : i64
-  %ra = llvm.getelementptr %attrs[%oa] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  %sa = llvm.load %ra : !llvm.ptr -> i32
-  %ob = llvm.mul %b, %c16 : i64
-  %rb = llvm.getelementptr %attrs[%ob] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  %sb = llvm.load %rb : !llvm.ptr -> i32
-  %sa64 = arith.extui %sa : i32 to i64
-  %sb64 = arith.extui %sb : i32 to i64
-  %c8 = arith.constant 8 : i64
-  %paoff = llvm.mul %sa64, %c8 : i64
-  %pap = llvm.getelementptr %prefixes[%paoff] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  %pa = llvm.load %pap : !llvm.ptr -> i64
-  %pboff = llvm.mul %sb64, %c8 : i64
-  %pbp = llvm.getelementptr %prefixes[%pboff] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  %pb = llvm.load %pbp : !llvm.ptr -> i64
+  %o = llvm.mul %r, %c16 : i64
+  %rp = llvm.getelementptr %attrs[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %s = llvm.load %rp : !llvm.ptr -> i32
+  %s64 = arith.extui %s : i32 to i64
+  return %s64 : i64
+}
+// the order of rows a and b by their names' bytes (SymbolTable::less / Bindings::lexicographicOrder), given their prefix
+// words pa and pb (the first eight bytes, read once a sort into its keys): the words first (unsigned), the bytes only on
+// a tie.  The name windows are slices made and compared here, never returned.
+func.func private @set_key_order(%attrs: !llvm.ptr, %names: !llvm.ptr, %pa: i64, %pb: i64, %a: i64, %b: i64) -> i32 {
   %tie = arith.cmpi eq, %pa, %pb : i64
   %r = scf.if %tie -> (i32) {
+    %sa64 = func.call @set_sym(%attrs, %a) : (!llvm.ptr, i64) -> i64
+    %sb64 = func.call @set_sym(%attrs, %b) : (!llvm.ptr, i64) -> i64
     %da = func.call @set_namedesc(%names, %sa64) : (!llvm.ptr, i64) -> !d
     %ma = builtin.unrealized_conversion_cast %da : !d to !m8
     %ta = builtin.unrealized_conversion_cast %ma : !m8 to !text
@@ -164,9 +160,28 @@ func.func @nixev_ts_attrNames(%st: !llvm.ptr, %set: !llvm.ptr, %v: !llvm.ptr, %p
     %i64 = arith.index_cast %i : index to i64
     trikeshed.yield %i64 : i64
   }
+  // each row's prefix word read once (a buffer: the region loads), so the sort compares words, not the symbol table
+  %keys = trikeshed.series %ni : !s64 {
+  ^bb0(%i: index):
+    %ki = arith.index_cast %i : index to i64
+    %kc16 = arith.constant 16 : i64
+    %ko = llvm.mul %ki, %kc16 : i64
+    %krp = llvm.getelementptr %attrs[%ko] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %ks = llvm.load %krp : !llvm.ptr -> i32
+    %ks64 = arith.extui %ks : i32 to i64
+    %kc8 = arith.constant 8 : i64
+    %kpo = llvm.mul %ks64, %kc8 : i64
+    %kpp = llvm.getelementptr %prefixes[%kpo] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %kp = llvm.load %kpp : !llvm.ptr -> i64
+    trikeshed.yield %kp : i64
+  }
   %order = trikeshed.sorted %idx : !s64 -> !s64 by {
   ^bb0(%a: i64, %b: i64):
-    %c = func.call @set_name_order(%attrs, %prefixes, %names, %a, %b) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64) -> i32
+    %ai = arith.index_cast %a : i64 to index
+    %bi = arith.index_cast %b : i64 to index
+    %ka = trikeshed.at %keys[%ai] : !s64, index -> i64
+    %kb = trikeshed.at %keys[%bi] : !s64, index -> i64
+    %c = func.call @set_key_order(%attrs, %names, %ka, %kb, %a, %b) : (!llvm.ptr, !llvm.ptr, i64, i64, i64, i64) -> i32
     trikeshed.yield %c : i32
   }
   func.call @_ZN5nixev9EvalState6mkListERNS_5ValueEm(%st, %v, %n) : (!llvm.ptr, !llvm.ptr, i64) -> ()
@@ -207,9 +222,28 @@ func.func @nixev_ts_attrValues(%st: !llvm.ptr, %set: !llvm.ptr, %v: !llvm.ptr, %
     %i64 = arith.index_cast %i : index to i64
     trikeshed.yield %i64 : i64
   }
+  // each row's prefix word read once (a buffer: the region loads), so the sort compares words, not the symbol table
+  %keys = trikeshed.series %ni : !s64 {
+  ^bb0(%i: index):
+    %ki = arith.index_cast %i : index to i64
+    %kc16 = arith.constant 16 : i64
+    %ko = llvm.mul %ki, %kc16 : i64
+    %krp = llvm.getelementptr %attrs[%ko] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %ks = llvm.load %krp : !llvm.ptr -> i32
+    %ks64 = arith.extui %ks : i32 to i64
+    %kc8 = arith.constant 8 : i64
+    %kpo = llvm.mul %ks64, %kc8 : i64
+    %kpp = llvm.getelementptr %prefixes[%kpo] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %kp = llvm.load %kpp : !llvm.ptr -> i64
+    trikeshed.yield %kp : i64
+  }
   %order = trikeshed.sorted %idx : !s64 -> !s64 by {
   ^bb0(%a: i64, %b: i64):
-    %c = func.call @set_name_order(%attrs, %prefixes, %names, %a, %b) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64) -> i32
+    %ai = arith.index_cast %a : i64 to index
+    %bi = arith.index_cast %b : i64 to index
+    %ka = trikeshed.at %keys[%ai] : !s64, index -> i64
+    %kb = trikeshed.at %keys[%bi] : !s64, index -> i64
+    %c = func.call @set_key_order(%attrs, %names, %ka, %kb, %a, %b) : (!llvm.ptr, !llvm.ptr, i64, i64, i64, i64) -> i32
     trikeshed.yield %c : i32
   }
   func.call @_ZN5nixev9EvalState6mkListERNS_5ValueEm(%st, %v, %n) : (!llvm.ptr, !llvm.ptr, i64) -> ()

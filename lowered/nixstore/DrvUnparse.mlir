@@ -42,6 +42,118 @@ func.func private @dr_esc(%b: i8) -> i1 {
   return %o : i1
 }
 
+// the i64 at byte `at` of a record (a field's length)
+func.func private @dr_len(%r: !llvm.ptr, %at: i64) -> i64 {
+  %p = llvm.getelementptr %r[%at] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %n = llvm.load %p : !llvm.ptr -> i64
+  return %n : i64
+}
+// The ATerm's size at most: every byte escaped (two each) and every field's two quotes, with each element's parentheses,
+// brackets and separators: 28 for Derive(...)'s own, 14 an output, 8 an input and 3 each of its outputs, 3 a source or
+// an argument, 8 an environment pair.  Records as the bridge lays them out: an output 64 bytes (four windows), an input
+// 32 (its path, its outputs and their count), a source or an argument 16 (a window), an environment pair 32.
+func.func private @dr_worst(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr, %ninputs: i64, %srcs: !llvm.ptr,
+                            %nsrcs: i64, %platformLen: i64, %builderLen: i64, %args: !llvm.ptr, %nargs: i64,
+                            %env: !llvm.ptr, %nenv: i64) -> i64 {
+  %z = arith.constant 0 : i64
+  %c2 = arith.constant 2 : i64
+  %c3 = arith.constant 3 : i64
+  %c8 = arith.constant 8 : i64
+  %c14 = arith.constant 14 : i64
+  %c16 = arith.constant 16 : i64
+  %c24 = arith.constant 24 : i64
+  %c28 = arith.constant 28 : i64
+  %c32 = arith.constant 32 : i64
+  %c40 = arith.constant 40 : i64
+  %c56 = arith.constant 56 : i64
+  %c64 = arith.constant 64 : i64
+  %i0 = arith.constant 0 : index
+  %i1 = arith.constant 1 : index
+  %no = arith.index_cast %nouts : i64 to index
+  %wo = scf.for %k = %i0 to %no step %i1 iter_args(%a = %z) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c64 : i64
+    %r = llvm.getelementptr %outs[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %l0 = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %l1 = func.call @dr_len(%r, %c24) : (!llvm.ptr, i64) -> i64
+    %l2 = func.call @dr_len(%r, %c40) : (!llvm.ptr, i64) -> i64
+    %l3 = func.call @dr_len(%r, %c56) : (!llvm.ptr, i64) -> i64
+    %s01 = arith.addi %l0, %l1 : i64
+    %s23 = arith.addi %l2, %l3 : i64
+    %s = arith.addi %s01, %s23 : i64
+    %b = arith.muli %s, %c2 : i64
+    %e = arith.addi %b, %c14 : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %nin = arith.index_cast %ninputs : i64 to index
+  %wi = scf.for %k = %i0 to %nin step %i1 iter_args(%a = %wo) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c32 : i64
+    %r = llvm.getelementptr %inputs[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %lp = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %pp = llvm.getelementptr %r[%c16] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %op = llvm.load %pp : !llvm.ptr -> !llvm.ptr
+    %nj64 = func.call @dr_len(%r, %c24) : (!llvm.ptr, i64) -> i64
+    %nj = arith.index_cast %nj64 : i64 to index
+    %wj = scf.for %j = %i0 to %nj step %i1 iter_args(%b = %z) -> (i64) {
+      %j64 = arith.index_cast %j : index to i64
+      %oj = arith.muli %j64, %c16 : i64
+      %rj = llvm.getelementptr %op[%oj] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+      %lj = func.call @dr_len(%rj, %c8) : (!llvm.ptr, i64) -> i64
+      %bj = arith.muli %lj, %c2 : i64
+      %ej = arith.addi %bj, %c3 : i64
+      %nb = arith.addi %b, %ej : i64
+      scf.yield %nb : i64
+    }
+    %bp = arith.muli %lp, %c2 : i64
+    %e0 = arith.addi %bp, %c8 : i64
+    %e = arith.addi %e0, %wj : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %ns = arith.index_cast %nsrcs : i64 to index
+  %ws = scf.for %k = %i0 to %ns step %i1 iter_args(%a = %wi) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c16 : i64
+    %r = llvm.getelementptr %srcs[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %l = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %b = arith.muli %l, %c2 : i64
+    %e = arith.addi %b, %c3 : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %na = arith.index_cast %nargs : i64 to index
+  %wa = scf.for %k = %i0 to %na step %i1 iter_args(%a = %ws) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c16 : i64
+    %r = llvm.getelementptr %args[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %l = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %b = arith.muli %l, %c2 : i64
+    %e = arith.addi %b, %c3 : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %ne = arith.index_cast %nenv : i64 to index
+  %we = scf.for %k = %i0 to %ne step %i1 iter_args(%a = %wa) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c32 : i64
+    %r = llvm.getelementptr %env[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %lk = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %lv = func.call @dr_len(%r, %c24) : (!llvm.ptr, i64) -> i64
+    %s = arith.addi %lk, %lv : i64
+    %b = arith.muli %s, %c2 : i64
+    %e = arith.addi %b, %c8 : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %pb = arith.addi %platformLen, %builderLen : i64
+  %pb2 = arith.muli %pb, %c2 : i64
+  %t0 = arith.addi %we, %pb2 : i64
+  %t = arith.addi %t0, %c28 : i64
+  return %t : i64
+}
+
 func.func private @nx_desc(%p: !llvm.ptr, %n: i64) -> !d {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
@@ -482,11 +594,22 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %g375 = memref.get_global @l_close : memref<2xi8>
   %s376 = trikeshed.text %g375 : memref<2xi8> -> !s
   %cb377 = trikeshed.combine %s327, %ol6, %s329, %il103, %s331, %sl173, %s335, %q345, %sl348, %e372, %s374, %al202, %s333, %el246, %s376 : !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s -> !s
+  // A room of at least the ATerm's worst case (dr_worst, a pass over the records, not the bytes) is drained into
+  // without the views' size, which is a pass over every byte; a smaller one is sized first and answered -needed.
+  %wcb = func.call @dr_worst(%outs, %nouts, %inputs, %ninputs, %srcs, %nsrcs, %platformLen, %builderLen, %args, %nargs, %env, %nenv) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, i64, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
+  %fits = arith.cmpi uge, %cap, %wcb : i64
+  %r382 = scf.if %fits -> i64 {
+    %dF = func.call @nx_desc(%into, %cap) : (!llvm.ptr, i64) -> !d
+    %mF = builtin.unrealized_conversion_cast %dF : !d to !m
+    %endF = trikeshed.drain %cb377, %mF : !s, !m -> index
+    %wF = arith.index_cast %endF : index to i64
+    scf.yield %wF : i64
+  } else {
   %sz378 = trikeshed.size %cb377 : !s
   %sz379 = arith.index_cast %sz378 : index to i64
   %neg380 = arith.subi %c13, %sz379 : i64
   %tb381 = arith.cmpi ult, %cap, %sz379 : i64
-  %r382 = scf.if %tb381 -> i64 {
+  %r0 = scf.if %tb381 -> i64 {
     scf.yield %neg380 : i64
   } else {
   %d383 = func.call @nx_desc(%into, %cap) : (!llvm.ptr, i64) -> !d
@@ -494,6 +617,8 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
     %end385 = trikeshed.drain %cb377, %m384 : !s, !m -> index
     %w386 = arith.index_cast %end385 : index to i64
     scf.yield %w386 : i64
+  }
+    scf.yield %r0 : i64
   }
   return %r382 : i64
   }
