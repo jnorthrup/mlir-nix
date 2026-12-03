@@ -1711,3 +1711,27 @@ Generation 14 (`59a791b8d`, this commit, Kali, kali-gen.sh with ThinLTO on, Nix 
 488/488 exact both schedules, mlir 61/0 (toml-error-guard.mlir among them), prims 121/121, difftest 74/74 and 73/74;
 nixos-toplevel Nix 3.92 s (median 4.22), mlnix eager 3.04, demand 2.74 (2.84), demand / Nix ×0.67 by the median;
 nixpkgs-73 Nix 3.74 (3.91), eager 2.75, demand 2.37 (2.49), ×0.64.  Rendered into the README.
+
+### Pass 59 (2026-12-03, from `3942c79`): a drained select is a branch (B69, part)
+
+- perf's per-symbol difference on Kali with ThinLTO (scripts kali-prof.sh, kali-prof-diff.sh: `ed817cba8` 10,004 M against
+  `59a791b` 10,881 M user instructions on nixpkgs-73) pairs most of what is left: the call machinery is now cheaper
+  than October's (callFunction 584 M against 843 M for callFunction, callLambdaIn and its lambda), the lexer about even
+  (1,182 against 1,152 M), the set primops and `//` +277 M, and the derivation writer +224 M (nixstore_ts_unparse 481 M
+  against escapeInto, unparseTo and appendBase16's 257 M).
+- The writer's escaped strings drained a byte a part, each part a slice of the escape table whose length (1 or 2) came
+  from a second table: a block move of a dynamic length a byte, and a size pass of table loads.  drainAt
+  (CursorLowering.cpp) now drains `arith.select` of two series as an scf.if, each side drained on its own, so a
+  constant-length side folds to its loads and stores; and DrvUnparse.mlir's part a byte is the select of the table's two
+  bytes (when dr_esc says the byte escapes) and the byte itself, a slice of the source of length 1.  The size of a part
+  is then 1 + escapes, compares the loop vectorizer widens (11 vectorized loops in the module, 7 before); the esc_len
+  table is gone.  ErrorText.mlir's selects of series drain the same way now (its cursors output changed; every error probe
+  set the same).
+Result (Mac, `MLNIX_DEFER=1`): the 2,000-derivation benchmark 1.52 -> 1.36 G instructions (`ed817cba8`: 0.91 G); the
+workloads (minimum of 5 against pass 58's build) nixos-toplevel 15.356 -> 15.309 G (-0.31%), nixpkgs-73 11.893 -> 11.837 G
+(-0.47%), outputs identical; the escape probe byte-identical.  Every gate as at pass 58 (exact 488/488 both schedules, mlir
+62/0, prims 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe set the same, the parse corpus
+IDENTICAL).  Paid: CursorLowering.cpp's nine hand-written loops (gathers, copies, fills, the adjacency's and closure's
+walks, copyRows, a lane's runs, a series drained in place) are one forEach; every lowered module's cursors output is
+byte-identical before and after it.  C++ 22,235 -> 22,218.  Under Guard Malloc (pass 57's sweep) the error sets that
+exercise ErrorText's selects: errors 145/145, p7 25/25, p15 50/52, p19b 34/34, parse 30/30, as without it.

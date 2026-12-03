@@ -100,6 +100,13 @@ Value load(OpBuilder &b, Location loc, Value buffer, Value i) {
 void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
   memref::StoreOp::create(b, loc, v, buffer, ValueRange{toIndex(b, loc, i)});
 }
+/// body(i) for i from lo to hi by step: an scf.for, the builder left after it
+template <class F> void forEach(OpBuilder &b, Location loc, Value lo, Value hi, Value step, F body) {
+  auto loop = scf::ForOp::create(b, loc, lo, hi, step);
+  b.setInsertionPoint(loop.getBody()->getTerminator());
+  body(loop.getInductionVar());
+  b.setInsertionPointAfter(loop);
+}
 
 namespace {
 
@@ -379,11 +386,10 @@ template <class Op> Op manual(Op op) {
 
 /// Rows lo ..< hi copied: row r lies at r - fromBase in `from` and goes to r - toBase in `to` (no base: at r).
 void copyRows(OpBuilder &b, Location loc, Value lo, Value hi, Value from, Value fromBase, Value to, Value toBase) {
-  auto row = scf::ForOp::create(b, loc, lo, hi, cIndex(b, loc, 1));
-  OpBuilder::InsertionGuard guard(b);
-  b.setInsertionPoint(row.getBody()->getTerminator());
-  auto at = [&](Value base) { return base ? arith::SubIOp::create(b, loc, row.getInductionVar(), base).getResult() : row.getInductionVar(); };
-  store(b, loc, load(b, loc, from, at(fromBase)), to, at(toBase));
+  forEach(b, loc, lo, hi, cIndex(b, loc, 1), [&](Value i) {
+    auto at = [&](Value base) { return base ? arith::SubIOp::create(b, loc, i, base).getResult() : i; };
+    store(b, loc, load(b, loc, from, at(fromBase)), to, at(toBase));
+  });
 }
 
 /// A lane's column as it lies: its box, the types of the directory and of a page, and where a row is.
@@ -434,11 +440,9 @@ struct LaneColumn {
   /// The pages that rows from ..< to lie in, in order: step(the page's first row, the first of those rows in it, one past
   /// the last of them in it).
   void runs(OpBuilder &b, Location loc, Value from, Value to, function_ref<void(Value, Value, Value)> step) const {
-    auto each = scf::ForOp::create(b, loc, arith::SubIOp::create(b, loc, from, placeOf(b, loc, from)), to, rows(b, loc));
-    OpBuilder::InsertionGuard guard(b);
-    b.setInsertionPoint(each.getBody()->getTerminator());
-    Value start = each.getInductionVar();
-    step(start, arith::MaxUIOp::create(b, loc, start, from), arith::MinUIOp::create(b, loc, arith::AddIOp::create(b, loc, start, rows(b, loc)), to));
+    forEach(b, loc, arith::SubIOp::create(b, loc, from, placeOf(b, loc, from)), to, rows(b, loc), [&](Value start) {
+      step(start, arith::MaxUIOp::create(b, loc, start, from), arith::MinUIOp::create(b, loc, arith::AddIOp::create(b, loc, start, rows(b, loc)), to));
+    });
   }
 };
 
@@ -535,11 +539,7 @@ struct ProjectLowering : Lowering<ProjectOp> {
     Location loc = op.getLoc();
     Type element = elementOf(types(), op.getResult().getType());
     Value xs = a.getSeries(), idx = a.getIndex(), n = length(rw, loc, idx), out = newSeriesBuffer(rw, loc, element, n);
-    auto loop = scf::ForOp::create(rw, loc, cIndex(rw, loc, 0), n, cIndex(rw, loc, 1));
-    rw.setInsertionPoint(loop.getBody()->getTerminator());
-    Value j = load(rw, loc, idx, loop.getInductionVar());
-    store(rw, loc, load(rw, loc, xs, j), out, loop.getInductionVar());
-    rw.setInsertionPointAfter(loop);
+    forEach(rw, loc, cIndex(rw, loc, 0), n, cIndex(rw, loc, 1), [&](Value i) { store(rw, loc, load(rw, loc, xs, load(rw, loc, idx, i)), out, i); });
     rw.replaceOp(op, out);
     return success();
   }
@@ -647,12 +647,7 @@ struct SortedLowering : Lowering<SortedOp> {
     Value xs = a.getSeries(), n = length(rw, loc, xs);
     Value zero = cIndex(rw, loc, 0), one = cIndex(rw, loc, 1), two = cIndex(rw, loc, 2);
     Value runs = newSeriesBuffer(rw, loc, element, n), merged = newSeriesBuffer(rw, loc, element, n);
-    auto copy = [&](Value from, Value to) {
-      auto loop = scf::ForOp::create(rw, loc, zero, n, one);
-      rw.setInsertionPoint(loop.getBody()->getTerminator());
-      store(rw, loc, load(rw, loc, from, loop.getInductionVar()), to, loop.getInductionVar());
-      rw.setInsertionPointAfter(loop);
-    };
+    auto copy = [&](Value from, Value to) { forEach(rw, loc, zero, n, one, [&](Value i) { store(rw, loc, load(rw, loc, from, i), to, i); }); };
     copy(xs, runs);
     auto widths = scf::WhileOp::create(rw, loc, TypeRange{idx}, ValueRange{one});
     Block *before = rw.createBlock(&widths.getBefore(), widths.getBefore().end(), TypeRange{idx}, {loc});
@@ -862,21 +857,14 @@ struct AdjacencyLowering : Lowering<AdjacencyOp> {
     };
     // counts, kept in the low half of the index while they are counted
     Value index = newSeriesBuffer(rw, loc, i64, n);
-    {
-      auto clear = scf::ForOp::create(rw, loc, zero, n, one);
-      rw.setInsertionPoint(clear.getBody()->getTerminator());
-      store(rw, loc, cInt(rw, loc, i64, 0), index, clear.getInductionVar());
-      rw.setInsertionPointAfter(clear);
-    }
+    forEach(rw, loc, zero, n, one, [&](Value k) { store(rw, loc, cInt(rw, loc, i64, 0), index, k); });
     // body(e, k) for each edge e whose from[e] is a node k, in edge order
     auto eachEdge = [&](auto body) {
-      auto loop = scf::ForOp::create(rw, loc, zero, m, one);
-      rw.setInsertionPoint(loop.getBody()->getTerminator());
-      Value e = loop.getInductionVar(), f = load(rw, loc, from, e);
-      auto kept = scf::IfOp::create(rw, loc, inRange(f), /*withElseRegion=*/false);
-      rw.setInsertionPoint(kept.thenBlock()->getTerminator());
-      body(e, arith::IndexCastOp::create(rw, loc, idx, f).getResult());
-      rw.setInsertionPointAfter(loop);
+      forEach(rw, loc, zero, m, one, [&](Value e) {
+        Value f = load(rw, loc, from, e);
+        rw.setInsertionPoint(scf::IfOp::create(rw, loc, inRange(f), /*withElseRegion=*/false).thenBlock()->getTerminator());
+        body(e, arith::IndexCastOp::create(rw, loc, idx, f).getResult());
+      });
     };
     eachEdge([&](Value, Value k) { store(rw, loc, arith::AddIOp::create(rw, loc, load(rw, loc, index, k), cInt(rw, loc, i64, 1)).getResult(), index, k); });
     // firsts: the running sum, packed with each count; `next` starts at each first
@@ -918,12 +906,7 @@ struct ClosureLowering : Lowering<ClosureOp> {
       return memref::AllocOp::create(rw, loc, MemRefType::get({ShapedType::kDynamic}, i32), ValueRange{count});
     };
     Value mark = scratch(n), stack = scratch(n);
-    {
-      auto fill = scf::ForOp::create(rw, loc, zero, n, one);
-      rw.setInsertionPoint(fill.getBody()->getTerminator());
-      store(rw, loc, cInt(rw, loc, i32, -1), mark, fill.getInductionVar());
-      rw.setInsertionPointAfter(fill);
-    }
+    forEach(rw, loc, zero, n, one, [&](Value k) { store(rw, loc, cInt(rw, loc, i32, -1), mark, k); });
     Value c32 = cInt(rw, loc, i64, 32), mask = cInt(rw, loc, i64, 0xffffffff);
     // the walk from node k with this stamp: how many nodes it meets; with `out`, they are written at out[at ...]
     auto walk = [&](Value k, Value stamp, Value out, Value at) -> Value {
@@ -976,15 +959,11 @@ struct ClosureLowering : Lowering<ClosureOp> {
     rw.setInsertionPointAfter(counting);
     Value members = newSeriesBuffer(rw, loc, i32, counting.getResult(0));
     Value n32 = arith::IndexCastOp::create(rw, loc, i32, n);
-    auto writing = scf::ForOp::create(rw, loc, zero, n, one);
-    rw.setInsertionPoint(writing.getBody()->getTerminator());
-    {
-      Value k = writing.getInductionVar();
+    forEach(rw, loc, zero, n, one, [&](Value k) {
       Value stamp = arith::AddIOp::create(rw, loc, arith::IndexCastOp::create(rw, loc, i32, k), n32);
       Value at = arith::IndexCastUIOp::create(rw, loc, idx, arith::ShRUIOp::create(rw, loc, load(rw, loc, ancestors, k), c32));
       walk(k, stamp, members, at);
-    }
-    rw.setInsertionPointAfter(writing);
+    });
     rw.replaceOp(op, ValueRange{ancestors, members});
     return success();
   }
@@ -1047,14 +1026,20 @@ Value drainAt(OpBuilder &b, Location loc, Value xs, Value into, Value at) {
   }
   if (auto all = dyn_cast_or_null<CombineAllOp>(def); all && xs == all.getResult())
     return overParts(b, loc, all, at, [&](Value part, Value from, Value) { return drainAt(b, loc, part, into, from); });
+  // a select of two series: the one chosen drained in its own branch, so a constant-length side folds to its moves
+  if (auto s = dyn_cast_or_null<arith::SelectOp>(def); s && isa<MemRefType>(into.getType())) {
+    auto pick = scf::IfOp::create(b, loc, TypeRange{b.getIndexType()}, s.getCondition(), /*withElseRegion=*/true);
+    OpBuilder::InsertionGuard guard(b);
+    for (auto [block, side] : {std::pair{pick.thenBlock(), s.getTrueValue()}, std::pair{pick.elseBlock(), s.getFalseValue()}})
+      b.setInsertionPointToEnd(block), scf::YieldOp::create(b, loc, ValueRange{drainAt(b, loc, side, into, at)});
+    return pick.getResult(0);
+  }
   if (isa<LaneType>(into.getType())) return DrainOp::create(b, loc, b.getIndexType(), xs, into); // a lane's cells are its next rows
   // a series of the cells' type: each element stored where it goes, never a buffer of its own
   if (auto s = dyn_cast_or_null<SeriesOp>(def); s && s.getType().getElement() == cast<MemRefType>(into.getType()).getElementType()) {
-    auto loop = scf::ForOp::create(b, loc, cIndex(b, loc, 0), s.getSize(), cIndex(b, loc, 1));
-    b.setInsertionPoint(loop.getBody()->getTerminator());
-    Value k = loop.getInductionVar();
-    store(b, loc, cloneBody(b, s.getAt(), k), into, arith::AddIOp::create(b, loc, at, k));
-    b.setInsertionPointAfter(loop);
+    forEach(b, loc, cIndex(b, loc, 0), s.getSize(), cIndex(b, loc, 1), [&](Value k) {
+      store(b, loc, cloneBody(b, s.getAt(), k), into, arith::AddIOp::create(b, loc, at, k));
+    });
     return arith::AddIOp::create(b, loc, at, s.getSize());
   }
   Value rest = arith::SubIOp::create(b, loc, memref::DimOp::create(b, loc, into, 0), at);
