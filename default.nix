@@ -31,8 +31,11 @@ llvm.stdenv.mkDerivation {
     "-DLLVM_DIR=${llvm.llvm.dev}/lib/cmake/llvm"
     "-DMLIR_DIR=${llvm.mlir.dev}/lib/cmake/mlir"
     "-DMLIR_TABLEGEN_EXE=${llvm.tblgen}/bin/mlir-tblgen" # MLIRConfig.cmake names it without a directory
-    "-DMLNIX_THINLTO=OFF" # not yet built and gated in the Nix sandbox (docs/GAPS.md B70); kali-gen.sh's builds have it
-  ];
+  ]
+  # ThinLTO (MLNIX_THINLTO=AUTO: on, since the stdenv's clang is the LLVM the modules are lowered with) is gated on
+  # x86_64-linux: built in Nix's sandbox on Kali, exact 488/488 on both schedules, -6.7%/-6.0% instructions on the
+  # workloads against the same package without it (docs/GAPS.md B70).  No other platform's Nix build has been gated with it.
+  ++ lib.optional (!(pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64)) "-DMLNIX_THINLTO=OFF";
 
   # The two programs; the other targets (query, parse, the C shim) are not part of this package.
   ninjaFlags = [ "mlnix" "mlnix-opt" ];
