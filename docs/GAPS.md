@@ -106,6 +106,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B77 | pure evaluation forbids what Nix's forbids: an absolute path outside the store read, imported or tested (`access to absolute path '...' is forbidden in pure evaluation mode`) | pass 72: under `nix eval --expr` (pure, as Nix's) mlnix reads /etc/hostname, imports ./f.nix, answers pathExists /etc true; Nix refuses the first two and answers false | neweval-forms.sh's pure forms (4) | **closed** (pass 73): realisePath refuses outside Nix's allowed set (corepkgs; a realised context's closure); pathExists false; neweval-forms 58/59 |
 | B78 | `nix derivation show` prints Nix 2.35.4's derivation JSON (version 4) for the forms Nix takes (several paths, -r, an output by its deriver, an installable), with Nix's errors | pass 74, Kali against Nix 2.35.4 (scratch gaps/p49/drvshow-forms.sh, 8 derivations: input-addressed, multiple outputs with a source and a derivation input, fixed flat and recursive, structured attributes, passAsFile, every env value kind, an output dependency): 0/8.  mlnix printed the pre-2.33 format (paths as keys at the top, inputDrvs/inputSrcs, outputs with hashAlgo "r:sha256" and a hex hash, no version); it took no -r, no output path, no installable | drvshow-forms.sh | **closed** (pass 74): 8/8 byte-identical, the argument forms 6/7 (the seventh needs mlnix to build into a chroot store: B75; on a store mlnix can build into the output form equals the .drv form) |
 | B79 | building reports as Nix 2.35.4's: what will be built (printMissing), each failure as "Cannot build ... Reason ... Output paths" with each dependent that failed by it, nix-build's status 100, the nix command's log tail; nix-build's and the nix command's links and output | pass 76, Kali against Nix 2.35.4 (scratch gaps/p49/build-forms.sh, 29 forms of nix-build, nix-store -r and nix build: plain, with an input, multiple outputs, -o, --no-out-link, --dry-run, a builder that fails, one with no output, a failing input, 25+ log lines, mixed stdout/stderr): 3/19 of the first 19.  mlnix listed nothing before building, said "builder for ... failed with exit code N", exited 1, linked a chroot store's results to its physical paths, printed `nix build`'s paths, named its links result-2 (Nix: result-1) and built a multi-output derivation's out alone | build-forms.sh | **closed** (pass 76): 28/29; the 29th is the order Nix builds two failing inputs of one derivation in (by its goal addresses, not by their names or paths: measured, so not reproducible by rule) |
+| B80 | the nix command's store commands as Nix 2.35.4's: `nix store` and its sub-commands (path-info, ls, cat, dump-path, path-from-hash-part, info, verify, delete, gc, add, add-file, add-path, diff-closures), `nix path-info` (-r, -s, -S, -h, --json) and `nix log` (the build log, which mlnix now keeps where Nix keeps it) | pass 77, Kali against Nix 2.35.4 (scratch gaps/p49/nstore-forms.sh, 40 forms on chroot stores holding the same paths): every form refused ("no operation specified": cli.nix handed `nix store X` to nix-store), `nix path-info` and `nix log` "not a recognised command"; mlnix kept no build log at all | nstore-forms.sh | **closed** (pass 77): 40/40 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2132,3 +2133,28 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   and parseDerivation's per-kind switches as the rules they are, printStats' three ranked tables as one rankedOut,
   parseCommon's two-line branches as the file's one-line chain.  The stats print the same rows (the count-1 ties of
   `top ops` vary from run to run in the old binary as in the new).  C++ 22,157 -> 22,155.
+
+### Pass 77 (2026-12-03, from `0e0e4a9` merged with master `feaae5d`): the nix command's store commands (B80)
+
+- Found by a new probe set: scratch gaps/p49/nstore-forms.sh, 40 forms of `nix store SUB`, `nix path-info` and
+  `nix log` on Kali, Nix 2.35.4 and mlnix each on a chroot store made the same way (a file, a tree with a symlink and
+  an executable, a built derivation with an input), `registrationTime` masked.  0/40: cli.nix passed `nix store X` to
+  nix-store whole, and had no `path-info` or `log`.
+- Done, in cli.nix (Nix, not C++): `storeCommand` answers each sub-command as Nix's: path-info (-r, -s, -S, -h in
+  renderSize's words, --json with Nix's deprecation warning), ls (-l in Nix's "%s %20d %s", -R, --json), cat (Nix's
+  "is not a regular file" naming the path inside its store path), dump-path, path-from-hash-part, info, verify (-r),
+  delete, gc (--dry-run's count), add / add-file / add-path (--mode flat, -n), diff-closures (Nix's grouping by
+  name and version, its arrows, ∅ and ε, and a size change from 8 KiB on in colour), the sub-command list when there
+  is none.  The boundary cli.nix stands on gains `fsLstat` (type, size, executable, a link's target; `fsReadLink`
+  folded into it) and `storeInfo` (a valid path's info: SRI hash, sizes, references, deriver, ca, registration time),
+  both declared in NixPrims.irdl.mlir.  `__say STATUS ERR [OUT]` lets cli.nix write to stderr and exit with a status.
+- Build logs: the builder's output, already passed through a pipe (pass 76), is now also written where Nix keeps
+  logs (LOGDIR/drvs/XX/REST, uncompressed, which Nix reads too; a chroot store's LOGDIR is Nix's own place in it).
+  nix-store --read-log / -l reads it (an output's by its deriver), as does `nix log` with Nix's "got build log" line.
+- The nix command's own evaluation now takes --store and --store-dir, so storeInfo and storeReal see the store asked for.
+- Measured: nstore-forms 40/40; build-forms 28/29, store-forms 37/37, drvshow-forms 8/8 and 7/7, gc 3/3 and 4/4,
+  hash-forms 51/53, version-forms 10/10, cli-forms 72/72, neweval-forms 58/59 unchanged; the language suite exact
+  488/488 both schedules, mlir 64/0, prims 122/122; Mac gate unchanged.
+- Paid: TracePrinter::print's loops counted twice (`cur` beside `i`) and its one-statement branches; KursiveDialect's
+  own copy of mlnix_kursive_walk's declaration (Composite/Kursive.h has it); finishOptions' two NIX_PATH loops as one;
+  four empty catch blocks written as two lines.  C++ 22,155 -> 22,147.

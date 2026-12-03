@@ -14,7 +14,7 @@ mlnix invoked as `nix` (a symlink: `ln -s mlnix ~/.local/bin/nix`) is a `nix` co
 | binary cache substitution: narinfo, fingerprint, signature policy, the references first, `ensure` over a derivation's closure | Nix | lib/Corepkgs/substitute.nix |
 | the NAR restore with its hash check and registration (`storeImportNar`), `storeValid`, `storeDerivation`, the Ed25519 check (`cryptoVerify`) | IRDL + C++ | lib/Eval/StoreBuiltins.cpp, lib/Store/Ed25519.cpp |
 | the command: arguments, `build`/`eval`/`run`, profile generations (links + manifest.json) | Nix | lib/Corepkgs/cli.nix |
-| the boundary cli.nix stands on: `fsMkdir`, `fsSymlink`, `fsRename`, `fsWrite`, `fsReadLink`, `fsUnlink`, `storeReal`, `procSelf`, `procRun`, `procExec`, declared in the `nixstore` dialect | IRDL + C++ | include/NixDialect/NixPrims.irdl.mlir, lib/Eval/StoreBuiltins.cpp |
+| the boundary cli.nix stands on: `fsMkdir`, `fsSymlink`, `fsRename`, `fsWrite`, `fsLstat`, `fsUnlink`, `storeReal`, `storeInfo`, `procSelf`, `procRun`, `procExec`, declared in the `nixstore` dialect | IRDL + C++ | include/NixDialect/NixPrims.irdl.mlir, lib/Eval/StoreBuiltins.cpp |
 | `nix` as a program name: its argument vector becomes a Nix list handed to cli.nix | C++ | tools/mlnix.cpp |
 
 The Nix files are embedded by lib/Corepkgs/Embed.cmake and found as `<nix/flake.nix>`, `<nix/installable.nix>`.

@@ -972,10 +972,7 @@ struct Parser {
   /// The head of statement j of band r.  What the lexer refuses here, the parser reports when it gets there.
   Head headOf(uint32_t r, uint32_t j) {
     Head hd;
-    try {
-      readHead(hd, r, j);
-    } catch (const ParseError &) {
-    }
+    try { readHead(hd, r, j); } catch (const ParseError &) {} // a head that does not parse: what was read of it
     return hd;
   }
   void readHead(Head &hd, uint32_t r, uint32_t j) {
@@ -2213,8 +2210,7 @@ composite::MutableSeries<composite::Text> shownNames(Origin *origin, Pos pos, co
     p.parseSimple();
     for (Comp &c : p.atChar('.') ? (p.take(), p.parseAttrPath()) : Path())
       if (c.computed()) names.append(composite::Text(p.txt(c.expr)));
-  } catch (ParseError &) {
-  }
+  } catch (ParseError &) {}
   return names;
 }
 

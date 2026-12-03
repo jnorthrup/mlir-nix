@@ -178,15 +178,10 @@ void finishOptions(Options &o) {
     const char *sys = getenv("NIX_SYSTEM");
     o.eval.currentSystem = sys ? composite::Text(sys) : composite::Text(MLNIX_SYSTEM); // tools/CMakeLists.txt's, as Nix's SYSTEM
   }
-  // NIX_PATH and -I.
-  for (const composite::Text &inc : o.includes) {
-    auto v = parseNixPath(inc);
-    for (auto &e : v) o.eval.nixPath.append(composite::mv(e));
-  }
-  if (const char *np = getenv("NIX_PATH")) {
-    auto v = parseNixPath(np);
-    for (auto &e : v) o.eval.nixPath.append(composite::mv(e));
-  }
+  // NIX_PATH and -I: -I's entries, then NIX_PATH's.
+  if (const char *np = getenv("NIX_PATH")) o.includes.append(composite::Text(np));
+  for (const composite::Text &inc : o.includes)
+    for (auto &e : parseNixPath(inc)) o.eval.nixPath.append(composite::mv(e));
   for (auto &e : o.eval.nixPath)
     if (e.path.find("://") == composite::npos) e.path = absPath(e.path);
   if (o.noOpt) o.eval.optimize = false;
@@ -581,8 +576,8 @@ int cmdStore(int argc, char **argv, int start) {
   eachArg(o, argc, argv, start, [&](auto a, int &) {
     if (a == "--add" || a == "--add-fixed" || a == "--realise" || a == "-r" || a == "--query" || a == "-q" ||
         a == "--dump" || a == "--gc" || a == "--delete" || a == "--verify-path" || a == "--print-env" ||
-        a == "--restore" || a == "--read-log" || a == "--dump-db" || a == "--verify")
-      op = a == "-r" ? "--realise" : a == "-q" ? "--query" : a;
+        a == "--restore" || a == "--read-log" || a == "-l" || a == "--dump-db" || a == "--verify")
+      op = a == "-r" ? "--realise" : a == "-q" ? "--query" : a == "-l" ? "--read-log" : a;
     else if (a == "--references") queryRefs = true;
     else if (a == "--requisites" || a == "-R") queryReqs = true;
     else if (a == "--referrers") queryReferrers = true;
@@ -593,7 +588,7 @@ int cmdStore(int argc, char **argv, int start) {
     else if (a == "--include-outputs") includeOutputs = true;
     else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") recursive = true;
-    else if (a == "--dry-run") o.dryRun = true;
+    else if (a == "--dry-run" || a == "--nix-cli") (a == "--dry-run" ? o.dryRun : nixCli) = true;
     else if (a.size() > 1 && a[0] == '-') bad = bad.empty() ? composite::Text(a) : composite::mv(bad); // Nix: the operation first, then "unknown flag"
     else args.append(composite::Text(a));
   });
@@ -696,8 +691,16 @@ int cmdStore(int argc, char **argv, int start) {
         for (auto &x : d.args) xs.append(int64_t(intptr_t(x.data()))), xs.append(x.size());
         nixsys::toStdout(drained([&](char *p, int64_t cap) { return mlnix_ts_printenv(envs.data(), d.env.size(), xs.data(), d.args.size(), p, cap); }));
       }
+    } else if (op == "--read-log") { // Nix's: a derivation's build log (an output's: its deriver's), as its builder wrote it
+      for (auto &a : args) {
+        composite::Text p = toStore(a), d = p.ends_with(".drv") ? p.clone() : composite::Text(), f;
+        if (d.empty()) if (auto info = store.queryPathInfo(p)) d = info->deriver.clone();
+        if (d.empty() || !nixstore::pathExists(f = store.logFile(d))) throw nixstore::Error(composite::cat("build log of '", p, "' is not available"));
+        if (nixCli) lineToStderr(composite::cat("got build log for '", p, "' from 'local'")); // nix log's
+        nixsys::toStdout(nixstore::readFile(f));
+      }
     } else {
-      usage(composite::cat("operation '", op, "' is not supported by mlnix")); // --read-log, --dump-db
+      usage(composite::cat("operation '", op, "' is not supported by mlnix")); // --dump-db
     }
   } catch (...) {
     return reportError(nullptr);
@@ -758,8 +761,11 @@ int realMain(int argc, char **argv) {
     composite::MutableSeries<int64_t> wins;
     for (int i = 1; i < argc; i++) wins.append(int64_t(intptr_t(argv[i]))), wins.append(int64_t(strlen(argv[i])));
     composite::Text expr = drained([&](char *p, int64_t cap) { return mlnix_ts_nixlist(wins.data(), argc - 1, p, cap); });
-    const char *nargs[] = {argv[0], "--eval", "--raw", "--read-write-mode", "-E", expr.c_str()};
-    return cmdInstantiate(6, const_cast<char **>(nargs), 1, false);
+    composite::MutableSeries<const char *> nargs; // the store options apply to this evaluation too (its store queries)
+    for (const char *a : {(const char *)argv[0], "--eval", "--raw", "--read-write-mode"}) nargs.append(a);
+    for (int i = 1; i + 1 < argc; i++) if (std::string_view a = argv[i]; a == "--store" || a == "--store-dir") nargs.append(argv[i]), nargs.append(argv[++i]);
+    nargs.append("-E"), nargs.append(expr.c_str());
+    return cmdInstantiate(int(nargs.size()), const_cast<char **>(nargs.data()), 1, false);
   }
   if (prog == "nix-instantiate") return cmdInstantiate(argc, argv, 1, false);
   if (prog == "nix-build") return cmdInstantiate(argc, argv, 1, true);
@@ -770,6 +776,7 @@ int realMain(int argc, char **argv) {
   if (cmd == "--help" || cmd == "-h" || cmd == "help") return printHelp(), 0;
   if (cmd == "--version") return lineToStdout("mlnix (Nix-compatible) 2.35.4"), 0;
   if (cmd == "__usage" && argc > 2) usageOf = "nix", usage(argv[2]); // cli.nix's usage errors, in Nix's words
+  if (cmd == "__say" && argc > 3) return nixsys::toStderr(std::string_view(argv[3])), nixsys::toStdout(std::string_view(argc > 4 ? argv[4] : "")), atoi(argv[2]); // cli.nix's: STATUS ERR [OUT]
   if (cmd == "instantiate") return cmdInstantiate(argc, argv, 2, false);
   if (cmd == "build") return cmdInstantiate(argc, argv, 2, true);
   if (cmd == "eval" || cmd == "parse" || cmd == "emit-mlir" || cmd == "run-mlir") { // argv[0], the command's flags, the rest

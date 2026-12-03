@@ -88,6 +88,13 @@ composite::Text Store::infoFile(std::string_view path) const {
   return settings.stateDir + "/info/" + baseNameOf(path);
 }
 
+/// A derivation's build log, where Nix keeps it (LOGDIR/drvs/XX/REST; a chroot store's LOGDIR is Nix's own, so either reads
+/// the other's: Nix reads an uncompressed log as well as its .bz2).
+composite::Text Store::logFile(std::string_view drvPath) const {
+  composite::Text b = baseNameOf(drvPath);
+  return composite::cat(settings.realRoot.empty() ? settings.stateDir + "/log" : settings.realRoot + "/nix/var/log/nix", "/drvs/", b.substr(0, 2), "/", b.substr(2));
+}
+
 Store::DrvRecord *Store::drvAt(std::string_view path) {
   DrvRecord **r = drvs.find(path.data(), uint32_t(path.size()));
   return r ? *r : nullptr;
@@ -172,9 +179,7 @@ SortedSet Store::queryReferrers(std::string_view path) {
 static void canonicalisePathMetaData(const composite::Text &path) {
   struct stat st;
   if (lstat(path.c_str(), &st) != 0) throw Error(composite::cat("getting attributes of '", path, "'"));
-  if (S_ISDIR(st.st_mode)) {
-    for (auto &n : dirNames(path)) canonicalisePathMetaData(path + "/" + n);
-  }
+  if (S_ISDIR(st.st_mode)) for (auto &n : dirNames(path)) canonicalisePathMetaData(path + "/" + n);
   if (!S_ISLNK(st.st_mode)) {
     mode_t mode = (st.st_mode & S_IXUSR) || S_ISDIR(st.st_mode) ? 0555 : 0444;
     chmod(path.c_str(), mode);
@@ -518,11 +523,10 @@ const GWin *nixstore_walk_next(Walk *c, const char *p, int64_t n, int64_t which,
   if (which == 4) {
     if (info && !info->deriver.empty() && c->st->isValidPath(info->deriver)) w = wins(c->sets[c->sets.append(SortedSet::of(info->deriver))]);
   } else if (which == 1) {
-    try {
+    try { // a derivation that cannot be read has no outputs to walk
       for (auto &[name, o] : c->st->readDerivation(path).outputs)
         if (!o.path.empty() && c->st->isValidPath(o.path)) w.append({o.path.data(), int64_t(o.path.size())});
-    } catch (Error &) {
-    }
+    } catch (Error &) {}
   } else if (info) {
     w = wins(c->sets[c->sets.append(composite::mv(info->references))]);
   } else if (Store::DrvRecord *rec = which == 0 ? c->st->drvAt(path) : nullptr) {
@@ -768,15 +772,19 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
     _exit(127);
   }
   close(pipeFds[1]);
-  composite::Text logged; // what the builder wrote, passed on as it comes; the last MiB kept for the report's tail
+  composite::Text logged, logPath = logFile(drvPath); // what the builder wrote: passed on as it comes, kept whole in its log
+  createDirs(dirOf(logPath));                         // file (Nix's place, uncompressed), its last MiB for the report's tail
+  int logFd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   char chunk[4096];
   for (ssize_t n; (n = read(pipeFds[0], chunk, sizeof chunk)) != 0;) {
     if (n < 0) { if (errno == EINTR) continue; break; }
     if (!settings.quietBuilds) nixsys::toStderr(chunk, size_t(n)); // nix-build's (the nix command shows the tail at a failure)
+    if (logFd >= 0 && write(logFd, chunk, size_t(n)) != n) close(logFd), logFd = -1;
     logged.put(std::string_view(chunk, size_t(n)));
     if (logged.size() > (1u << 20)) logged = composite::Text(logged.substr(logged.size() - (1u << 19)));
   }
   close(pipeFds[0]);
+  if (logFd >= 0) close(logFd);
   int status;
   while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
   bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;

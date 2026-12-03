@@ -2258,15 +2258,9 @@ struct TracePrinter {
 
   void put(std::string_view s) { out.put(cp::chars(s)); }
   void print(Value &v, size_t depth) {
-    if (force) {
-      try {
-        st.forceValue(v);
-      } catch (EvalError &e) {
-        tsPv(out, 0, PV_error, 0, 32);
-        put(e.msg);
-        tsPv(out, 0, PV_guilClose, 0, 32);
-        return;
-      }
+    if (force) try { st.forceValue(v); } catch (EvalError &e) { // «error: ...», as Nix's printer shows a value that throws
+      tsPv(out, 0, PV_error, 0, 32), put(e.msg), tsPv(out, 0, PV_guilClose, 0, 32);
+      return;
     }
     switch (v.type) {
     case VType::Int: tsPv(out, 1, v.integer, 0, 21); break;
@@ -2274,31 +2268,20 @@ struct TracePrinter {
     case VType::Bool: tsPv(out, 0, v.boolean ? PV_true : PV_false, 0, 32); break;
     case VType::Null: tsPv(out, 0, PV_null, 0, 32); break;
     case VType::Path: put(v.pathView()); break;
-    case VType::String: {
+    case VType::String: { // past maxStr bytes: those, then how many more
       auto s = v.sv();
-      if (s.size() > maxStr) {
-        nixfe::printLiteralString(out, s.substr(0, maxStr));
-        tsPv(out, 0, PV_space, 0, 32);
-        tsPv(out, 2, int64_t(s.size() - maxStr), 0, 48);
-      } else {
-        nixfe::printLiteralString(out, s);
-      }
+      nixfe::printLiteralString(out, s.substr(0, maxStr));
+      if (s.size() > maxStr) tsPv(out, 0, PV_space, 0, 32), tsPv(out, 2, int64_t(s.size() - maxStr), 0, 48);
       break;
     }
     case VType::Attrs: {
       if (!firstTime(seen, v.attrs)) { tsPv(out, 0, PV_repeated, 0, 32); break; }
-      if (force && st.isDerivation(v)) {
+      if (force && st.isDerivation(v)) { // «derivation P», its drvPath unless that throws
         tsPv(out, 0, PV_derivation, 0, 32);
-        if (const Attr *d = v.attrs->get(st.s.drvPath)) {
-          try {
-            st.forceValue(*d->value);
-            if (d->value->type == VType::String) {
-              tsPv(out, 0, PV_space, 0, 32);
-              put(d->value->sv());
-            }
-          } catch (EvalError &) {
-          }
-        }
+        if (const Attr *d = v.attrs->get(st.s.drvPath)) try {
+          st.forceValue(*d->value);
+          if (d->value->type == VType::String) tsPv(out, 0, PV_space, 0, 32), put(d->value->sv());
+        } catch (EvalError &) {}
         tsPv(out, 0, PV_guilClose, 0, 32);
         break;
       }
@@ -2312,21 +2295,15 @@ struct TracePrinter {
         if (ai != bi) return ai;
         return st.symbols.less(a->name, b->name);
       });
-      size_t cur = 0;
-      for (auto *a : sorted) {
+      for (size_t i = 0; i < sorted.size(); i++, attrsPrinted++) { // past maxAttrs in all: how many more
         tsPv(out, 0, PV_space, 0, 32);
-        if (attrsPrinted >= maxAttrs) {
-          tsPv(out, 2, int64_t(sorted.size() - cur), 1, 48);
-          break;
-        }
-        auto n = st.symbols[a->name];
+        if (attrsPrinted >= maxAttrs) { tsPv(out, 2, int64_t(sorted.size() - i), 1, 48); break; }
+        auto n = st.symbols[sorted[i]->name];
         if (nixfe::isValidIdentifier(n)) put(n);
         else nixfe::printLiteralString(out, n);
         tsPv(out, 0, PV_eq, 0, 32);
-        print(*a->value, depth + 1);
+        print(*sorted[i]->value, depth + 1);
         tsPv(out, 0, PV_semiTrace, 0, 32);
-        attrsPrinted++;
-        cur++;
       }
       tsPv(out, 0, PV_setCloseTrace, 0, 32);
       break;
@@ -2335,16 +2312,10 @@ struct TracePrinter {
       if (v.listSize() && !firstTime(seen, &v)) { tsPv(out, 0, PV_repeated, 0, 32); break; }
       if (depth >= maxDepth) { tsPv(out, 0, PV_listElide, 0, 32); break; }
       tsPv(out, 0, PV_listOpenTrace, 0, 32);
-      size_t cur = 0;
-      for (size_t i = 0; i < v.listSize(); i++) {
+      for (size_t i = 0; i < v.listSize(); i++, listPrinted++) { // past maxList in all: how many more
         tsPv(out, 0, PV_space, 0, 32);
-        if (listPrinted >= maxList) {
-          tsPv(out, 2, int64_t(v.listSize() - cur), 2, 48);
-          break;
-        }
+        if (listPrinted >= maxList) { tsPv(out, 2, int64_t(v.listSize() - i), 2, 48); break; }
         print(*v.list.elems[i], depth + 1);
-        listPrinted++;
-        cur++;
       }
       tsPv(out, 0, PV_listCloseTrace, 0, 32);
       break;
@@ -2352,10 +2323,7 @@ struct TracePrinter {
     case VType::Lambda: {
       auto lam = cast<nd::LambdaOp>(v.thunk.node->def);
       tsPv(out, 0, PV_lambdaTrace, 0, 32);
-      if (auto n = lam.getName()) {
-        tsPv(out, 0, PV_space, 0, 32);
-        put(*n);
-      }
+      if (auto n = lam.getName()) tsPv(out, 0, PV_space, 0, 32), put(*n);
       tsPv(out, 0, PV_at, 0, 32);
       put(st.showPos(nd::posOfOp(lam)));
       tsPv(out, 0, PV_guilClose, 0, 32);
@@ -2796,12 +2764,7 @@ static cp::Text sourceFor(EvalState *state, std::string_view file) {
   if (state)
     for (auto &o : state->origins)
       if (o->name == file && o->text) return cp::Text(o->text->view());
-  if (!file.empty() && file[0] == '/' && nixstore::pathExists(file)) {
-    try {
-      return nixstore::readFile(file);
-    } catch (...) {
-    }
-  }
+  if (!file.empty() && file[0] == '/' && nixstore::pathExists(file)) try { return nixstore::readFile(file); } catch (...) {}
   return "";
 }
 

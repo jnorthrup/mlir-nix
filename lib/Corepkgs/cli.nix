@@ -10,7 +10,7 @@ let
     attrNames attrValues concatMap concatStringsSep deepSeq elem elemAt filter foldl' fromJSON genList getEnv
     hasAttr head isNull length mapAttrs match pathExists readDir readFile removeAttrs replaceStrings seq split
     substring tail toJSON toString;
-  inherit (builtins) fsMkdir fsRename fsReadLink fsSymlink fsWrite procExec procRun procSelf storeReal;
+  inherit (builtins) fsLstat fsMkdir fsRename fsSymlink fsWrite procExec procRun procSelf storeReal;
 
   self = procSelf null;
   seqAll = xs: foldl' (acc: x: seq acc (seq x null)) null xs;
@@ -146,7 +146,7 @@ let
       (fsWrite { path = "${gen}/manifest.json"; text = toJSON { version = 3; elements = els; }; })
       (fsSymlink { target = baseNameOf gen; link = "${pr.current}.${toString pr.next}.tmp"; })
       (fsRename { from = "${pr.current}.${toString pr.next}.tmp"; to = pr.current; })
-      (if pr.name == "profile" && isNull (fsReadLink user) && !pathExists user then fsSymlink { target = pr.current; link = user; } else null)
+      (if pr.name == "profile" && isNull (fsLstat user) then fsSymlink { target = pr.current; link = user; } else null)
     ]);
 
   profile = op: rest:
@@ -186,6 +186,125 @@ let
         else seq (commit pr (builtins.listToAttrs (map (n: { name = n; value = pr.elements.${n}; }) keep))) "")
     else throw "'nix profile ${op}' is not supported (add, list, remove)";
 
+  # -- the store commands (nix store SUB, nix path-info, nix log) ------------------------------------------------
+  # As Nix 2.35.4 answers them.  What goes to standard output is this evaluation's value (printed raw); errors and notes
+  # go to standard error through mlnix's __say (a child, or with a status the process itself); the store's own operations
+  # (removal, gc, dump, the build log) are nix-store's.  The store options (--store, --store-dir) are this evaluation's too.
+  say = out: err: status: procExec { prog = self; args = [ "__say" (toString status) err ] ++ (if out == "" then [ ] else [ out ]); };
+  note = err: out: seq (if err == "" then null else procRun { prog = self; args = [ "__say" "0" err ]; }) out;
+  storeSubs = [ "add-file" "add-path" "add" "build-trace" "cat" "copy-log" "copy-sigs" "delete" "diff-closures" "dump-path"
+    "gc" "info" "ls" "make-content-addressed" "optimise" "path-from-hash-part" "prefetch-file" "repair" "roots-daemon"
+    "sign" "verify" ];
+  # Nix's renderSize: a size in KiB up to 1024 KiB, then MiB, GiB, ..., to one decimal (rounded); aligned to 6 or not
+  pow1024 = k: foldl' (a: _: a * 1024) 1 (genList (i: i) k);
+  renderSize = align: n:
+    let
+      q = foldl' (k: i: if n > pow1024 (i + 1) then i + 1 else k) 1 (genList (i: i) 5);
+      t = (20 * n + pow1024 q) / (2 * pow1024 q); # tenths, rounded
+      num = "${toString (t / 10)}.${toString (t - t / 10 * 10)}";
+    in "${if align then pad 6 num else num} ${elemAt [ "KiB" "MiB" "GiB" "TiB" "PiB" "EiB" ] (q - 1)}";
+  pad = w: s: concatStringsSep "" (genList (_: " ") (w - builtins.stringLength s)) + s;
+  # the arguments: store options, flags (a short group -sS is -s -S), --mode's and --name's values, the paths
+  storeParse = acc: xs:
+    if xs == [ ] then acc
+    else let a = head xs; r = tail xs; one = r != [ ]; in
+      if elem a [ "--store" "--store-dir" ] && one then storeParse (acc // { opts = acc.opts ++ [ a (head r) ]; }) (tail r)
+      else if elem a [ "--mode" "-n" "--name" ] && one then storeParse (acc // { ${if a == "--mode" then "mode" else "name"} = head r; }) (tail r)
+      else if elem a ignored1 && one then storeParse acc (tail r)
+      else if hasPrefix "--" a then storeParse (acc // { flags = acc.flags ++ [ a ]; }) r
+      else if hasPrefix "-" a && a != "-" then storeParse (acc // { flags = acc.flags ++ genList (i: "-${substring (i + 1) 1 a}") (builtins.stringLength a - 1); }) r
+      else storeParse (acc // { paths = acc.paths ++ [ a ]; }) r;
+  storeCommand = argv:
+    let
+      q0 = storeParse { opts = [ ]; flags = [ ]; mode = null; name = null; paths = [ ]; } argv; # the first positional is the command
+      sub = if q0.paths == [ ] then null else head q0.paths;
+      q = q0 // { paths = if q0.paths == [ ] then [ ] else tail q0.paths; };
+      has = fs: builtins.any (f: elem f q.flags) fs;
+      nixStore = a: procExec { prog = self; args = [ "store" ] ++ q.opts ++ a; };
+      info = builtins.storeInfo;
+      closure = ps: lines (runSelf ([ "store" ] ++ q.opts ++ [ "-q" "-R" ] ++ ps));
+      x = head q.paths;
+      real = builtins.storeReal x;
+      st = builtins.fsLstat real;
+      # nix store ls: a directory's entries (by name) from "." down; -l as Nix's "%s %20d %s", -R into directories
+      ls = dir: prefix: concatMap (n:
+        let s = builtins.fsLstat "${dir}/${n}"; rel = "${prefix}/${n}";
+            mode = if s.type == "directory" then "dr-xr-xr-x" else if s.type == "symlink" then "lrwxrwxrwx" else if s.executable then "-r-xr-xr-x" else "-r--r--r--";
+        in [ (if has [ "-l" "--long" ] then "${mode} ${pad 20 (toString s.size)} ${rel}${if s.type == "symlink" then " -> ${s.target}" else ""}" else rel) ]
+           ++ (if has [ "-R" "--recursive" ] && s.type == "directory" then ls "${dir}/${n}" rel else [ ]))
+        (attrNames (readDir dir));
+      lsJson = path: let s = builtins.fsLstat path; in
+        if s.type == "directory" then { entries = mapAttrs (n: _: { }) (readDir path); type = "directory"; }
+        else if s.type == "symlink" then { inherit (s) target; type = "symlink"; }
+        else { size = s.size; type = "regular"; } // (if s.executable then { executable = true; } else { });
+      # nix path-info: each path, with -r its closure; -s its NAR size, -S its closure's, -h in renderSize's words
+      pathInfo =
+        let
+          all = if has [ "-r" "--recursive" ] then closure q.paths else q.paths;
+          num = n: if has [ "-h" "--human-readable" ] then renderSize true n else pad 11 (toString n);
+          closureSize = p: foldl' (a: c: a + (info c).narSize) 0 (closure [ p ]);
+          row = p: p + (if has [ "-s" "--size" ] then "\t${num (info p).narSize}" else "") + (if has [ "-S" "--closure-size" ] then "\t${num (closureSize p)}" else "") + "\n";
+          json = p: let i = info p; in { inherit (i) ca deriver narHash narSize references registrationTime; signatures = [ ]; storeDir = builtins.storeDir; ultimate = i.deriver != null; version = 1; };
+          bad = filter (p: isNull (info p)) q.paths;
+        in
+        if q.paths == [ ] then say "" "path \"${toString cwd}\" does not contain a 'flake.nix', searching up\nerror: could not find a flake.nix file\n" 1
+        else if bad != [ ] then say "" "don't know how to build these paths:\n  ${head bad}\nerror: path '${head bad}' is not valid\n" 1
+        else if has [ "--json" ] then note "warning: '--json' without '--json-format' is deprecated; please specify '--json-format 1' or '--json-format 2'. This will become an error in a future release.\n"
+          "${toJSON (builtins.listToAttrs (map (p: { name = p; value = json p; }) all))}\n"
+        else concatStringsSep "" (map row all);
+      # nix store diff-closures: each package name (an output suffix stripped, then parseDrvName) whose versions or size moved
+      diffClosures = before: after:
+        let
+          group = top: foldl' (acc: p:
+            let n = substring 33 (builtins.stringLength (baseNameOf p)) (baseNameOf p); m = match "(.*)-([a-z]+|lib32|lib64)" n;
+                d = builtins.parseDrvName (if isNull m then n else head m); g = acc.${d.name} or { };
+            in acc // { ${d.name} = g // { ${d.version} = (g.${d.version} or 0) + (info p).narSize; }; })
+            { } (closure [ top ]);
+          b = group before; a = group after;
+          esc = fromJSON "\"\\u001b\"";
+          shown = vs: if vs == [ ] then "∅" else concatStringsSep ", " (builtins.sort builtins.lessThan (map (v: if v == "" then "ε" else v) vs));
+          line = n:
+            let
+              bv = b.${n} or { }; av = a.${n} or { };
+              size = vs: foldl' (s: v: s + vs.${v}) 0 (attrNames vs);
+              delta = size av - size bv; mag = if delta < 0 then 0 - delta else delta;
+              removed = filter (v: !(av ? ${v})) (attrNames bv); added = filter (v: !(bv ? ${v})) (attrNames av);
+              t = (20 * mag + 1024) / 2048;
+              items = (if removed != [ ] || added != [ ] then [ "${shown removed} → ${shown added}" ] else [ ])
+                ++ (if mag >= 8192 then [ "${esc}[${if delta > 0 then "31" else "32"};1m${if delta > 0 then "+" else "-"}${toString (t / 10)}.${toString (t - t / 10 * 10)} KiB${esc}[0m" ] else [ ]);
+            in if items == [ ] then "" else "${n}: ${concatStringsSep ", " items}\n";
+        in concatStringsSep "" (map line (attrNames (b // a)));
+      abs = p: if hasPrefix "/" p then p else "${toString cwd}/${p}";
+    in
+    if isNull sub then say "" "error: nix store requires a sub-command. Available sub-commands:\n\n${concatStringsSep "" (map (s: "         · ${s}\n") storeSubs)}Try 'nix --help' for more information.\n" 1
+    else if !(elem sub (storeSubs ++ [ "path-info" "log" ])) then usageError "'store ${sub}' is not a recognised command"
+    else if sub == "path-info" then pathInfo
+    else if sub == "log" then nixStore ([ "--nix-cli" "--read-log" ] ++ q.paths)
+    else if sub == "ls" || sub == "cat" then
+      (if isNull st then say "" "error: path '${real}' does not exist\n" 1
+      else if sub == "cat" then
+        (if st.type == "regular" then readFile real
+        else say "" "error: path '${let m = match "${builtins.storeDir}/[^/]+(/.*)?" x; in if isNull m || isNull (head m) then "/" else head m}' is not a regular file\n" 1)
+      else if has [ "--json" ] then "${toJSON (lsJson real)}\n"
+      else if st.type != "directory" then "\n"
+      else concatStringsSep "" (map (l: "${l}\n") (ls real ".")))
+    else if sub == "dump-path" then nixStore ([ "--dump" ] ++ map builtins.storeReal q.paths)
+    else if sub == "path-from-hash-part" then
+      (let m = filter (n: hasPrefix "${x}-" n && !isNull (info "${builtins.storeDir}/${n}")) (attrNames (readDir (builtins.storeReal builtins.storeDir)));
+      in if m == [ ] then say "" "error: there is no store path corresponding to '${x}'\n" 1 else "${builtins.storeDir}/${head m}\n")
+    else if sub == "info" then note "Store URL: local\nVersion: 2.35.4\nTrusted: 1\n" ""
+    else if sub == "verify" then
+      (let all = if has [ "-r" "--recursive" ] then closure q.paths else q.paths; in
+      seq (runSelf ([ "store" ] ++ q.opts ++ [ "--verify-path" ] ++ all)) (note (concatStringsSep "" (map (p: "checking '${p}'...\n") all)) ""))
+    else if sub == "delete" then nixStore ([ "--delete" ] ++ q.paths)
+    else if sub == "gc" then
+      (if has [ "--dry-run" ] then "${toString (length (lines (runSelf ([ "store" ] ++ q.opts ++ [ "--gc" "--print-dead" ]))))} store paths would be deleted\n"
+      else nixStore [ "--gc" ])
+    else if sub == "add" || sub == "add-file" || sub == "add-path" then
+      "${builtins.path ({ path = abs x; recursive = !(sub == "add-file" || q.mode == "flat"); } // (if isNull q.name then { } else { inherit (q) name; }))}\n"
+    else if sub == "diff-closures" then diffClosures x (elemAt q.paths 1)
+    else say "" "error: 'nix store ${sub}' is not supported by mlnix\n" 1;
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
@@ -209,7 +328,8 @@ let
         let p = parsed "derivation show" (tail rest); list = xs: "[ ${concatStringsSep " " (map quote xs)} ]"; in
         procExec { prog = self; args = [ "eval" "--raw" "--read-write-mode" ] ++ p.kept ++ [ "-E"
           "(import <nix/derivation-show.nix>) { args = ${list (if p.positional == [ ] then [ "." ] else p.positional)}; recursive = ${if p.recursive then "true" else "false"}; storeArgs = ${list p.kept}; cwd = ${quote (toString cwd)}; }" ]; })
-    else if cmd == "hash" || cmd == "store" then procExec { prog = self; args = [ cmd ] ++ rest; }
+    else if cmd == "hash" then procExec { prog = self; args = [ cmd ] ++ rest; }
+    else if cmd == "store" || cmd == "path-info" || cmd == "log" then storeCommand (if cmd == "store" then rest else [ cmd ] ++ rest)
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 in

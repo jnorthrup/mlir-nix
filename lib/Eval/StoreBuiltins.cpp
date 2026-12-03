@@ -742,12 +742,37 @@ static void registerBoundary(EvalState &S) {
     composite::Text drvPath(st.forceStringNoCtx(*args[0], pos));
     st.mkString(v, nixstore::derivationToJSON(st.store->storeDir(), drvPath, st.store->readDerivation(drvPath)));
   });
-  S.addPrimOp("fsReadLink", [](EvalState &st, A args, Value &v, PosPtr pos) { // the link's target, or null when it is not a link
+  // fsLstat PATH: null where nothing is, else { type ("regular", "directory", "symlink" or "unknown"); size; executable; target
+  // (a symlink's, else null); }
+  S.addPrimOp("fsLstat", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path(st.forceStringNoCtx(*args[0], pos));
+    struct stat sb;
+    if (lstat(path.c_str(), &sb) != 0) return st.mkNull(v);
     char buf[4096];
-    ssize_t n = readlink(path.c_str(), buf, sizeof buf);
-    if (n < 0) st.mkNull(v);
-    else st.mkString(v, std::string_view(buf, size_t(n)));
+    ssize_t n = S_ISLNK(sb.st_mode) ? readlink(path.c_str(), buf, sizeof buf) : -1;
+    EvalState::BindingsBuilder bb(st);
+    st.mkString(bb.alloc(st.symbols.create("type")), S_ISREG(sb.st_mode) ? "regular" : S_ISDIR(sb.st_mode) ? "directory" : S_ISLNK(sb.st_mode) ? "symlink" : "unknown");
+    st.mkInt(bb.alloc(st.symbols.create("size")), S_ISREG(sb.st_mode) ? int64_t(sb.st_size) : 0);
+    st.mkBool(bb.alloc(st.symbols.create("executable")), S_ISREG(sb.st_mode) && (sb.st_mode & S_IXUSR));
+    if (n < 0) st.mkNull(bb.alloc(st.symbols.create("target"))); else st.mkString(bb.alloc(st.symbols.create("target")), std::string_view(buf, size_t(n)));
+    st.mkAttrs(v, bb.finish());
+  });
+  // storeInfo PATH: null unless valid, else its info { narHash (SRI); narSize; references; deriver; ca; registrationTime; }
+  S.addPrimOp("storeInfo", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    std::string_view p = st.forceStringNoCtx(*args[0], pos);
+    auto info = st.store->queryPathInfo(p);
+    if (!info) return st.mkNull(v);
+    struct stat sb; // registered when its info was written
+    EvalState::BindingsBuilder bb(st);
+    st.mkString(bb.alloc(st.symbols.create("narHash")), info->narHash.to_string(nixstore::HashFormat::SRI, true));
+    st.mkInt(bb.alloc(st.symbols.create("narSize")), int64_t(info->narSize));
+    Value &refs = bb.alloc(st.symbols.create("references"));
+    st.mkList(refs, info->references.size());
+    for (size_t i = 0; i < info->references.size(); i++) st.mkString(*(refs.list.elems[i] = st.allocValue()), info->references.rows[uint32_t(i)]);
+    for (auto [k, s] : {std::pair{"deriver", &info->deriver}, std::pair{"ca", &info->ca}})
+      if (s->empty()) st.mkNull(bb.alloc(st.symbols.create(k))); else st.mkString(bb.alloc(st.symbols.create(k)), *s);
+    st.mkInt(bb.alloc(st.symbols.create("registrationTime")), stat(st.store->infoFile(p).c_str(), &sb) == 0 ? int64_t(sb.st_mtime) : 0);
+    st.mkAttrs(v, bb.finish());
   });
   // A store path where it lies on disk: itself, or inside the chroot store when the store directory is not there.
   S.addPrimOp("storeReal", [](EvalState &st, A args, Value &v, PosPtr pos) {
