@@ -114,6 +114,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B85 | `nix nar` (pack, dump-path, cat, ls with -l -R -d --json) as Nix 2.35.4's | pass 82, Kali against Nix 2.35.4 (scratch gaps/p49/nar-forms.sh: 47 forms, no store): 0/47 at fea137e, `nix nar` was "not a recognised command"; found by listing Nix's commands against cli.nix's dispatch (pass 80's method) | nar-forms.sh, test/mlir/nix-nar.mlir | **closed** (pass 82): 47/47 |
 | B86 | `nix copy` between local stores as Nix 2.35.4's: closures references first, its lines, -o, --no-recursive, its errors; a path is registered only with its references valid | pass 83, Kali against Nix 2.35.4 (scratch gaps/p49/copy-forms.sh: 15 forms, each side with its own pair of chroot stores, the destination's valid paths and files compared): 0/15 at 77e2d30, `nix copy` was "not a recognised command"; and storeImportNar registered a path whose references were missing, and `nix-store -q -R` of an invalid path answered it as its own closure | copy-forms.sh, test/mlir/nix-copy.mlir | **closed** (pass 83): 14/15; the one left: after refusing a path, Nix leaves its restored files and a .lock unregistered in the destination's store directory, mlnix checks first and writes nothing (kept: no store query sees them) |
 | B87 | `nix edit` as Nix 2.35.4's: meta.position, $EDITOR (+LINE for emacs/nano/vim/kak), pure evaluation's refusal, its errors | pass 84, Kali against Nix 2.35.4 (scratch gaps/p49/edit-forms.sh: 25 forms, EDITOR a script that prints its arguments; evaluation only): 0/25 at dc9c9d9, `nix edit` was "not a recognised command" | edit-forms.sh, test/mlir/nix-edit.mlir | **closed** (pass 84): 25/25 |
+| B88 | `nix registry` (add, remove, list, resolve, --registry FILE) as Nix 2.35.4's, and indirect flake references resolved through the user registry | pass 85, Kali against Nix 2.35.4 (scratch gaps/p49/registry-forms.sh: 22 forms, each side its own HOME and XDG_CONFIG_HOME, the global registry off by `flake-registry =`; the registry file's text compared too): 0/20 at dd19333 (the set then had 20 forms), `nix registry` was "not a recognised command" and `mine#attr` resolved only the built-in defaults | registry-forms.sh, test/mlir/nix-registry.mlir | **closed** (pass 85); `nix registry pin` left (it locks a flake: needs fetchTree's locking for every input type) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2370,4 +2371,29 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   exit code N"; a missing program's message as Nix's forked child writes it, its colours kept wherever stderr goes).
 - Measured on Kali against Nix 2.35.4: edit-forms 25/25 (from 0/25); every other probe set unchanged.  On the Mac:
   the language suite exact 488/488 both schedules, mlir 67/0 (test/mlir/nix-edit.mlir new), prims 126/126, the
+  gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.
+
+### Pass 85 (2026-12-03, from `dd19333`): `nix registry` and the user registry (B88)
+- Next by the list of Nix's commands.  Measured with a new probe set, scratch gaps/p49/registry-forms.sh: 22 forms,
+  each side with its own HOME and XDG_CONFIG_HOME, the global registry off (`flake-registry =` in NIX_CONFIG, so no
+  network); after each form the registry file's text is compared too.  Forms: list empty, add, add twice (replaced),
+  add with ?dir=, add then nix eval of `mine#attr` and `flake:mine#attr`, remove, resolve of one and several
+  references, a missing one through resolve and through eval, --registry FILE, the argument errors, a bad reference,
+  the sub-command errors, a github: and a `mine/ref` from, remove of the last entry then list/resolve/eval/add.
+  0/20 at dd19333 (two forms added during the pass).
+- Done, in cli.nix from Nix's src/nix/registry.cc and libfetchers/registry.cc: add replaces an entry with the same
+  `from` and keeps a target's dir as the entry's extra attribute; remove; list (the user registry's entries, "user  "
+  as Nix pads it); resolve through the registries; the file as Nix writes it (nlohmann's dump(2): keys sorted, two
+  spaces, "flakes": null once its last entry is removed).  lib/Corepkgs/flake.nix's normalize reads the user registry
+  ahead of its built-in defaults, matching on id, ref and rev as lookupInRegistries does.
+- Also: the multi-commands' "requires a sub-command. Available sub-commands:" wraps before "sub-commands:" for the
+  long names (registry, derivation) as Nix's does; `nix derivation` alone now gets that message (it said "'nix
+  derivation' requires a sub-command: show").
+- Found by the new regression test, not the probe: after `remove` empties the registry the file holds
+  "flakes": null, which both readers then failed on ("expected a list but found null").  Fixed, and two forms that
+  exercise it added to the probe set (each form starts from a fresh HOME, so a multi-step one is needed).
+- Left: `nix registry pin` (it locks a flake through fetchTree; mlnix's fetchers do not produce locked references
+  for every input type yet).
+- Measured on Kali against Nix 2.35.4: registry-forms 22/22 (from 0/20); every other probe set unchanged.  On the Mac:
+  the language suite exact 488/488 both schedules, mlir 68/0 (test/mlir/nix-registry.mlir new), prims 126/126, the
   gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.

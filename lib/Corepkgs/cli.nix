@@ -707,7 +707,10 @@ let
   env0 = builtins.procEnviron null;
   checkEnv = p: if p.ignoreEnv && p.unset != [ ] then usageError "--unset-env-var does not make sense with --ignore-env"
     else if !p.ignoreEnv && p.keep != [ ] then usageError "--keep-env-var does not make sense without --ignore-env" else null;
-  multiUsage = name: subs: usageError "nix ${name} requires a sub-command. Available sub-commands:\n\n${concatStringsSep "\n" (map (c: "         · ${c}") subs)}";
+  # Nix's message wraps where the error's text passes its width: before "sub-commands:" when the head is longer than 45
+  # (derivation and registry), on one line otherwise
+  multiUsage = name: subs: let head = "nix ${name} requires a sub-command. Available"; in
+    usageError "${head}${if builtins.stringLength head > 45 then "\n       " else " "}sub-commands:\n\n${concatStringsSep "\n" (map (c: "         · ${c}") subs)}";
   # nix run: the app (apps.SYSTEM.NAME's type "app", its program; else a derivation's bin/mainProgram) built, then
   # run with the arguments after the installable
   run = rest:
@@ -837,6 +840,61 @@ let
       if command -v -- "$0" > /dev/null 2>&1; then "$0" "$@"; s=$?; else printf '\033[31;1merror:\033[0m executing \033[35;1m"%s"\033[0m: \033[35;1mNo such file or directory\033[0m\n' "$0" >&2; s=1; fi
       [ $s = 0 ] || { printf 'error: program "%s" failed with exit code %s\n' "$0" $s >&2; exit 1; }'' ] ++ words ++ (if plus then [ "+${toString line}" ] else [ ]) ++ [ file ]; };
 
+  # -- nix registry: Nix 2.35.4's (src/nix/registry.cc, libfetchers/registry.cc) -----------------------------------------
+  # The user registry ($XDG_CONFIG_HOME/nix/registry.json, else ~/.config/nix/registry.json) or --registry FILE: version
+  # 2's {"flakes": [{from, to, exact?}]} written as Nix's nlohmann dump(2) (keys sorted, 2-space indent).  add replaces
+  # an entry with the same `from`, a `dir` of the target kept as the entry's extra attribute; list shows the flag, user
+  # and system registries' entries (the global one is the setting flake-registry's, off here: an empty one); resolve
+  # follows the registries as lookupInRegistries does.
+  userRegistry = let x = getEnv "XDG_CONFIG_HOME"; in "${if x != "" then x else "${home}/.config"}/nix/registry.json";
+  readRegistry = path: let f = if pathExists path then (fromJSON (readFile path)).flakes or null else null; in if isNull f then [ ] else f;
+  # nlohmann's dump(2): objects' keys sorted, two spaces an indent level
+  dump2 = ind: v:
+    let i2 = "${ind}  "; in
+    if builtins.isAttrs v then (if v == { } then "{}" else "{\n${concatStringsSep ",\n" (map (k: "${i2}${toJSON k}: ${dump2 i2 v.${k}}") (attrNames v))}\n${ind}}")
+    else if builtins.isList v then (if v == [ ] then "[]" else "[\n${concatStringsSep ",\n" (map (x: "${i2}${dump2 i2 x}") v)}\n${ind}]")
+    else toJSON v;
+  writeRegistry = path: entries: seq (procRun { prog = "mkdir"; args = [ "-p" (builtins.dirOf path) ]; })
+    (builtins.fsWrite { inherit path; text = dump2 "" { flakes = if entries == [ ] then null else entries; version = 2; }; });
+  refAttrs = r: let a = builtins.parseFlakeRef r; in a;
+  showRef = a: builtins.flakeRefToString a;
+  # an entry's target with its extra attributes (Nix's toURLString(attrsToQuery(extraAttrs)))
+  resolveRef = entries: a0:
+    let
+      go = n: a: if n > 100 then throw "cycle detected in flake registry for '${showRef a}'"
+        else let e = builtins.filter (e: let f = e.from; in f.type == a.type && (f.id or null) == (a.id or null)
+            && (!(f ? ref) || (a.ref or null) == f.ref) && (!(f ? rev) || (a.rev or null) == f.rev)) entries; in
+          if e == [ ] then a
+          else let t = (head e).to; in go (n + 1) (t // (if !((head e).from ? ref) && a ? ref then { inherit (a) ref; } else { }) // (if !((head e).from ? rev) && a ? rev then { inherit (a) rev; } else { }));
+      r = go 1 a0;
+    in r;
+  registry = rest:
+    let
+      q = storeParse { opts = [ ]; flags = [ ]; mode = null; name = null; paths = [ ]; } (builtins.filter (x: x != "--registry") rest);
+      custom = let i = builtins.filter (j: elemAt rest j == "--registry") (genList (j: j) (length rest)); in if i == [ ] then null else elemAt rest (head i + 1);
+      args0 = builtins.filter (x: x != custom) q.paths;
+      sub = if args0 == [ ] then null else head args0;
+      ps = if args0 == [ ] then [ ] else tail args0;
+      file = if isNull custom then userRegistry else custom;
+      entries = readRegistry file;
+      args = n: if length ps < n then usageError "more arguments are required" else if length ps > n then usageError "unexpected argument '${elemAt ps n}'" else ps;
+      parse = r: let m = builtins.tryEval (builtins.parseFlakeRef r); in
+        if m.success then m.value else say "" "error: flake reference '${r}' is not an absolute path\n" 1;
+      without = from: builtins.filter (e: e.from != from) entries;
+      user = readRegistry userRegistry;
+      line = kind: e: "${kind} ${showRef e.from} ${showRef e.to}\n";
+      resolved = r: let a = parse r; t = resolveRef user a; in
+        if t.type == "indirect" then say "" "error: cannot find flake '${showRef a}' in the flake registries\n" 1 else "${showRef t}\n";
+    in
+    if isNull sub then multiUsage "registry" [ "add" "list" "pin" "remove" "resolve" ]
+    else if sub == "list" then concatStringsSep "" (map (line "user  ") user)
+    else if sub == "add" then
+      let a = args 2; from = parse (head a); to = parse (elemAt a 1); in
+      seq (writeRegistry file (without from ++ [ { inherit from to; } ])) ""
+    else if sub == "remove" then let from = parse (head (args 1)); in seq (writeRegistry file (without from)) ""
+    else if sub == "resolve" then concatStringsSep "" (map resolved ps)
+    else usageError "'${sub}' is not a recognised command";
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
@@ -850,7 +908,8 @@ let
     else if cmd == "profile" then
       (if rest == [ ] then multiUsage "profile" [ "add" "diff-closures" "history" "list" "remove" "rollback" "upgrade" "wipe-history" ] else profile (head rest) (tail rest))
     else if cmd == "derivation" then
-      (if rest == [ ] || head rest != "show" then usageError "'nix derivation' requires a sub-command: show"
+      (if rest == [ ] then multiUsage "derivation" [ "add" "show" ]
+      else if head rest != "show" then usageError "'${head rest}' is not a recognised command"
       else
         let p = parsed "derivation show" (tail rest); list = xs: "[ ${concatStringsSep " " (map quote xs)} ]"; in
         procExec { prog = self; args = [ "eval" "--raw" "--read-write-mode" ] ++ p.kept ++ [ "-E"
@@ -861,6 +920,7 @@ let
     else if cmd == "nar" then narCommand rest
     else if cmd == "copy" then copyCommand rest
     else if cmd == "edit" then edit rest
+    else if cmd == "registry" then registry rest
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 

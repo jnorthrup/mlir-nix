@@ -31,11 +31,23 @@ let
     nix = { type = "github"; owner = "NixOS"; repo = "nix"; };
   };
 
+  # The user registry (Nix's ~/.config/nix/registry.json, version 2) ahead of the defaults above: an indirect
+  # reference whose id (and ref or rev, where the entry names one) an entry's `from` matches takes the entry's `to`
+  # (its ref and rev kept where the entry has none), as libfetchers' lookupInRegistries; read only when one is needed.
+  userEntries = let
+      x = builtins.getEnv "XDG_CONFIG_HOME";
+      f = "${if x != "" then x else "${builtins.getEnv "HOME"}/.config"}/nix/registry.json";
+      e = if pathExists f then (fromJSON (readFile f)).flakes or null else null; # null once its last entry is removed
+    in if e == null then [ ] else e;
+  fromEntry = a: let e = builtins.filter (e: (e.from.type or "") == "indirect" && (e.from.id or null) == a.id
+      && (!(e.from ? ref) || (a.ref or null) == e.from.ref) && (!(e.from ? rev) || (a.rev or null) == e.from.rev)) userEntries; in
+    if e == [ ] then null else (head e).to // removeAttrs a ([ "id" "type" ] ++ (if (head e).from ? ref then [ "ref" ] else [ ]) ++ (if (head e).from ? rev then [ "rev" ] else [ ]));
   # A flake reference, string or attributes, as attributes with the registry applied.
   normalize = ref:
     let a = if isString ref then builtins.parseFlakeRef ref else ref; in
     if (a.type or "") == "indirect"
-    then (registry.${a.id} or (throw "cannot find flake '${a.id}' in the flake registries")) // removeAttrs a [ "id" "type" ]
+    then (let u = fromEntry a; in if u != null then normalize u
+      else (registry.${a.id} or (throw "cannot find flake 'flake:${a.id}' in the flake registries")) // removeAttrs a [ "id" "type" ])
     else a;
 
   # Days since 1970-01-01 to civil date (Hinnant), for lastModifiedDate.
