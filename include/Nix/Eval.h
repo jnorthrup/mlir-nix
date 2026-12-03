@@ -928,7 +928,9 @@ struct EvalState {
   void markCaptured(Frame *f);
   void markPinned(Frame *f);
   void statUnref(Frame *f);
+  void statUnrefErr(Frame *f); // frame-lifetime probe: a forced thunk ended in an EvalError
   void statReturn(Frame *f);
+  void statEvalFrame(Frame *f, Node *res, Value &out, PosPtr pos); // frame-lifetime probe: a call's body, exits counted
   /// The region of a lambda's body, from a direct-mapped cache keyed by the op's address: a hit is a load and a compare, where the lookup
   /// was a read of the op's deferred-body attribute and a hash probe on every call (3.7% of the CPU of a NixOS evaluation on Kali;
   /// 77de09c:docs/SELECT-AND-LOOKUP.md has the A/B against a build without it).  Sound because an entry is made only for a lambda that is
