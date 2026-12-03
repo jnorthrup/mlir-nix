@@ -31,6 +31,7 @@ llvm.stdenv.mkDerivation {
     "-DLLVM_DIR=${llvm.llvm.dev}/lib/cmake/llvm"
     "-DMLIR_DIR=${llvm.mlir.dev}/lib/cmake/mlir"
     "-DMLIR_TABLEGEN_EXE=${llvm.tblgen}/bin/mlir-tblgen" # MLIRConfig.cmake names it without a directory
+    "-DMLNIX_THINLTO=OFF" # not yet built and gated in the Nix sandbox (docs/GAPS.md B70); kali-gen.sh's builds have it
   ];
 
   # The two programs; the other targets (query, parse, the C shim) are not part of this package.

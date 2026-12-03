@@ -91,6 +91,24 @@ find_program(MLNIX_MLIR_TRANSLATE mlir-translate HINTS ${LLVM_TOOLS_BINARY_DIR} 
 find_program(MLNIX_LOWER_CLANG clang HINTS ${LLVM_TOOLS_BINARY_DIR} REQUIRED)
 set(MLNIX_LOWERED_DIR ${CMAKE_CURRENT_BINARY_DIR}/lowered)
 file(MAKE_DIRECTORY ${MLNIX_LOWERED_DIR})
+# A lowered module's object, compiled from its .ll (ARGN: more clang flags) and linked into the target.  ${stem}.o is
+# native code, which the checks in scripts/ link directly; with ThinLTO (the top CMakeLists.txt) the target links a
+# bitcode twin, ${stem}.lto.o, so the linker can inline across the C ABI between the C++ and the module.
+function(mlnix_lowered_object target ll stem)
+  set(o ${MLNIX_LOWERED_DIR}/${stem}.o)
+  add_custom_command(OUTPUT ${o} COMMAND ${MLNIX_LOWER_CLANG} -O2 -Wno-override-module ${ARGN} -c ${ll} -o ${o}
+    DEPENDS ${ll} COMMENT "compiling lowered ${stem}.o")
+  set(linked ${o})
+  if(MLNIX_THINLTO)
+    set(linked ${MLNIX_LOWERED_DIR}/${stem}.lto.o)
+    add_custom_command(OUTPUT ${linked} COMMAND ${MLNIX_LOWER_CLANG} -O2 -flto=thin -Wno-override-module ${ARGN} -c ${ll} -o ${linked}
+      DEPENDS ${ll} COMMENT "compiling lowered ${stem}.lto.o (bitcode)")
+  endif()
+  add_custom_target(mlnix_lowered_${stem} DEPENDS ${o} ${linked})
+  add_dependencies(${target} mlnix_lowered_${stem})
+  target_sources(${target} PRIVATE ${linked})
+  set_source_files_properties(${linked} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+endfunction()
 function(mlnix_lower_interface target mlir stem)
   if(IS_ABSOLUTE ${mlir})
     set(src ${mlir})
@@ -98,17 +116,10 @@ function(mlnix_lower_interface target mlir stem)
     set(src ${PROJECT_SOURCE_DIR}/${mlir})
   endif()
   set(ll ${MLNIX_LOWERED_DIR}/${stem}.ll)
-  set(o ${MLNIX_LOWERED_DIR}/${stem}.o)
   add_custom_command(OUTPUT ${ll}
     COMMAND ${MLNIX_MLIR_TRANSLATE} --mlir-to-llvmir ${src} -o ${ll}
     DEPENDS ${src} COMMENT "lowering ${mlir} to LLVM IR")
-  add_custom_command(OUTPUT ${o}
-    COMMAND ${MLNIX_LOWER_CLANG} -O2 -c ${ll} -o ${o}
-    DEPENDS ${ll} COMMENT "compiling lowered ${stem}.o")
-  add_custom_target(mlnix_lowered_${stem} DEPENDS ${o})
-  add_dependencies(${target} mlnix_lowered_${stem})
-  target_sources(${target} PRIVATE ${o})
-  set_source_files_properties(${o} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  mlnix_lowered_object(${target} ${ll} ${stem})
 endfunction()
 # A hollowed interface written in the TrikeShed dialect (not yet the llvm dialect): first --trikeshed-lower-cursors
 # (mlnix-opt), then the stock buffer pipeline mlnixci and the LLVM arm lower with (scripts/nix-native.sh), then translate
@@ -133,7 +144,6 @@ function(mlnix_lower_trikeshed target mlir stem)
   set(cur ${MLNIX_LOWERED_DIR}/${stem}.cursors.mlir)
   set(low ${MLNIX_LOWERED_DIR}/${stem}.lowered.mlir)
   set(ll ${MLNIX_LOWERED_DIR}/${stem}.ll)
-  set(o ${MLNIX_LOWERED_DIR}/${stem}.o)
   add_custom_command(OUTPUT ${cur}
     COMMAND ${lower_opt} ${src} --trikeshed-lower-cursors -o ${cur}
     DEPENDS ${src} mlnix-opt COMMENT "trikeshed-lower-cursors ${mlir}")
@@ -143,19 +153,14 @@ function(mlnix_lower_trikeshed target mlir stem)
   add_custom_command(OUTPUT ${ll}
     COMMAND ${MLNIX_MLIR_TRANSLATE} --mlir-to-llvmir ${low} -o ${ll}
     DEPENDS ${low} COMMENT "translating ${stem} to LLVM IR")
-  add_custom_command(OUTPUT ${o}
-    COMMAND ${MLNIX_LOWER_CLANG} -O2 -Wno-override-module ${MLNIX_LOWER_CLANG_ARGS} -c ${ll} -o ${o}
-    DEPENDS ${ll} COMMENT "compiling lowered ${stem}.o")
-  add_custom_target(mlnix_lowered_${stem} DEPENDS ${o})
-  add_dependencies(${target} mlnix_lowered_${stem})
-  target_sources(${target} PRIVATE ${o})
-  set_source_files_properties(${o} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  mlnix_lowered_object(${target} ${ll} ${stem} ${MLNIX_LOWER_CLANG_ARGS})
 endfunction()
 # Composite/Rows.h's row algorithms (findRow, sortRows, uniqueFirst, the union): their own library, linked by every library
 # that includes Rows.h (NixStore here, NixFrontend at its definition; NixEval and the tools through them).
 add_library(CompositeRows STATIC)
 set_target_properties(CompositeRows PROPERTIES LINKER_LANGUAGE CXX)
-mlnix_lower_trikeshed(CompositeRows lowered/composite/Rows.mlir Rows)
+# --inline: each C entry is its kernel with the row width folded in where the entry fixes it (the 16-byte Attr rows)
+mlnix_lower_trikeshed(CompositeRows lowered/composite/Rows.mlir Rows --inline)
 target_link_libraries(NixStore PUBLIC CompositeRows)
 # nixstore::Hash::operator== (lib/Store/Hash.cpp's definition is gone; include/Nix/Store.h keeps the declaration).
 mlnix_lower_interface(NixStore lowered/nixstore/HashEq.mlir HashEq)
