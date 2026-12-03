@@ -1,0 +1,15 @@
+x86_64 | 8 threads | Intel(R) Core(TM) i7-6820HK CPU @ 2.70GHz
+  Nix 2.35.4: nix-instantiate (Nix) 2.35.4
+  Lix 2.91.3: nix-instantiate (Lix, like Nix) 2.91.3
+start-up (--eval -E 1), median of 5: Nix 2.35.4 33 ms, Lix 2.91.3 30 ms, mlnix 36 ms, mlnix demand 36 ms
+
+== nixpkgs-73  (5 interleaved rounds, 97 s of a 165 s budget; output sha256 5e8fff662dff; identical output from all: yes)
+   Nix 2.35.4     min  3.78s  median  4.22s   peak RSS   593 MB   cpu 4.41s   thunks 4.8M
+   Lix 2.91.3     min  4.41s  median  4.63s   peak RSS   757 MB   cpu 4.48s   thunks 4.8M
+   mlnix          min  4.27s  median  4.45s   peak RSS  1098 MB
+   mlnix demand   min  3.80s  median  4.10s   peak RSS  1004 MB
+   mlnix / Nix 2.35.4   median x1.05
+   mlnix / Lix 2.91.3   median x0.96
+   mlnix demand / Nix 2.35.4   median x0.97
+   mlnix demand / Lix 2.91.3   median x0.89
+
