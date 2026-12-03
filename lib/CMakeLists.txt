@@ -6,7 +6,6 @@ add_mlir_dialect_library(MLIRNix
   Dialect/KifImport.cpp
   Dialect/KifChase.cpp
   Dialect/KifLean.cpp
-  Dialect/KifTptp.cpp
   Dialect/KifTrikeShed.cpp
   Dialect/SumoDialect.cpp
   Dialect/SonDialect.cpp
@@ -153,6 +152,13 @@ function(mlnix_lower_trikeshed target mlir stem)
   target_sources(${target} PRIVATE ${o})
   set_source_files_properties(${o} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 endfunction()
+# KifTptp.cpp's relation closures (the KB cache's getChildRelations, supers): trikeshed.adjacency and closure, compiled
+# into MLIRKifTptp, its own library: mlnix-opt links MLIRNix, so a kernel lowered by mlnix-opt cannot be a dependency of
+# MLIRNix (CMake's cycle).  --inline --symbol-dce: the helpers are private funcs whose returned buffers would clone otherwise.
+add_library(MLIRKifTptp STATIC Dialect/KifTptp.cpp)
+add_dependencies(MLIRKifTptp MLIRNixOpsIncGen)
+target_link_libraries(MLIRKifTptp PUBLIC MLIRNix MLIRTrikeShed MLIRIR MLIRSupport)
+mlnix_lower_trikeshed(MLIRKifTptp lowered/kif/TptpClosure.mlir TptpClosure --inline --symbol-dce)
 # Composite/Rows.h's row algorithms (findRow, sortRows, uniqueFirst, the union): their own library, linked by every library
 # that includes Rows.h (NixStore here, NixFrontend at its definition; NixEval and the tools through them).
 add_library(CompositeRows STATIC)
