@@ -6,6 +6,7 @@
 
 #include "mlir/IR/BuiltinAttributes.h"
 
+#include <exception>
 #include <math.h>
 #include <unistd.h>
 #include <limits.h>
