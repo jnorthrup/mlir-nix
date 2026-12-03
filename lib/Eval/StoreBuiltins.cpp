@@ -311,6 +311,8 @@ static composite::Text downloadToTemp(std::string_view url, PosPtr pos) {
   try { nixstore::download(url, tmpl); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
   return composite::Text(tmpl);
 }
+/// A fetch's temporary file or tree, deleted however the fetch ends (a store's error, a hash that does not match).
+struct Gone { const char *d; ~Gone() { nixstore::deletePathRecursive(d); } };
 
 // Nix 2.35.4's fetch (primops/fetchTree.cc): url, sha256 and name, each forced at its attribute; the name (else the URL's
 // base name, trailing slashes dropped) is checked before anything is fetched, with a hint for how the call gave it.
@@ -353,29 +355,21 @@ static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, 
     }
   }
   composite::Text file = downloadToTemp(url, pos);
+  Gone fileGone{file.c_str()};
   composite::Text dst;
   nixstore::Store::FetchWrites writes(*st.store);
   if (unpack) {
     char dtmpl[] = "/tmp/mlnix-unpack-XXXXXX";
     if (!mkdtemp(dtmpl)) throw EvalError("cannot create temporary directory", pos);
+    Gone treeGone{dtmpl};
     composite::Text out;
-    int rc = nixstore::runProgram("tar", progArgs("xf", file, "-C", dtmpl), &out);
-    unlink(file.c_str());
-    if (rc != 0) {
-      nixstore::deletePathRecursive(dtmpl);
-      throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
-    }
+    if (nixstore::runProgram("tar", progArgs("xf", file, "-C", dtmpl), &out) != 0) throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
     // Use the single top-level directory if there is one.
     composite::MutableSeries<composite::Text> entries = nixstore::dirNames(dtmpl);
     composite::Text root(dtmpl);
     if (entries.size() == 1 && nixstore::typeOf(composite::cat(root, '/', entries[0])) == 'd') root.put('/').put(entries[0]);
     dst = st.store->addToStore(name, root, method, nixstore::HashAlgo::SHA256, nullptr, {}, expected);
-    nixstore::deletePathRecursive(dtmpl);
-  } else {
-    dst = st.store->addToStore(name, file, method, expected ? expected->algo : nixstore::HashAlgo::SHA256, nullptr, {},
-                               expected);
-    unlink(file.c_str());
-  }
+  } else dst = st.store->addToStore(name, file, method, expected ? expected->algo : nixstore::HashAlgo::SHA256, nullptr, {}, expected);
   st.mkStoreString(v, dst);
 }
 
@@ -442,6 +436,7 @@ static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
     throw EvalError("in pure evaluation mode, 'fetchGit' requires a Git revision", pos);
   char tmpl[] = "/tmp/mlnix-git-XXXXXX";
   if (!mkdtemp(tmpl)) throw EvalError("cannot create temporary directory", pos);
+  Gone gone{tmpl}; // the checkout, however this ends
   composite::Text dir = composite::cat(tmpl, "/checkout");
   composite::Text out;
   composite::MutableSeries<composite::Text> cloneArgs = {"clone", "--quiet"};
@@ -452,14 +447,9 @@ static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
   }
   cloneArgs.append(url.clone());
   cloneArgs.append(dir.clone());
-  if (nixstore::runProgram("git", cloneArgs, &out) != 0) {
-    nixstore::deletePathRecursive(tmpl);
-    throw EvalError(composite::cat("failed to clone '", url, "'"), pos);
-  }
-  if (!rev.empty() && nixstore::runProgram("git", progArgs("-C", dir, "checkout", "--quiet", rev), &out) != 0) {
-    nixstore::deletePathRecursive(tmpl);
+  if (nixstore::runProgram("git", cloneArgs, &out) != 0) throw EvalError(composite::cat("failed to clone '", url, "'"), pos);
+  if (!rev.empty() && nixstore::runProgram("git", progArgs("-C", dir, "checkout", "--quiet", rev), &out) != 0)
     throw EvalError(composite::cat("cannot find Git revision '", rev, "' in '", url, "'"), pos);
-  }
   if (submodules) nixstore::runProgram("git", progArgs("-C", dir, "submodule", "update", "--init", "--recursive", "--quiet"), &out);
   composite::Text headRev;
   nixstore::runProgram("git", progArgs("-C", dir, "rev-parse", "HEAD"), &headRev);
@@ -471,14 +461,8 @@ static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
   nixstore::deletePathRecursive(composite::cat(dir, "/.git"));
   composite::Text dst;
   nixstore::Store::FetchWrites writes(*st.store);
-  try {
-    dst = st.store->addToStore(name, dir);
-  } catch (nixstore::Error &e) {
-    nixstore::deletePathRecursive(tmpl);
-    throw EvalError(e.what(), pos);
-  }
+  try { dst = st.store->addToStore(name, dir); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
   auto [narHash, narSize] = nixstore::hashPath(st.store->toReal(dst));
-  nixstore::deletePathRecursive(tmpl);
   EvalState::BindingsBuilder bb(st);
   st.mkStoreString(bb.alloc(st.s.outPath), dst);
   st.mkString(bb.alloc(st.s.rev), headRev);

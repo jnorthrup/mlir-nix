@@ -27,6 +27,8 @@
 #include <sys/wait.h>
 #include <exception>
 #include <unistd.h>
+#include <sched.h>     // unshare and mount: enterStore, Linux's
+#include <sys/mount.h>
 
 namespace nixstore {
 
@@ -40,6 +42,18 @@ template <class C> composite::MutableSeries<GWin> wins(const C &texts) {
   for (const composite::Text &t : texts) w.append({t.data(), int64_t(t.size())});
   return w;
 }
+#ifdef __linux__
+/// A builder of a chroot store sees it at the logical store directory, as Nix's sandbox does: a user namespace (this
+/// user mapped to itself, so the outputs are its) and a mount namespace in which `real` is bound over `logical`.
+bool enterStore(const composite::Text &real, const composite::Text &logical) {
+  uid_t uid = getuid(); gid_t gid = getgid();
+  if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) return false;
+  auto put = [](const char *f, std::string_view s) { int fd = open(f, O_WRONLY); bool ok = fd >= 0 && write(fd, s.data(), s.size()) == ssize_t(s.size()); if (fd >= 0) close(fd); return ok; };
+  return put("/proc/self/setgroups", "deny") && put("/proc/self/uid_map", composite::cat(uid, ' ', uid, " 1")) &&
+         put("/proc/self/gid_map", composite::cat(gid, ' ', gid, " 1")) && mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) == 0 &&
+         mount(real.c_str(), logical.c_str(), nullptr, MS_BIND | MS_REC, nullptr) == 0;
+}
+#endif
 } // namespace
 
 Store::Store(StoreSettings s) : settings(std::move(s)) {
@@ -591,10 +605,12 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
     return outputs;
   }
   if (settings.readOnly) throw Error(composite::cat("cannot build '", drvPath, "' in read-only mode"));
+#ifndef __linux__ // Linux builds into a chroot store as Nix does, its store mounted at the logical directory (enterStore)
   if (!settings.realRoot.empty())
     throw Error(composite::cat("cannot build '", drvPath, "': the store directory '", settings.storeDir,
                                "' is not physically accessible (chroot store at '", settings.realRoot,
                                "'); use --store-dir with a writable directory to build"));
+#endif
   for (auto &[inDrv, outs] : drv.inputDrvs) {
     auto res = realise(inDrv, visiting);
     for (auto &o : outs)
@@ -719,6 +735,10 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
   pid_t pid = fork();
   if (pid < 0) throw Error("fork failed");
   if (pid == 0) {
+#ifdef __linux__
+    if (!settings.realRoot.empty() && !enterStore(settings.realRoot + settings.storeDir, settings.storeDir))
+      fprintf(stderr, "error: cannot see the chroot store '%s' at '%s' (a user and mount namespace): %s\n", settings.realRoot.c_str(), settings.storeDir.c_str(), strerror(errno)), _exit(127);
+#endif
     if (chdir(top.c_str()) != 0) _exit(127);
     int nul = open("/dev/null", O_RDONLY);
     dup2(nul, 0);
@@ -816,17 +836,14 @@ bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text
   SortedSet live = computeFSClosure(roots, false, true);
   Walk g{this, {}, {}, {}, dryRun, &deleted};
   if (!only) nixstore_ts_gc(&g, wins(valid).data(), valid.size(), wins(live).data(), live.size());
-  for (auto &p : only ? *only : SortedSet()) { // Nix's deleteReferrersClosure: p goes with the paths that refer to it (and a
-    SortedSet group, gone(deleted.begin(), deleted.end()); // derivation with its outputs), all named and none live, or not at all
-    bool ok = true;
+  for (auto &p : only ? *only : SortedSet()) { // Nix's deleteReferrersClosure: p goes with the paths that refer to it,
+    SortedSet group, gone(deleted.begin(), deleted.end()); // all named and none live, or not at all (a derivation's
+    bool ok = true;                                         // outputs are not its referrers: they stay)
     auto visit = [&](auto &self, const composite::Text &q) -> void {
       if (!ok || group.count(q) || gone.count(q)) return;
       if (live.count(q) || !only->count(q)) { ok = false; return; }
       group.insert(q.clone());
-      if (!isValidPath(q)) return;
-      for (auto &r : queryReferrers(q)) self(self, r);
-      if (q.ends_with(".drv"))
-        for (auto &[n, o] : readDerivation(q).outputs) if (isValidPath(o.path) && queryPathInfo(o.path)->deriver == q) self(self, o.path);
+      if (isValidPath(q)) for (auto &r : queryReferrers(q)) self(self, r);
     };
     visit(visit, p);
     if (!ok) throw Error(composite::cat("Cannot delete path '", p, "' since it is still alive. To find out why, use: nix-store --query --roots and nix-store --query --referrers"));
