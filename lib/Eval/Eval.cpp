@@ -41,11 +41,7 @@ namespace nixev {
 const Attr *Bindings::get(Symbol s) const { return cp::findRow(attrs, size_, s); }
 
 /// The union of two flat sorted sets, `y` winning on equal names, as a new flat set of exactly its size.
-/// One pass: the set is allocated with room for both (a name in both is one row, so a few rows may stay unused) and written by unionInto.
-static Bindings *mergeBindings(Arena &alloc, const Bindings *x, const Bindings *y) {
-  // Counted first: the arena never takes back a tail, and an override over a large set shares most of its names (nixpkgs-73: 31 MB of
-  // rows reserved and never written when the room was |x| + |y|).
-  size_t room = cp::unionSize(x->attrs, x->size_, y->attrs, y->size_);
+static Bindings *mergeBindings(Arena &alloc, const Bindings *x, const Bindings *y, size_t room) {
   void *mem = alloc.Allocate(sizeof(Bindings) + room * sizeof(Attr), alignof(Bindings));
   auto *r = new (mem) Bindings();
   r->size_ = uint32_t(cp::unionInto(x->attrs, x->size_, y->attrs, y->size_, r->attrs));
@@ -78,16 +74,41 @@ composite::Frozen<const Attr *> Bindings::lexicographicOrder(const SymbolTable &
   return std::move(v).freeze();  // sorted once, then only read: the handle's cells move into a const Series
 }
 
+// Optional experiment only: no reference-count fields on cells, nodes, sets or frames.
+static const unsigned perceusRows = [] {
+  const char *mode = getenv("MLNIX_PERCEUS_ROWS");
+  return !mode ? 0u : !strcmp(mode, "reuse") ? 2u : !strcmp(mode, "measure") ? 1u : 0u;
+}();
+
 /// `a // b`: the two merged into one flat set, as Nix does.  A set kept as a chain of layers over its base (a `//` that copied nothing)
 /// was measured slower to read than to copy: every lookup walked the chain, a miss a level, and every `//` over a chain walked the base's
 /// rows through it to build its selection (Mac, same outputs: toplevel -2.5%, nixpkgs-73 -7% merged flat; peak memory +5% and +13%).
-Bindings *EvalState::updateAttrs(Bindings *a, Bindings *b) {
+Bindings *EvalState::updateAttrs(Bindings *a, Bindings *b, unsigned owned) {
   // An empty side gives the other set itself, as Nix's `//` does: sets are not written after they are built, and the package set is
   // updated with nothing over a hundred times in a nixpkgs evaluation (each a copy of every row, never freed).
   if (b->size_ == 0) return a;
   if (a->size_ == 0) return b;
   if (statsEnabled) { nUpdMerged++; nUpdTop += a->size_ + b->size_; }
-  return mergeBindings(alloc, a, b);
+  // Count first: allocation only needs the union, not room for both sides.
+  size_t room = cp::unionSize(a->attrs, a->size_, b->attrs, b->size_);
+  if (perceusRows) [[unlikely]] {
+    bool left = (owned & 1) && a != b && room == a->size_, right = (owned & 2) && a != b && room == b->size_;
+    if (statsEnabled) {
+      ++rowReuse.merges;
+      rowReuse.ownLeft += bool(owned & 1); rowReuse.ownRight += bool(owned & 2);
+      rowReuse.fitLeft += left; rowReuse.fitRight += right;
+    }
+    if (perceusRows == 2 && (left || right)) {
+      Bindings *r = right ? b : a; // if all left keys are in the right set, no row changes at all
+      // If all right keys are in the left set, the union's output index never overtakes the left input index.
+      // The existing drain supports overlapping source/destination; the right side is a different storage allocation.
+      if (!right) cp::unionInto(a->attrs, a->size_, b->attrs, b->size_, a->attrs);
+      r->pos = nullptr; // match a freshly allocated nonempty merge; the individual positions move with the rows
+      if (statsEnabled) { ++rowReuse.reused; rowReuse.bytes += sizeof(Bindings) + room * sizeof(Attr); }
+      return r;
+    }
+  }
+  return mergeBindings(alloc, a, b, room);
 }
 
 Bindings *EvalState::allocBindings(size_t n) {
@@ -351,6 +372,10 @@ void EvalState::printStats() {
     else llvm::errs() << llvm::StringRef(room, size_t(w));
   };
   V({sizeof(Attr), attributePositions.size(), attributePositions.capacity() * sizeof(PosPtr)}); out(0);
+  if (perceusRows)
+    llvm::errs() << "== perceus rows: merges=" << rowReuse.merges << " own_left=" << rowReuse.ownLeft
+                 << " own_right=" << rowReuse.ownRight << " fit_left=" << rowReuse.fitLeft << " fit_right=" << rowReuse.fitRight
+                 << " reuse=" << rowReuse.reused << " bytes=" << rowReuse.bytes << '\n';
   V({nFrames, nFrameBytes, nFrameSlots}); out(1);
   if (nFrames) {
     auto mb = [](uint64_t b) { return b / 1048576.0; };
@@ -1882,21 +1907,37 @@ void evalUpdate(EvalState &st, Node *n, Frame *env, Value &out) {
   // operand's own place: Expr::getPos, which is also where a variable is forced)
   Value tl, tr;
   auto u = cast<nd::UpdateOp>(n->def);
+  unsigned owned = 0;
+  const bool track = perceusRows && !(n->flags & Node::kOverrides);
   auto side = [&](unsigned k, Value &t, const char *ctx) -> Value * {
     if (Value *x = k && n->flags & Node::kOverrides ? &st.operand(env, n->operands[1], t) : nullptr) // a rec set's `__overrides`:
       return st.forceAttrs(*x, st.determinePos(*x, nullptr), "while evaluating the `__overrides` attribute"), x; // the set's own attribute, as Nix's ExprAttrs::eval
     auto at = [&] { return nd::posOfWord(uint64_t(k ? u.getRhsPos() : u.getLhsPos())); }; // read off the op only when needed
+    Node *def = n->operands[k];
+    if (track) st.rowReuse.producer = nullptr;
     try {
-      Value *x = &st.operand(env, n->operands[k], t);
+      Value *x = &st.operand(env, def, t);
       if (x->type != VType::Attrs) st.forceAttrs(*x, at(), "");
+      // Promotion proves one use in this frame, not uniqueness of the payload. Only a fresh static set or
+      // a nested update certifying the exact destination can donate. Never infer ownership from a copied Value.
+      if (track && x == &t && def && def->inPlace() && !x->attrs->empty() &&
+          ((def->kind == NodeKind::Attrs && !(def->flags & Node::kDynamic)) ||
+           (def->kind == NodeKind::Update && st.rowReuse.producer == def && st.rowReuse.destination == &t)))
+        owned |= 1u << k;
       return x;
     } catch (EvalError &e) { e.addTrace(at(), cp::Text(ctx)); throw; }
   };
   Value *r = side(1, tr, "in the right operand of the update (//) operator");
   Value *l = side(0, tl, "in the left operand of the update (//) operator");
-  if (l->attrs->empty()) { out = *r; return; }
-  if (r->attrs->empty()) { out = *l; return; }
-  st.mkAttrs(out, st.updateAttrs(l->attrs, r->attrs));
+  // An empty side aliases the other; transfer only the certificate that operand actually had.
+  bool fresh = true;
+  if (l->attrs->empty()) { out = *r; fresh = owned & 2; }
+  else if (r->attrs->empty()) { out = *l; fresh = owned & 1; }
+  else st.mkAttrs(out, st.updateAttrs(l->attrs, r->attrs, owned));
+  if (perceusRows) {
+    st.rowReuse.producer = track && fresh ? n : nullptr;
+    st.rowReuse.destination = &out;
+  }
 }
 
 void evalConcatLists(EvalState &st, Node *n, Frame *env, Value &out) {
