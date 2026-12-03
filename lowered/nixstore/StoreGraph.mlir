@@ -889,18 +889,24 @@ func.func private @sg_isdrv(%p: !llvm.ptr, %n: i64) -> i1 {
 // computeFSClosure: the paths still to visit are a stack of frames (a window array and how many of it are left, the last
 // taken first: the old worklist's pops), the visited set is room 0's windows kept sorted (bisect, then the rows after
 // the place move up one: SortedSet::insert).  A path seen for the first time is inserted, then its references
-// (nixstore_walk_next 0: its info's references, else a cached derivation's) are pushed, then, with includeOutputs and a
-// path ending in ".drv", its valid outputs (nixstore_walk_next 1).  Answers the visited count; room 0 holds them sorted.
-func.func @nixstore_ts_closure(%ctx: !llvm.ptr, %seeds: !llvm.ptr, %ns: i64, %outs: i64) -> i64 {
+// (nixstore_walk_next 0: its info's references, else a cached derivation's) are pushed, then, with includeOutputs (bit 0
+// of flags) and a path ending in ".drv", its valid outputs (nixstore_walk_next 1), then, with includeDerivers (bit 1),
+// its deriver where valid (nixstore_walk_next 4).  Answers the visited count; room 0 holds them sorted.
+func.func @nixstore_ts_closure(%ctx: !llvm.ptr, %seeds: !llvm.ptr, %ns: i64, %flags: i64) -> i64 {
   %zero = arith.constant 0 : i64
   %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+  %four = arith.constant 4 : i64
   %cnt = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
   %fr0 = func.call @nixstore_walk_room(%ctx, %one, %one) : (!llvm.ptr, i64, i64) -> !llvm.ptr
   func.call @sg_put(%fr0, %zero, %seeds, %ns) : (!llvm.ptr, i64, !llvm.ptr, i64) -> ()
   %some = arith.cmpi sgt, %ns, %zero : i64
   %nf0 = arith.select %some, %one, %zero : i64
   %vis0 = func.call @nixstore_walk_room(%ctx, %zero, %one) : (!llvm.ptr, i64, i64) -> !llvm.ptr
-  %wantOuts = arith.cmpi ne, %outs, %zero : i64
+  %ob = arith.andi %flags, %one : i64
+  %db = arith.andi %flags, %two : i64
+  %wantOuts = arith.cmpi ne, %ob, %zero : i64
+  %wantDrv = arith.cmpi ne, %db, %zero : i64
   %r:4 = scf.while (%nv = %zero, %nf = %nf0, %vis = %vis0, %fr = %fr0) : (i64, i64, !llvm.ptr, !llvm.ptr) -> (i64, i64, !llvm.ptr, !llvm.ptr) {
     %more = arith.cmpi sgt, %nf, %zero : i64
     scf.condition(%more) %nv, %nf, %vis, %fr : i64, i64, !llvm.ptr, !llvm.ptr
@@ -959,7 +965,15 @@ func.func @nixstore_ts_closure(%ctx: !llvm.ptr, %seeds: !llvm.ptr, %ns: i64, %ou
       } else {
         scf.yield %pa#0, %pa#1 : i64, !llvm.ptr
       }
-      scf.yield %nv1, %pb#0, %vis2, %pb#1 : i64, i64, !llvm.ptr, !llvm.ptr
+      %pd:2 = scf.if %wantDrv -> (i64, !llvm.ptr) {
+        %dp = func.call @nixstore_walk_next(%ctx, %p, %n, %four, %cnt) : (!llvm.ptr, !llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
+        %dc = llvm.load %cnt : !llvm.ptr -> i64
+        %pe:2 = func.call @sg_push(%ctx, %pb#1, %pb#0, %dp, %dc) : (!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, i64) -> (i64, !llvm.ptr)
+        scf.yield %pe#0, %pe#1 : i64, !llvm.ptr
+      } else {
+        scf.yield %pb#0, %pb#1 : i64, !llvm.ptr
+      }
+      scf.yield %nv1, %pd#0, %vis2, %pd#1 : i64, i64, !llvm.ptr, !llvm.ptr
     }
     scf.yield %res#0, %res#1, %res#2, %res#3 : i64, i64, !llvm.ptr, !llvm.ptr
   }

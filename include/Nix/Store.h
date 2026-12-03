@@ -396,8 +396,9 @@ struct Store {
   bool takeLater(std::string_view drvPath, SortedMap<Hash> &out);
   LaterHashes *later = nullptr; // the hasher thread's too: never freed, as the thread may still wait on it when the process ends
 
-  SortedSet computeFSClosure(const SortedSet &paths,
-                                         bool includeOutputs = false);
+  /// The paths and everything they refer to; with includeOutputs a derivation's valid outputs too, with includeDerivers
+  /// a path's deriver where it is valid (Nix's computeFSClosure flags; the GC uses Nix's defaults: derivers, not outputs).
+  SortedSet computeFSClosure(const SortedSet &paths, bool includeOutputs = false, bool includeDerivers = false);
 
   /// Realise derivation outputs (building as necessary).  Returns the output
   /// paths by name.

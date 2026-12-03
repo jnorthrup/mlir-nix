@@ -485,21 +485,22 @@ GWin *nixstore_walk_room(Walk *c, int64_t which, int64_t need) {
   if (c->room[which].size() < need) c->room[which].resize(size_t(need) * 2);
   return c->room[which].data();
 }
-/// which 0: the path's info's references, else a cached derivation's; 1: a derivation's valid outputs; 2: the info's references.
+/// which 0: the path's info's references, else a cached derivation's; 1: a derivation's valid outputs; 2: the info's references;
+/// 4: the path's deriver, where it is valid.
 const GWin *nixstore_walk_next(Walk *c, const char *p, int64_t n, int64_t which, int64_t *count) {
   std::string_view path(p, size_t(n));
   composite::MutableSeries<GWin> &w = c->got[c->got.append(composite::MutableSeries<GWin>())];
-  if (which == 3) { // gc_fast's first pass: a read that fails is count -1; the GC then keeps the rounds that read on demand
-    composite::Maybe<PathInfo> info;
-    try { info = c->st->queryPathInfo(path); } catch (...) { *count = -1; return nullptr; }
-    if (info) w = wins(c->sets[c->sets.append(composite::mv(info->references))]);
+  composite::Maybe<PathInfo> info; // which 3 (gc_fast's first pass): a read that fails is count -1, and the GC then keeps the rounds that read on demand
+  if (which != 1) try { info = c->st->queryPathInfo(path); } catch (...) { if (which != 3) throw; *count = -1; return nullptr; }
+  if (which == 4) {
+    if (info && !info->deriver.empty() && c->st->isValidPath(info->deriver)) w = wins(c->sets[c->sets.append(SortedSet::of(info->deriver))]);
   } else if (which == 1) {
     try {
       for (auto &[name, o] : c->st->readDerivation(path).outputs)
         if (!o.path.empty() && c->st->isValidPath(o.path)) w.append({o.path.data(), int64_t(o.path.size())});
     } catch (Error &) {
     }
-  } else if (auto info = c->st->queryPathInfo(path)) {
+  } else if (info) {
     w = wins(c->sets[c->sets.append(composite::mv(info->references))]);
   } else if (Store::DrvRecord *rec = which == 0 ? c->st->drvAt(path) : nullptr) {
     w = drvRefs(rec->drv);
@@ -514,9 +515,9 @@ void nixstore_walk_gone(Walk *c, const char *p, int64_t n) {
 }
 }
 
-SortedSet Store::computeFSClosure(const SortedSet &paths, bool includeOutputs) {
+SortedSet Store::computeFSClosure(const SortedSet &paths, bool includeOutputs, bool includeDerivers) {
   Walk c{this};
-  int64_t n = nixstore_ts_closure(&c, wins(paths).data(), paths.size(), includeOutputs);
+  int64_t n = nixstore_ts_closure(&c, wins(paths).data(), paths.size(), int64_t(includeOutputs) | int64_t(includeDerivers) << 1);
   SortedSet res;
   for (uint32_t i = 0; i < n; i++) res.rows.append(composite::Text(c.room[0][i].p, size_t(c.room[0][i].n)));
   return res;
@@ -814,7 +815,8 @@ bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text
   };
   scanRoots(scanRoots, settings.stateDir + "/gcroots");
   composite::MutableSeries<composite::Text> valid = allValidPaths(); // before the closure: the list makes the index hold the directory, and the closure's infos are read from it
-  SortedSet live = computeFSClosure(roots, true);
+  // Live: the roots' closure with Nix's defaults, gc-keep-derivations (a live path's deriver is live) and not gc-keep-outputs.
+  SortedSet live = computeFSClosure(roots, false, true);
   Walk g{this, {}, {}, {}, dryRun, &deleted};
   nixstore_ts_gc(&g, wins(valid).data(), valid.size(), wins(live).data(), live.size());
   return true;
