@@ -862,8 +862,10 @@ struct FlEvent { uint64_t at; uint32_t sz, delay, v; };
 struct FlProbe {
   uint64_t deadAtExit[2] = {}, deadAtExitBytes[2] = {}, heldAtExit[2] = {}, heldAtExitBytes[2] = {};
   uint64_t late[2] = {}, lateBytes[2] = {}, reuse[2] = {}, reuseBytes[2] = {};
+  uint64_t earlyReuse[2] = {}, earlyReuseBytes[2] = {}, capturesAfter[2] = {}, pinsAfter[2] = {};
   uint64_t pinnedAtExit = 0, exitsThrown = 0, exitClock = 0, unrefErr = 0;
   uint64_t pool[2][256] = {};        // reclaimed frames not yet taken by a same-size allocation, by slot count
+  uint64_t earlyPool[2][256] = {};   // same allocation trace, but excludes donations after the exit
   uint64_t delayLog2[2][40] = {};    // post-exit reclaims by how many exits passed (log2 buckets)
   cp::MutableSeries<FlEvent> events; // post-exit reclaims, for the timeline
   cp::MutableSeries<Frame *> held;   // frames held at their exit (for the never-reclaimed count)
@@ -874,9 +876,19 @@ FlProbe fl;
 /// A thunk (or, pinned, a closure) now refers to this frame.  A frame on the stack (a stackable body's) has no such words: the cells a
 /// primop of the body is given over it are forced before the primop returns (nix.strict), so none outlives the call.
 void EvalState::markCaptured(Frame *f) {
-  if (f->info->stackable != 1) { uint64_t *w = frameWords(f); ++w[1]; ++w[2]; }
+  if (f->info->stackable != 1) {
+    uint64_t *w = frameWords(f);
+    for (unsigned v = 0; v < 2; ++v) if (w[0] & kRecl[v]) ++fl.capturesAfter[v];
+    ++w[1]; ++w[2];
+  }
 }
-void EvalState::markPinned(Frame *f) { if (f->info->stackable != 1) frameWords(f)[0] |= kPinned; }
+void EvalState::markPinned(Frame *f) {
+  if (f->info->stackable != 1) {
+    uint64_t *w = frameWords(f);
+    for (unsigned v = 0; v < 2; ++v) if (w[0] & kRecl[v]) ++fl.pinsAfter[v];
+    w[0] |= kPinned;
+  }
+}
 
 /// A reclaim (proxy or opt) happens when a frame has exited, is not pinned, and its count reaches zero: after the exit it is the final
 /// forcing of its last tracked thunk.  Reclaimed frames enter the same-size pool of their variant.
@@ -884,7 +896,11 @@ static void flReclaimed(Frame *f, uint64_t *w, unsigned v, uint64_t at, bool atE
   uint64_t sz = sizeof(Frame) + f->info->numSlots * sizeof(Value *);
   w[0] |= kRecl[v];
   if (f->info->numSlots < 256) ++fl.pool[v][f->info->numSlots];
-  if (atExit) { ++fl.deadAtExit[v]; fl.deadAtExitBytes[v] += sz; return; }
+  if (atExit) {
+    if (f->info->numSlots < 256) ++fl.earlyPool[v][f->info->numSlots];
+    ++fl.deadAtExit[v]; fl.deadAtExitBytes[v] += sz;
+    return;
+  }
   uint64_t delay = fl.exitClock - w[3];
   ++fl.late[v]; fl.lateBytes[v] += sz;
   unsigned b = 0;
@@ -954,8 +970,11 @@ void EvalState::statEvalFrame(Frame *f, Node *res, Value &out, PosPtr pos) {
 /// Simulated same-size reuse (an upper bound: every reclaim is free, and the pool is exact at its time): an allocation takes a reclaimed
 /// frame of its size if one is in the pool.
 static void flAlloc(uint32_t slots, uint64_t sz) {
-  for (unsigned v = 0; v < 2; ++v)
-    if (slots < 256 && fl.pool[v][slots]) { --fl.pool[v][slots]; ++fl.reuse[v]; fl.reuseBytes[v] += sz; }
+  if (slots >= 256) return;
+  for (unsigned v = 0; v < 2; ++v) {
+    if (fl.pool[v][slots]) { --fl.pool[v][slots]; ++fl.reuse[v]; fl.reuseBytes[v] += sz; }
+    if (fl.earlyPool[v][slots]) { --fl.earlyPool[v][slots]; ++fl.earlyReuse[v]; fl.earlyReuseBytes[v] += sz; }
+  }
 }
 
 /// MLNIX_STATS: the frame-lifetime probe's lines (stderr, after the return counters).  Shares are of the arena's frame bytes.
@@ -970,13 +989,17 @@ static void printFrameLife(uint64_t returns, uint64_t frames, uint64_t frameByte
   emit("FRAMELIFE exits returned=%llu thrown=%llu pinned-at-exit=%llu arena-frame-KB=%.1f\n", (unsigned long long)returns,
        (unsigned long long)fl.exitsThrown, (unsigned long long)fl.pinnedAtExit, mb(frameBytes));
   // Never reclaimed: an exited frame, held at its exit or later, that no reclaim (or, pinned, nothing) freed by the end of the run.
-  uint64_t never[2] = {}, neverBytes[2] = {}, neverPinned[2] = {}, decile[2][10] = {};
+  uint64_t never[2] = {}, neverBytes[2] = {}, neverPinned[2] = {}, pinnedZero[2] = {}, unexplained[2] = {}, decile[2][10] = {};
   for (size_t i = 0; i < fl.held.size(); ++i) {
     Frame *f = fl.held.data()[i];
     uint64_t *w = frameWords(f);
     uint64_t sz = sizeof(Frame) + f->info->numSlots * sizeof(Value *);
-    for (unsigned v = 0; v < 2; ++v)
-      if (!(w[0] & kRecl[v]) && w[1 + v]) { ++never[v]; neverBytes[v] += sz; neverPinned[v] += (w[0] & kPinned) != 0; }
+    for (unsigned v = 0; v < 2; ++v) {
+      if (w[0] & kRecl[v]) continue;
+      if (w[1 + v]) { ++never[v]; neverBytes[v] += sz; neverPinned[v] += (w[0] & kPinned) != 0; }
+      else if (w[0] & kPinned) ++pinnedZero[v];
+      else ++unexplained[v];
+    }
   }
   for (size_t i = 0; i < fl.events.size(); ++i) {
     const FlEvent &e = fl.events.data()[i];
@@ -998,6 +1021,12 @@ static void printFrameLife(uint64_t returns, uint64_t frames, uint64_t frameByte
     for (unsigned b = 0; b < 40; ++b)
       if (fl.delayLog2[v][b]) emit(" %u:%llu", b, (unsigned long long)fl.delayLog2[v][b]);
     emit("\n");
+    emit("FRAMEAUDIT %s early-only=%llu early-bytes=%llu marginal-late=%llu marginal-bytes=%llu pinned-zero-held=%llu"
+         " unexplained-held=%llu captures-after-reclaim=%llu pins-after-reclaim=%llu\n", name[v],
+         (unsigned long long)fl.earlyReuse[v], (unsigned long long)fl.earlyReuseBytes[v],
+         (unsigned long long)(fl.reuse[v] - fl.earlyReuse[v]), (unsigned long long)(fl.reuseBytes[v] - fl.earlyReuseBytes[v]),
+         (unsigned long long)pinnedZero[v], (unsigned long long)unexplained[v],
+         (unsigned long long)fl.capturesAfter[v], (unsigned long long)fl.pinsAfter[v]);
   }
   emit("FRAMELIFE forced-thunks-ended-in-EvalError (any arena frame's thunk; a chain counts each link)=%llu\n", (unsigned long long)fl.unrefErr);
 }
