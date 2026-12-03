@@ -10,6 +10,10 @@
 #include "Nix/Os.h"
 #include "Nix/Store.h"
 
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+
 namespace nixstore {
 
 extern "C" {
@@ -34,8 +38,21 @@ composite::Maybe<HashAlgo> parseHashAlgo(std::string_view s) { int64_t a = nixst
 HashSink::HashSink(HashAlgo a) : algo(a) { nixstore_hs_init(this); }
 void HashSink::update(std::string_view data) { nixstore_hs_update(this, data.data(), data.size()); }
 Hash HashSink::finish() { Hash h; nixstore_hs_finish(this, &h); return h; }
+// Kept from master (feaae5d): Hash::operator< orders by algorithm, then by the digest's bytes.
+bool Hash::operator<(const Hash &o) const {
+  if (algo != o.algo) return algo < o.algo;
+  return memcmp(bytes, o.bytes, size()) < 0;
+}
+
 Hash hashString(HashAlgo a, std::string_view s) { Hash h; nixstore_ts_hashstring(int64_t(a), s.data(), s.size(), &h); return h; }
-Hash hashFile(HashAlgo a, std::string_view path) { Hash h; composite::Text e; if (nixstore_ts_hashfile(int64_t(a), nixsys::CStr(path), path.size(), &h, &e)) throw Error(e); return h; }
+Hash hashFile(HashAlgo a, std::string_view path) {
+  Hash h;
+  composite::Text e;
+  if (!nixstore_ts_hashfile(int64_t(a), nixsys::CStr(path), path.size(), &h, &e)) return h;
+  // master's wording for a file that is not there (readChunks' ENOENT: the path as given); the entry words the rest
+  if (access(nixsys::CStr(path), F_OK) != 0 && errno == ENOENT) throw Error(composite::cat("path '", path, "' does not exist"));
+  throw Error(e);
+}
 composite::Text Hash::to_string(HashFormat f, bool includeAlgo) const { composite::Text s; nixstore_ts_hashtext(this, int64_t(f), includeAlgo, &s); return s; }
 Hash parseHash(std::string_view s, composite::Maybe<HashAlgo> algo) { Hash h; composite::Text e; if (nixstore_ts_hashparse(s.data(), s.size(), algo ? int64_t(*algo) : -1, &h, &e)) throw Error(e); return h; }
 Hash parseHashAllowEmpty(std::string_view s, composite::Maybe<HashAlgo> algo, composite::Text *warning) { Hash h; composite::Text e; if (nixstore_ts_hashparse0(s.data(), s.size(), algo ? int64_t(*algo) : -1, &h, warning, &e)) throw Error(e); return h; }

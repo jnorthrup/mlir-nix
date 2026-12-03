@@ -193,20 +193,6 @@ struct Prehash {
 /// The trees by root, filtered or not; built before the helper starts and only read after, so the tries need no lock.
 composite::Patricia<Prehash *> *prehashes = nullptr; // [2]
 
-char typeOf(std::string_view path) {
-  struct stat st;
-  if (lstat(nixsys::CStr(path), &st) != 0) return 0;
-  return S_ISREG(st.st_mode) ? 'r' : S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 's' : 'u';
-}
-std::string_view typeName(char t) {
-  switch (t) {
-  case 'r': return "regular";
-  case 'd': return "directory";
-  case 's': return "symlink";
-  case 'u': return "unknown";
-  default: return {}; // the filter finds it itself
-  }
-}
 
 /// A tree being hashed is waited for here (the evaluator asks for one now and then): the helper signals after each tree it finishes.
 nixsys::Lock prehashLock;
@@ -227,6 +213,21 @@ Prehash *takePrehash(std::string_view path, bool filtered) {
   return p->ok ? p : nullptr;
 }
 } // namespace
+
+char typeOf(std::string_view path) {
+  struct stat st;
+  if (lstat(nixsys::CStr(path), &st) != 0) return 0;
+  return S_ISREG(st.st_mode) ? 'r' : S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 's' : 'u';
+}
+std::string_view typeName(char t) {
+  switch (t) {
+  case 'r': return "regular";
+  case 'd': return "directory";
+  case 's': return "symlink";
+  case 'u': return "unknown";
+  default: return {}; // the filter finds it itself
+  }
+}
 
 void startPrehash() {
   if (prehashes || nixprefetch::replayHashes.empty()) return;
@@ -369,7 +370,14 @@ void nixstore_tx_storehash(const char *p, int64_t n, composite::Text *out);
 }
 static_assert(sizeof(composite::Text) == 16 && offsetof(composite::Growable<char>, n) == 8, "a set's rows as StorePathOps.mlir reads them");
 
-void checkName(std::string_view name) { composite::Text e; if (nixstore_ts_namecheck(name.data(), name.size(), &e)) throw Error(e); }
+// master's wording with a path: a path already made is refused by its name, as Nix's StorePath refuses it
+// ("path '<hash>-<name>' is not a valid store path: " in front of the name's message)
+void checkName(std::string_view name, std::string_view path) {
+  composite::Text e;
+  if (!nixstore_ts_namecheck(name.data(), name.size(), &e)) return;
+  if (path.empty()) throw Error(e);
+  throw Error(composite::cat("path '", path, "' is not a valid store path: ", e));
+}
 composite::Text makeStorePath(std::string_view storeDir, std::string_view type, const Hash &hash, std::string_view name) {
   composite::Text s; if (nixstore_ts_makestorepath(storeDir.data(), storeDir.size(), type.data(), type.size(), &hash, name.data(), name.size(), &s)) throw Error(s); return s;
 }
