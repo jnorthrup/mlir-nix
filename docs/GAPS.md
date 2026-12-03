@@ -1879,3 +1879,6 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   empty run, keys and order the same buffer, 24 keys refused with the output untouched, unequal lengths refused) prints
   0 on the Mac and passes on Kali (mlir 63/0 there, 7 RUN lines skipped).  C++ 22,217 -> 22,204 (`--base HEAD`, every
   file tracked), so 22,216 -> 22,204 since pass 61.
+- Committed as two: 9a9cab9 holds the removal of ClusterRuntime.cpp alone (a `git add` that named the removed path
+  failed, and the other files stayed unstaged), so that commit by itself does not configure; c5524ae has the rest.  The
+  history is kept as it is (no amend): build either the second or neither.
