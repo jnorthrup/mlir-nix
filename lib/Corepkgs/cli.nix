@@ -25,7 +25,7 @@ let
     "--no-warn-dirty" "--offline" "-v" "--verbose" "--debug" ];
   ignored1 = [ "--extra-experimental-features" "--experimental-features" "--log-format" "-j" "--max-jobs" "--cores" ];
   kept0 = [ "--raw" "--json" "--strict" "--show-trace" ];
-  kept1 = [ "-o" "--out-link" "-I" "--store" "--system" "--apply" ];
+  kept1 = [ "-o" "--out-link" "-I" "--store" "--store-dir" "--system" "--apply" ];
   kept2 = [ "--arg" "--argstr" "--option" ];
   arity = a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" ]) then 1 else if elem a kept2 then 2 else 0;
   # Nix's usage error: its words, then "Try 'nix --help'", status 1 (mlnix's __usage prints them)
@@ -41,6 +41,7 @@ let
       else if a == "--no-substitute" then parse cmd (acc // { noSubstitute = true; kept = acc.kept ++ [ a ]; }) r
       else if a == "--no-link" then parse cmd (acc // { kept = acc.kept ++ [ "--no-out-link" ]; }) r
       else if a == "--impure" then parse cmd (acc // { impure = true; }) r
+      else if a == "-r" || a == "--recursive" then parse cmd (acc // { recursive = true; }) r
       else if elem a ignored then parse cmd acc r
       else if elem a ignored1 then parse cmd acc (tail r)
       else if elem a kept0 then parse cmd (acc // { kept = acc.kept ++ [ a ]; }) r
@@ -51,7 +52,7 @@ let
       else if a == "--profile" then parse cmd (acc // { profile = head r; }) (tail r)
       else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
       else parse cmd (acc // { positional = acc.positional ++ [ a ]; }) r;
-  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; noSubstitute = false; impure = false; positional = [ ]; } xs;
+  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
   # the command: the first argument that is neither an option nor an option's argument; the options before it go after it
   splitCommand = pre: xs:
     if xs == [ ] then usageError "no subcommand specified"
@@ -202,7 +203,13 @@ let
       procExec { prog = "${storeReal out}/bin/${d.meta.mainProgram or d.pname or (builtins.parseDrvName d.name).name}"; args = p.after; }
     else if cmd == "profile" then
       (if rest == [ ] then throw "a subcommand of 'nix profile' is required: add, list, remove" else profile (head rest) (tail rest))
-    else if cmd == "derivation" || cmd == "hash" || cmd == "store" then procExec { prog = self; args = [ cmd ] ++ rest; }
+    else if cmd == "derivation" then
+      (if rest == [ ] || head rest != "show" then usageError "'nix derivation' requires a sub-command: show"
+      else
+        let p = parsed "derivation show" (tail rest); list = xs: "[ ${concatStringsSep " " (map quote xs)} ]"; in
+        procExec { prog = self; args = [ "eval" "--raw" "--read-write-mode" ] ++ p.kept ++ [ "-E"
+          "(import <nix/derivation-show.nix>) { args = ${list (if p.positional == [ ] then [ "." ] else p.positional)}; recursive = ${if p.recursive then "true" else "false"}; storeArgs = ${list p.kept}; cwd = ${quote (toString cwd)}; }" ]; })
+    else if cmd == "hash" || cmd == "store" then procExec { prog = self; args = [ cmd ] ++ rest; }
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 in

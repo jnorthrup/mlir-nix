@@ -753,26 +753,6 @@ int cmdHash(int argc, char **argv, int start) {
   return 0;
 }
 
-int cmdDerivationShow(int argc, char **argv, int start) {
-  Options o;
-  composite::MutableSeries<composite::Text> args;
-  eachArg(o, argc, argv, start, [&](auto a, int &) { args.append(composite::Text(a)); });
-  finishOptions(o);
-  nixstore::Store store(o.store);
-  nixsys::toStdout("{"); // a derivation at a time, as it was: one that cannot be read leaves the ones before it on standard output
-  bool first = true;
-  for (auto &a : args) {
-    composite::Text p = nixstore::isInStore(store.storeDir(), a) ? a.clone() : absPath(a);
-    const auto &d = store.readDerivation(p);
-    composite::Text j = nixstore::derivationToJSON(store.storeDir(), p, d);
-    nixsys::toStdout(first ? "" : ",");
-    nixsys::toStdout(j.data() + 1, uint32_t(j.size() - 2));
-    first = false;
-  }
-  nixsys::toStdout("}\n");
-  return 0;
-}
-
 extern "C" int64_t mlnix_ts_help(char *into, int64_t cap);
 void printHelp() { nixsys::toStdout(drained(mlnix_ts_help)); }
 
@@ -827,7 +807,6 @@ int realMain(int argc, char **argv) {
   }
   if (cmd == "store") return cmdStore(argc, argv, 2);
   if (cmd == "hash") return cmdHash(argc, argv, 2);
-  if (cmd == "derivation") return argc < 3 || std::string_view(argv[2]) != "show" ? usage("expected 'mlnix derivation show DRV...'"), 1 : cmdDerivationShow(argc, argv, 3);
   usage(composite::cat("unknown command '", cmd, "'"));
 }
 

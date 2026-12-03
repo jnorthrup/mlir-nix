@@ -755,7 +755,8 @@ static void registerBoundary(EvalState &S) {
   S.addPrimOp("cryptoVerify", [](EvalState &st, A args, Value &v, PosPtr pos) {
     st.mkBool(v, nixstore::ed25519VerifyBase64(pathArg(st, *args[0], "sig", pos), pathArg(st, *args[0], "message", pos), pathArg(st, *args[0], "key", pos)));
   });
-  // storeDerivation DRVPATH: the derivation as `nix derivation show` prints it (JSON), from this evaluation's own record of it.
+  // storeDerivation DRVPATH: the derivation's record as JSON (the pre-2.33 `nix derivation show` format: <nix/derivation-show.nix>
+  // reshapes it to 2.35's), from this evaluation's own record of it.
   S.addPrimOp("storeDerivation", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text drvPath(st.forceStringNoCtx(*args[0], pos));
     st.mkString(v, nixstore::derivationToJSON(st.store->storeDir(), drvPath, st.store->readDerivation(drvPath)));

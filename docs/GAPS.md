@@ -104,6 +104,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B75 | mlnix builds into a chroot store (`--store ROOT`), as Nix does by building in a sandbox whose /nix/store is ROOT's | pass 71: `nix-store --store ROOT -r DRV` builds with Nix; mlnix refuses ("the store directory '/nix/store' is not physically accessible (chroot store ...)"): 7 of store-forms.sh's 37 forms (the queries of a built output, realise) differ for that alone | store-forms.sh with the build done on both sides | open: needs a build sandbox (mount namespace on Linux) that mlnix does not have |
 | B76 | `nix eval` (the new CLI, lib/Corepkgs/cli.nix) as Nix 2.35.4's: its printer, -f/--file, --apply, options before the command, pure --expr, and its usage errors | pass 72, Kali against Nix 2.35.4 with nix-command and flakes on (scratch gaps/p49/neweval-forms.sh, 50 forms): 24/50.  `-f`, `--apply` and `--extra-experimental-features` were refused ("unsupported option"), an option before the command was taken for the command, `path:./rel` was not resolved, the printer was nix-instantiate's (<LAMBDA>, a derivation as its attributes, a nested throw fatal where Nix prints «error: ...»), `--expr` ran impure, every error carried cli.nix's own frames | neweval-forms.sh | **closed** (pass 72): 54/59 (forms added for pure mode); left: --version's "(mlnix)" by design and B77's four |
 | B77 | pure evaluation forbids what Nix's forbids: an absolute path outside the store read, imported or tested (`access to absolute path '...' is forbidden in pure evaluation mode`) | pass 72: under `nix eval --expr` (pure, as Nix's) mlnix reads /etc/hostname, imports ./f.nix, answers pathExists /etc true; Nix refuses the first two and answers false | neweval-forms.sh's pure forms (4) | **closed** (pass 73): realisePath refuses outside Nix's allowed set (corepkgs; a realised context's closure); pathExists false; neweval-forms 58/59 |
+| B78 | `nix derivation show` prints Nix 2.35.4's derivation JSON (version 4) for the forms Nix takes (several paths, -r, an output by its deriver, an installable), with Nix's errors | pass 74, Kali against Nix 2.35.4 (scratch gaps/p49/drvshow-forms.sh, 8 derivations: input-addressed, multiple outputs with a source and a derivation input, fixed flat and recursive, structured attributes, passAsFile, every env value kind, an output dependency): 0/8.  mlnix printed the pre-2.33 format (paths as keys at the top, inputDrvs/inputSrcs, outputs with hashAlgo "r:sha256" and a hex hash, no version); it took no -r, no output path, no installable | drvshow-forms.sh | **closed** (pass 74): 8/8 byte-identical, the argument forms 6/7 (the seventh needs mlnix to build into a chroot store: B75; on a store mlnix can build into the output form equals the .drv form) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2055,3 +2056,27 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Paid: SonDialect's and KifLean's two JSON string escapes are llvm::json's (`os << json::Value(...)`): the son-export
   of every test/mlir/son-*.mlir byte-identical, the Lean export of test/kif's certify cases (66,297 bytes) and of a
   file with a control character and a quote byte-identical.  C++ 22,190 -> 22,179.
+
+### Pass 74 (2026-12-03, from `1dba50b`): `nix derivation show` as Nix 2.35.4's (B78)
+
+- Found by a probe set against Kali's Nix 2.35.4 (scratch gaps/p49/drvshow-forms.sh: the same 8 derivations
+  instantiated by each into its own chroot store, the output compared byte for byte): 0/8.  Nix 2.33 changed the
+  command's JSON (version 4: `{"derivations": {BASE.drv: ...}, "version": 4}`, store paths by base name, inputs as
+  `{drvs, srcs}`, a fixed output's hash in SRI with its method `flat`/`nar`/`text`, structured attributes beside the
+  environment); mlnix still printed the old one.  It also took no `-r`, no output path (Nix shows its deriver's
+  derivation) and no installable.
+- Done: `nix derivation show` is lib/Corepkgs/derivation-show.nix (new, embedded as <nix/derivation-show.nix>), run by
+  cli.nix through `mlnix eval --raw` with the command's store options: each argument resolved as Nix's installable (a
+  .drv; an output by `nix-store -q --deriver`, refused in Nix's words when it has none; a store path not there, "is not
+  a valid store path"; a flake reference by installable.nix), `-r` the closure over inputs.drvs, the record of
+  builtins.storeDerivation (mlnix's own, the old format, which substitute.nix also reads) reshaped and printed by
+  builtins.toJSON (sorted keys, compact: Nix's nlohmann output).  convertHash gives the SRI hash.  tools/mlnix.cpp's
+  cmdDerivationShow, the old printer, is gone; formatError hides the frames of every mlnix-own corepkg (not Nix's own
+  fetchurl.nix and derivation-internal.nix), and cli.nix passes --store-dir through.
+- Measured: drvshow-forms.sh 8/8 byte-identical; the argument forms 6/7 (several paths at once, -r, --recursive, a
+  source with no deriver, a path not there, a .drv and -r mixed); the seventh, an output path, needs the output built
+  on mlnix's chroot store, which is B75; on the Mac, where mlnix builds into a --store-dir, the output form prints
+  exactly what the .drv form does.  neweval-forms 58/59, store-forms 30/37, gc-ab2 3/3, hash-forms 51/53,
+  version-forms 10/10, cli-forms 72/72 still; the language suite exact 488/488 on both schedules, mlir 64/0; Mac gate
+  unchanged.
+- C++ 22,179 -> 22,159 (cmdDerivationShow gone).

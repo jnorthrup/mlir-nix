@@ -2845,9 +2845,10 @@ static cp::Text errorText(const cp::MutableSeries<ErrRec> &rs) {
 cp::Text formatError(EvalState *state, const EvalError &e) {
   // The header, every trace outermost first, the note that traces were cut, then the error; each position's source is
   // read here and kept for the call.  mlnix's own corepkgs stand for Nix's C++ (the nix command, installables, flakes,
-  // the substituter): no frame of theirs is shown and an error raised in them has no position, as Nix's C++ has none.
+  // the substituter, derivation show): no frame of theirs is shown and an error raised in them has no position, as Nix's
+  // C++ has none.  Nix's own corepkgs (fetchurl.nix, derivation-internal.nix) show theirs, as in Nix.
   auto own = [](const cp::Maybe<nd::SrcPos> &f) {
-    return f && (f->file == "<nix/cli.nix>" || f->file == "<nix/installable.nix>" || f->file == "<nix/flake.nix>" || f->file == "<nix/substitute.nix>");
+    return f && f->file.starts_with("<nix/") && f->file != "<nix/fetchurl.nix>" && f->file != "<nix/derivation-internal.nix>";
   };
   cp::MutableSeries<const Trace *> ts; // the frames shown, outermost first
   cp::MutableSeries<cp::Maybe<nd::SrcPos>> at;
