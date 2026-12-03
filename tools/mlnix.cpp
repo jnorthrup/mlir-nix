@@ -465,10 +465,10 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
       NixStringContext ctx;
       installNr++;
       if (o.evalOnly) {
-        Value vRes, applied;
+        Value vRes, applied, &arg = *st.allocValue(); // --apply's argument on the heap: its result may keep it (v: { x = v; })
         if (autoArgs.empty()) vRes = v;
         else st.autoCallFunction(autoArgs, v, vRes);
-        if (!o.apply.empty()) st.callFunction(*handleParsed(o.apply.clone(), nixsys::cwd(), "«string»", ""), vRes, applied, nullptr), vRes = applied, st.forceValue(vRes);
+        if (!o.apply.empty()) arg = vRes, st.callFunction(*handleParsed(o.apply.clone(), nixsys::cwd(), "«string»", ""), arg, applied, nullptr), vRes = applied, st.forceValue(vRes);
         if (o.raw) {
           composite::Text raw;
           try { raw = st.coerceToString(vRes, ctx, false, true); }

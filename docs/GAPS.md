@@ -115,6 +115,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B86 | `nix copy` between local stores as Nix 2.35.4's: closures references first, its lines, -o, --no-recursive, its errors; a path is registered only with its references valid | pass 83, Kali against Nix 2.35.4 (scratch gaps/p49/copy-forms.sh: 15 forms, each side with its own pair of chroot stores, the destination's valid paths and files compared): 0/15 at 77e2d30, `nix copy` was "not a recognised command"; and storeImportNar registered a path whose references were missing, and `nix-store -q -R` of an invalid path answered it as its own closure | copy-forms.sh, test/mlir/nix-copy.mlir | **closed** (pass 83): 14/15; the one left: after refusing a path, Nix leaves its restored files and a .lock unregistered in the destination's store directory, mlnix checks first and writes nothing (kept: no store query sees them) |
 | B87 | `nix edit` as Nix 2.35.4's: meta.position, $EDITOR (+LINE for emacs/nano/vim/kak), pure evaluation's refusal, its errors | pass 84, Kali against Nix 2.35.4 (scratch gaps/p49/edit-forms.sh: 25 forms, EDITOR a script that prints its arguments; evaluation only): 0/25 at dc9c9d9, `nix edit` was "not a recognised command" | edit-forms.sh, test/mlir/nix-edit.mlir | **closed** (pass 84): 25/25 |
 | B88 | `nix registry` (add, remove, list, resolve, --registry FILE) as Nix 2.35.4's, and indirect flake references resolved through the user registry | pass 85, Kali against Nix 2.35.4 (scratch gaps/p49/registry-forms.sh: 22 forms, each side its own HOME and XDG_CONFIG_HOME, the global registry off by `flake-registry =`; the registry file's text compared too): 0/20 at dd19333 (the set then had 20 forms), `nix registry` was "not a recognised command" and `mine#attr` resolved only the built-in defaults | registry-forms.sh, test/mlir/nix-registry.mlir | **closed** (pass 85); `nix registry pin` left (it locks a flake: needs fetchTree's locking for every input type) |
+| B89 | `nix search` as Nix 2.35.4's: the walk (packages, legacyPackages with recurseForDerivations, an attribute path, -f/--expr), POSIX extended case-insensitive regexes and -e, Nix's highlighting, --json, the "evaluating" lines; and `mlnix eval --apply` whose function keeps its argument | pass 86, Kali against Nix 2.35.4 (scratch gaps/p49/search-forms.sh: 26 forms; evaluation only): 0/26 at 069fb25, `nix search` was "not a recognised command"; the --apply bug (found by search's -f path: `--apply 'v: { s = v.a; }'` read v from the result being built, infinite recursion or a wrong attribute) is in HEAD's tools/mlnix.cpp | search-forms.sh, test/mlir/nix-search.mlir | **closed** (pass 86): 25/26; left: an invalid regex's message is boost's in Nix ("Unmatched marking parenthesis ( or \\(. ..."), mlnix's says "invalid regular expression" (kept: each engine words its own) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2398,3 +2399,27 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: registry-forms 22/22 (from 0/20); every other probe set unchanged.  On the Mac:
   the language suite exact 488/488 both schedules, mlir 68/0 (test/mlir/nix-registry.mlir new), prims 126/126, the
   gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.
+
+### Pass 86 (2026-12-03, from `069fb25`): `nix search` (B89), and `--apply` keeping its argument
+- Next by the list of Nix's commands (after the review handoff was refused: U9 records the master integration as
+  blocked, and the loop goes on).  Measured with a new probe set, scratch gaps/p49/search-forms.sh: 26 forms on a
+  local flake (packages with descriptions, a two-line one, no description, a non-derivation; legacyPackages with a
+  plain set, recurseForDerivations sets, a throw at the top and inside a recursed set), and -f/--expr: one and two
+  regexes, case, -e/--exclude, alternation, anchors, an interval, a character class, an invalid regex, no regex, no
+  result, --json (with and without results), an attribute path into packages and into legacyPackages, a missing
+  one.  stdout compared with its ANSI escapes, stderr with Nix's "evaluating '...'..." lines.  0/26 at 069fb25.
+- Done: lib/Corepkgs/search.nix, the walk as search.cc's visit (name order, depth-first; a derivation a candidate;
+  sets entered at the top, at a root given with a path, and below legacyPackages where recurseForDerivations is true;
+  a failure under legacyPackages skipped as Nix skips its EvalError); cli.nix's search: the roots (Nix's
+  getActualAttrPaths candidates that exist, or -f's/--expr's value), the regexes (all must match the attribute path,
+  the name or the description; any --exclude match hides a package), case-insensitivity by lowering the text and the
+  regex (a backslash's character kept, [:upper:] as [:lower:]), libutil's hiliteMatches (sorted, touching matches
+  merged, Nix's colours), --json's object, the errors.
+- Found and fixed: `mlnix eval --apply F` stored F's argument in the stack slot that then received F's result, so a
+  function keeping its argument (`v: { k = builtins.attrNames v; s = v.a; }`) read the result instead: "Did you mean
+  one of k or s?", or an infinite recursion for `v: { value = v; }`.  The argument is on the heap now (no line added).
+- Kept: the one form left (25/26).  An invalid regex's message is the engine's own: boost's in Nix ("Unmatched
+  marking parenthesis ( or \(. ..."), std::regex's in mlnix ("invalid regular expression '(()'").
+- Measured on Kali against Nix 2.35.4: search-forms 25/26 (from 0/26); every other probe set unchanged.  On the Mac:
+  the language suite exact 488/488 both schedules, mlir 69/0 (test/mlir/nix-search.mlir new, with the --apply case),
+  prims 126/126, the gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.

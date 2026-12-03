@@ -29,7 +29,8 @@ let
   kept2 = [ "--arg" "--argstr" "--option" ];
   envFlags = cmd: cmd == "run" || cmd == "shell"; # Nix's MixEnvironment: -i, -k NAME, -u NAME, -s NAME VALUE
   arity = cmd: a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" "--priority" "--regex" "--to" "--from" "--older-than" ])
-    || envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" "-u" "--unset-env-var" "--unset" ] then 1
+    || envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" "-u" "--unset-env-var" "--unset" ]
+    || cmd == "search" && elem a [ "-e" "--exclude" ] then 1
     else if elem a kept2 || envFlags cmd && elem a [ "-s" "--set-env-var" ] then 2 else 0;
   # Nix's usage error: its words, then "Try 'nix --help'", status 1 (mlnix's __usage prints them)
   usageError = msg: procExec { prog = self; args = [ "__usage" msg ]; };
@@ -54,7 +55,7 @@ let
       else if a == "--expr" then parse cmd (acc // { expr = head r; }) (tail r)
       else if a == "-f" || a == "--file" then parse cmd (acc // { file = head r; }) (tail r)
       else if elem a [ "--profile" "--priority" "--to" "--from" "--older-than" ] then parse cmd (acc // { ${if a == "--older-than" then "olderThan" else substring 2 9 a} = head r; }) (tail r)
-      else if a == "--regex" then parse cmd (acc // { regex = acc.regex ++ [ (head r) ]; }) (tail r)
+      else if a == "--regex" || cmd == "search" && elem a [ "-e" "--exclude" ] then parse cmd (acc // { regex = acc.regex ++ [ (head r) ]; }) (tail r)
       else if a == "--all" then parse cmd (acc // { all = true; }) r
       else if a == "--no-recursive" then parse cmd (acc // { noRecursive = true; }) r
       else if envFlags cmd && elem a [ "-i" "--ignore-env" "--ignore-environment" ] then parse cmd (acc // { ignoreEnv = true; }) r
@@ -895,6 +896,67 @@ let
     else if sub == "resolve" then concatStringsSep "" (map resolved ps)
     else usageError "'${sub}' is not a recognised command";
 
+  # -- nix search: Nix 2.35.4's (src/nix/search.cc, libutil's hiliteMatches) -------------------------------------------
+  # The roots: a flake's packages.SYSTEM and legacyPackages.SYSTEM (with an attribute path, each of Nix's candidates
+  # that exists), or -f's/--expr's value (names relative to it); the walk (<nix/search.nix>) gives every visited path
+  # (Nix's "evaluating '...'..." lines on stderr) and the derivations.  A derivation is a result when every regex
+  # matches its attribute path, name or description and no --exclude matches any; regexes are POSIX extended and
+  # case-insensitive (here: the text and the regex lowercased, a backslash's character kept, [:upper:] as [:lower:]).
+  # Each result as Nix prints it: the matches merged and coloured, a blank line between results; or --json's object.
+  search = rest:
+    let
+      p = parsed "search" rest;
+      flakeIn = isNull p.expr && isNull p.file;
+      inst = if p.positional == [ ] then "." else head p.positional;
+      res = if p.positional == [ ] then [ ] else tail p.positional;
+      sys = builtins.currentSystem;
+      i = installable inst;
+      upper = [ "A" "B" "C" "D" "E" "F" "G" "H" "I" "J" "K" "L" "M" "N" "O" "P" "Q" "R" "S" "T" "U" "V" "W" "X" "Y" "Z" ];
+      lower = replaceStrings upper [ "a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "l" "m" "n" "o" "p" "q" "r" "s" "t" "u" "v" "w" "x" "y" "z" ];
+      icase = re: replaceStrings [ "[:upper:]" ] [ "[:lower:]" ] (concatStringsSep "" (map (x: if builtins.isList x then head x else lower x) (split "(\\\\.)" re)));
+      # where regex re matches s: each match's start and length (the regex in a group: its first capture is the match)
+      spans = re: s: (foldl' (acc: x: if builtins.isList x then { pos = acc.pos + builtins.stringLength (head x); out = acc.out ++ [ { start = acc.pos; len = builtins.stringLength (head x); } ]; }
+        else acc // { pos = acc.pos + builtins.stringLength x; }) { pos = 0; out = [ ]; } (split "(${icase re})" (lower s))).out;
+      # libutil's hiliteMatches: matches sorted by start, those that touch merged, each wrapped in pre ... post
+      hilite = s: ms: pre: post:
+        let
+          flush = acc: acc // { out = acc.out + substring acc.last (acc.cur.start - acc.last) s + pre + substring acc.cur.start (acc.cur.end - acc.cur.start) s + post; last = acc.cur.end; };
+          step = acc: m: if !isNull acc.cur && m.start <= acc.cur.end then acc // { cur = acc.cur // { end = if m.start + m.len > acc.cur.end then m.start + m.len else acc.cur.end; }; }
+            else (if isNull acc.cur then acc else flush acc) // { cur = { inherit (m) start; end = m.start + m.len; }; };
+          fin = foldl' step { cur = null; out = ""; last = 0; } (builtins.sort (a: b: a.start < b.start) ms);
+          done = if isNull fin.cur then fin else flush fin;
+        in if ms == [ ] then s else done.out + substring done.last (builtins.stringLength s) s;
+      # the roots of a flake: getActualAttrPaths' candidates, those the flake has
+      cands = if i.attr == "" then [ "packages.${sys}.packages.${sys}" "legacyPackages.${sys}.packages.${sys}" "packages.${sys}" "legacyPackages.${sys}" ]
+        else if hasPrefix "." i.attr then [ (substring 1 (builtins.stringLength i.attr) i.attr) ]
+        else [ "packages.${sys}.${i.attr}" "legacyPackages.${sys}.${i.attr}" i.attr ];
+      comps = a: filter builtins.isString (split "\\." a);
+      at = v: ps: if ps == [ ] then { value = v; } else if builtins.isAttrs v && v ? ${head ps} then at v.${head ps} (tail ps) else null;
+      flake = builtins.getFlake i.ref;
+      roots = filter (r: !isNull r.at) (map (c: { path = comps c; at = at flake (comps c); }) cands);
+      quoted = map (c: "'${c}'") cands;
+      listed = if length quoted == 1 then head quoted else "${concatStringsSep ", " (init quoted)} or ${elemAt quoted (length quoted - 1)}";
+      walked = if !flakeIn then fromJSON (runSelf ([ "eval" "--json" "--read-write-mode" ] ++ p.kept
+          ++ exprArgs (p // { positional = if inst == "" then [ ] else [ inst ]; }) [ ]
+          ++ [ "--apply" "v: import <nix/search.nix> { roots = [ { path = [ ]; value = v; } ]; }" ]))
+        else if roots == [ ] then say "" "error: flake '${if hasPrefix "/" i.ref then "path:${i.ref}" else i.ref}' does not provide attribute ${listed}\n" 1
+        else import <nix/search.nix> { roots = map (r: { inherit (r) path; value = r.at.value; }) roots; };
+      excludes = p.regex;
+      hits = re: d: spans re d.path != [ ] || spans re d.pname != [ ] || spans re d.description != [ ];
+      results = filter (d: !(builtins.any (re: hits re d) excludes) && builtins.all (re: hits re d) res) walked.drvs;
+      evaluating = concatStringsSep "" (map (v: "evaluating '${v}'...\n") walked.visited);
+      shown = d:
+        let am = concatMap (re: spans re d.path) res; dm = concatMap (re: spans re d.description) res; in
+        "* ${esc}[0;1m${hilite d.path am "${esc}[32;1m" "${esc}[0;1m"}${esc}[0m${if d.version == "" then "" else " (${d.version})"}\n"
+        + (if d.description == "" then "" else "  ${hilite d.description dm "${esc}[32;1m" "${esc}[0m"}\n");
+      json = elem "--json" p.kept;
+    in
+    if res == [ ] then usageError "Must provide at least one regex! To match all packages, use 'nix search <installable> ^'."
+    else deepSeq (map (re: split "(${icase re})" "") (res ++ excludes)) # an invalid regex before any evaluation, as Nix's
+      (if json then note evaluating "${toJSON (builtins.listToAttrs (map (d: { name = d.path; value = { inherit (d) description pname version; }; }) results))}\n"
+      else if results == [ ] then say "" "${evaluating}error: no results for the given search term(s)!\n" 1
+      else note evaluating (concatStringsSep "\n" (map shown results)));
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
@@ -921,6 +983,7 @@ let
     else if cmd == "copy" then copyCommand rest
     else if cmd == "edit" then edit rest
     else if cmd == "registry" then registry rest
+    else if cmd == "search" then search rest
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 
