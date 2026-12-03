@@ -149,7 +149,12 @@ def Confix_KidOp : Confix_Op<"kid"> {
 //   nends   i64   in/out  the ends already met / after
 //   rowCap  i64   in   the room of span, kind and stmts
 //   endCap  i64   in   the room of ends
+//   st      ptr   scratch  [n + 1] of u8: the lexer states' stack
+//   stack   ptr   scratch  [3 (n + 1)] of u64: the open bands' stack
+//   pend    ptr   scratch  [n + 1] of u64: the pending ends
 //
+// The scratch is the caller's and kept between scans (lib/Frontend/Confix.cpp: one set a thread): a scan from need runs
+// once per band the parser meets, and stacks allocated per scan were 33 bytes a byte of the whole source each time.
 // The status is 0 when the source balances, 1 when it does not (a string or comment that does not end, a closer that
 // matches nothing, a path ending in a slash: the bands are then not to be used), 2 when the room ran out: the caller
 // doubles the arrays and scans again, as the caller of confix.scan does on YAML's Room.

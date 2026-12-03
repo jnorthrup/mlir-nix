@@ -28,7 +28,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B1h | an `assert a == b` that fails says why, as Nix 2.35.4 does ("… while evaluating the condition of the assertion", "… while comparing attribute 'x'", the values that differ) | mlnix said "assertion '...' failed": 13 misses (eval-fail-assert-equal-*, assert-nested-bool) | as B1 | **closed** (pass 14): a second walk in CmpOps.mlir (@ceq_explain), run only when an `assert a == b` failed, goes down the difference the plain walk stopped at and uses the plain @ceq_eq for its sub-comparisons; the reason at the bottom (@ceq_why) follows Nix's assertEqValues' order and cases, and each step records itself on the way up (list element, a derivation's outPath, an attribute with both sides' positions).  The plain walk is unchanged (an `==`-heavy expression: even).  The C++ is the wording table and the throw.  All 13 exact |
 | B1i | elemAt out of bounds says "'builtins.elemAt' called with index N on a list of size M", as Nix does | mlnix says "list index N is out of bounds", and so does the LLVM arm, which copies mlnix's wording (graal/src/main/kotlin/borg/trikeshed/nixtruffle/Native.kt, its two elemAt paths): the two must change together, and nix-truffle's rebuild is a Gradle job | eval-fail-elemAt-2, -3; native-check's elemAt-oob, elemAt-neg, elemAt-list-oob | **closed** (pass 22): Nix's words in the evaluator and in Native.kt, the worktree's own nix-truffle rebuilt; elemAt-2, -3 exact, native-check 125/16/0 (the row's status was found stale at pass 35) |
 | B2 | the README's Tests list is how the suite is run | `native-check.py` (test/native, 141 cases), `fixbugs-check.py` (test/fixbugs, 27), `confix-corpus.py` (test/confix, 43 lexical hazards, plus the corpus) and the `scripts/*.cc` checks are in neither the README nor any harness of the repository (the gates live in the skill's mac-gates.sh); at `eae7ad5` they pass: 125 same / 16 refused / 0 wrong, 27/27, AGREE | each test directory under test/ named by a command in README's Tests | **closed** (pass 13): the three are in README's Tests with what each checks, and the `*-check.cc` programs are named there (each says at its top how it is built); every directory under test/ (confix, diff, fixbugs, kif, lang, mlir, native) is now reached by a command listed there (kif by the dialect tests) |
-| B3 | the README's benchmark block (mlnix demand ×0.57 of Nix's time on nixos-toplevel) | the newest generation is from 2026-10-30 (`ed817cba8`); the README says itself that the work merged since has not been through the host | a generation by `scripts/kali-gen.sh` | **blocked**: the host is Kali, off this machine, and TRACKS.md says nothing leaves the machine.  B3b, a same-machine Linux baseline (mlnix in mlnix-os against Nix 2.35.4 in nixref, both under OrbStack), is open |
+| B3 | the README's benchmark block (mlnix demand ×0.57 of Nix's time on nixos-toplevel) | the newest generation is from 2026-10-30 (`ed817cba8`); the README says itself that the work merged since has not been through the host | a generation by `scripts/kali-gen.sh` | **closed** (pass 51): generation 12 (`52fc03245`), Nix and Lix timed live in the same rounds on Kali (the maintainer's Linux and Docker host since 2026-12-01; the D3M of 2026-12-02 built and measured there too), rendered into the README: the headline is gone, mlnix demand / Nix 2.35.4 is ×0.90 on nixos-toplevel and ×0.97 on nixpkgs-73 by the median (×0.59 and ×0.53 at `ed817cba8`).  B69 is that cost |
 | B4 | the dialect tests run | on the Mac 3 RUN lines are skipped: lean-checkers (nanoda_bin, con-leche, con-ron) and vampire are not installed here | `run-mlir-tests.py`'s skip count | **blocked**: the tools are on Kali (off machine); installing Lean's kernels and Vampire here is the maintainer's call |
 | B5 | TrikeShed `mlirMain` (14975ac91, 2026-11-01): "a module on stdin prints as mlnix-opt prints it (byte-identical on five mlir-nix tests)" | not re-checked since; and a TrikeShed checkout without `../mlir-nix` beside it built macosMain without the cinterop and without `src/mlirMain`, silently (`build.gradle.kts`: `if (mlirNixLib.exists())`) | link `mlirMain.kexe` with `-PmlirNix.dir`, then mlnix-opt's and mlirMain's output on the test/mlir modules byte for byte | open.  The silent skip went to its owner, the core track (t_f4cb1c62): on `goal/gaps-20261127` the configuration now says the cinterop, `src/mlirMain` and the executable are out of the build, and names `-PmlirNix.dir` (their row C04) |
 | B6 | `mlnix store --gc --print-live` prints the live paths, as `nix-store --gc --print-live` does | it printed the dead ones: tools/mlnix.cpp's flag scan read `--print-live` as `--print-dead` (found by GAP-ANALYSIS's gc lane); and a sweep's paths went to stdout, its count to stderr, where Nix 2.35.4 has them the other way round | Nix 2.35.4 on a throwaway chroot store (scratch gaps/gc-nix.sh); live and dead partition the valid paths of a 1,000-path synthetic store, and a real sweep deletes the dead ones (gaps/gc-partition.sh) | **closed** (pass 5) |
@@ -53,9 +53,9 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B26 | a select whose attribute's value throws says "… while evaluating the attribute 'a.b'" at that attribute's position, as Nix's ExprSelect does (pos2: the last attribute found; the whole path shown, a dynamic name by its value; none inside derivation-internal.nix) | mlnix's evalSelect adds no frame: 5 misses lack it (eval-fail-assert, attr-name-type, blackhole, remove, scope-5; `let { body = ...; }` is a select of `body`) | those tests | **partly closed** (pass 19): evalSelect catches as Nix's ExprSelect (any error after an attribute was found: the walk, the default, the value forced at that attribute's position) and adds the frame (selectFrame, cold); eval-fail-assert exact.  Left: attr-name-type shows a computed name that throws as its expression (`"${key}"`), which the IR does not keep; remove needs B46, scope-5 a formal default's position, blackhole B25.  attr-name-type **closed** (pass 26: the select re-parsed at error time), remove (pass 21); scope-5 and blackhole are B25's |
 | B23 | `derivation` and `<nix/fetchurl.nix>` are Nix's own text, as lib/Corepkgs files | they were C++ raw strings (Builtins.cpp, Eval.cpp), Nix's derivation.nix without its 28-line doc comment, so an error in them named lines 28 too early | eval-fail-derivation-structuredAttrs-stack-overflow; C++ lines | **closed** (pass 9): lib/Corepkgs/derivation-internal.nix and fetchurl.nix, byte-identical to Nix 2.35.4's, at Nix's line numbers; C++ -105 |
 | B24 | the call depth is counted as Nix counts it (addCallDepth: compared before counted, in every callFunction, a builtin's too, and in forceValueDeep's and toJSON's walks) | mlnix compared one call early in callLambdaIn, counted no builtin, compared with >= in forceValueDeep: 3 of 8 depth probes (scratch gaps/probes-depth2.txt) gave Nix's least --max-call-depth | those probes against Nix 2.35.4 | **closed** (pass 9): 8 of 8 |
-| B28 | a branch's passes reach master through the maintainer's D3M runs | local master took an unfinished D3M on 2026-11-30 (09:25-09:45): ten branches merged (gap/* lanes, digest-sha256-mlir), conflicts committed as carriers and never resolved (lib/Composite/CursorLowering.cpp: a block at 1303-1433 and a closing marker at 1487; lib/Store/StorePaths.cpp: a closing marker at 146), and +111 uncommitted lines in include/Composite/TrikeShed.td; no run record (docs/d3m, .git/d3m).  origin/master is still `fc2924b`, which gaps/loop merged at `ed8bf76`; gaps/loop was not among the ten | `git grep -c` of conflict markers at master; master built and its suite run | **blocked**: another session's D3M is open on that checkout, and the skill's rule is to build, merge and archive nothing from it until its resolution is committed; gaps/loop stays on `fc2924b` |
-| B29 | every pass is gated on Linux too (LLVM 22, OrbStack's mlnix-os, the skill's build-test.sh) | mlnix-os and its toolchain were gone on 2026-12-01; OrbStack holds only `nixref` | a Linux build of the pass's tree and its suites | **closed** (pass 15): the gate is nixref itself (scratch gaps/orb-linux-gate.sh, one OrbStack session): `nix build` of the pass's commit from the main checkout's git (`git+file:///work?ref=gaps/loop&rev=...`; Nix 2.35.4, aarch64-linux, nixpkgs `e513db7b`'s LLVM 23.1.3, fetched from cache.nixos.org once), then the language suite with the built mlnix on both schedules from the commit's own tree.  `d8cc963`: built in 313 s, 0 warnings; lang 488/488, exact 454/488 on both schedules, the Mac's numbers.  B29b is what it does not run |
-| B29b | the Linux gate runs the dialect tests, prims and mlnixci as mlnix-os did | the package is mlnix and mlnix-opt alone (default.nix's ninjaFlags); the dialect tests want FileCheck and mlir-runner, mlnixci liburing | those suites in nixref | open |
+| B28 | a branch's passes reach master through the maintainer's D3M runs | local master took an unfinished D3M on 2026-11-30 (09:25-09:45): ten branches merged (gap/* lanes, digest-sha256-mlir), conflicts committed as carriers and never resolved (lib/Composite/CursorLowering.cpp: a block at 1303-1433 and a closing marker at 1487; lib/Store/StorePaths.cpp: a closing marker at 146), and +111 uncommitted lines in include/Composite/TrikeShed.td; no run record (docs/d3m, .git/d3m).  origin/master is still `fc2924b`, which gaps/loop merged at `ed8bf76`; gaps/loop was not among the ten | `git grep -c` of conflict markers at master; master built and its suite run | **closed** (pass 49): the D3M of 2026-12-02 resolved every carrier (`2257008`, no conflict markers), merged gaps/loop (`c13b7d4`, pass 48's tree) at `4dbdd9c` and recorded the run (docs/d3m/2026-12-02.md); gaps/loop continues from master `b63d8ca`, fast-forwarded |
+| B29 | every pass is gated on Linux too (LLVM 22, OrbStack's mlnix-os, the skill's build-test.sh) | mlnix-os and its toolchain were gone on 2026-12-01; OrbStack holds only `nixref` | a Linux build of the pass's tree and its suites | **closed** (pass 15): the gate is nixref itself (scratch gaps/orb-linux-gate.sh, one OrbStack session): `nix build` of the pass's commit from the main checkout's git (`git+file:///work?ref=gaps/loop&rev=...`; Nix 2.35.4, aarch64-linux, nixpkgs `e513db7b`'s LLVM 23.1.3, fetched from cache.nixos.org once), then the language suite with the built mlnix on both schedules from the commit's own tree.  `d8cc963`: built in 313 s, 0 warnings; lang 488/488, exact 454/488 on both schedules, the Mac's numbers.  B29b is what it does not run.  Since 2026-12-01 OrbStack is retired by the maintainer's order (Docker and Linux work run on Kali); from pass 49 the Linux gate is Kali (x86_64, LLVM 22), where the D3M of 2026-12-02 built master and ran its suites |
+| B29b | the Linux gate runs the dialect tests, prims and mlnixci as mlnix-os did | the package is mlnix and mlnix-opt alone (default.nix's ninjaFlags); the dialect tests want FileCheck and mlir-runner, mlnixci liburing | those suites in nixref | **closed** (pass 51): the Kali gate of `52fc03245` (scripts/kali-gen.sh's build, every target since that commit, and gates; then mlnixci's check): mlir 60 passed, 0 failed, 7 RUN lines skipped (cse-dynamic-ops, lean-checkers, Vampire); prims 121/121; lang 488/488 exact on both schedules; difftest 74/74 identical to Nix 2.35.4 (73/74 to Lix 2.91.3) on both; mlnixci 51 PASS and no C++ runtime library |
 | B30 | a pass verified on the Mac is kept | pass 14 passed its Mac gates on 2026-11-27 at 19:20-19:31, uncommitted while it waited for the bench and the Linux gate; the session then ended (the provider's usage limit) and the scratch worktree was pruned after 24 h idle.  The tree survived only as a `git stash create` commit (`a9002bd`, for the Linux staging), found by `git fsck --dangling` | verified work outside a commit when a session ends | **closed** (pass 14): the tree recovered whole from `a9002bd` and re-gated; from this pass on, a pass is committed as soon as its Mac gates pass, and the bench and Linux numbers follow in the ledger |
 | B31 | the frames of a builtin's argument checks, as Nix 2.35.4 names them | pass 14's misses: builtins.getAttr lacked getAttr's "… in the attribute set under consideration"; `++` said "in the left/right operand of the list concatenation operator" where Nix's concatLists says "while evaluating one of the elements to concatenate"; filterSource forced its function with no context; Nix's addPath frames every error of builtins.path and filterSource "while adding path '...'" (mlnix: none, and its own "invalid store path name: " before the walk); toString of a list put "one element of the list" on any error of an element where Nix puts the list's own context (the element's context is for its type error alone); addDrvOutputDependencies named the derivation's path where Nix names the output | eval-fail-getAttr-3, -list, -filterSource-3, -4, -5, -hashfile-missing, -addDrvOutputDependencies-wrong-element-kind; probes against Nix 2.35.4 | **closed** (pass 15): the 7 tests exact; one `EvalState::getAttr` (Nix's: the row, or the missing attribute with the context as its frame) for genericClosure, listToAttrs, getAttr, findFile and convertHash, which also took Nix's contexts and attribute positions (builtins.path, findFile, unsafeGetAttrPos, convertHash) |
 | B32 | `a ++ b` as Nix's ExprOpConcatLists: both operands evaluated, then each checked as a list | mlnix evaluates and checks the left before it evaluates the right: `8 ++ (throw "b")` is the type error of 8 in mlnix, "b" in Nix (read off eval.cc; no test) | a probe against Nix 2.35.4 | **closed** (pass 28): both forced, then each checked (probe 29 of probes-p28json, 42 of probes-p15) |
@@ -77,7 +77,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B48 | `or` used as an identifier in an application warns, as Nix 2.35.4's parser (the expression shown parenthesized, a link to the pull request) | mlnix's parser accepts it silently | eval-okay-deprecate-cursed-or | **closed** (pass 38): a cursed `or` (`f or`) as an application's argument, a list's element or a select's default warns as Nix's warnIfCursedOr (an application's head does not: resetCursedOr), worded by TextParts.mlir's nixfe_ts_cursed (getSnippetUpTo's line joining); the `or` variable at its select's position, as Nix's.  Not U5's decision: the hand-written parser stays and is held to bison's behaviour |
 | B49 | a syntax error's expected tokens are bison's for that state | mlnix's hand-written parser lists other tokens in 4 cases | parse-fail-undef-var-2, -unexpected-ellipsis, -unexpected-float, -unexpected-int | **closed** (pass 38): bison's lists after a set's or a let's bindings (`'inherit'`, `'inherit' or '}'`, `'in' or 'inherit'`), an attrpath (`'.' or '='`), in formals (`'}' or ','`, `identifier or '...' or '}'`, `':' or '@'`), in an indented string's and a path's parts; `{ x }` is always formals; a byte the grammar does not use is `invalid token`; `./a//b` is a syntax error placed as Nix's lexer places its PATH_END.  The 4 tests exact, probes-parse 30/30 (10 before), probes-p38lex 216/219 |
 | B50 | fromJSON's syntax errors in nlohmann's words (the token last read, its column, "while parsing object key") | JsonRead.mlir's codes map to fewer messages | probes 57, 59 of the 145; probes-p28json.txt (28 of nlohmann's messages: the context — value, object key, object separator, array —, the token — "unexpected end of input", "unexpected number literal", "unexpected ']'", "invalid literal", "invalid string: ...", "invalid number: ..." —, the "expected ..." clause, "last read: '...'" with control bytes as <U+000A>, line and column, "column 0" after a newline) | **closed** (pass 35): the words are nlohmann's own lexer and parser re-reading the text on the error path (lowered/nixeval/JsonError.mlir), and the reader refuses what nlohmann refuses, which it had accepted (`1.`, `-`, `01`, `1e`, a surrogate half alone, an ill-formed UTF-8 byte), and takes what it takes, which it had refused (a UTF-8 BOM).  probes-p28json 30/30 against Nix 2.35.4 with and without `--show-trace` (4 before); the 145 probes 144/145 (142); 211 texts against nlohmann 3.12 211/211 (22), and against Nix 2.35.4 itself 211/211 |
-| B55 | fromTOML's syntax errors as toml11 4 words them (Nix 2.35.4): a title ("[error] toml::parse_key: ..."), the excerpt of one or more locations with carets ("^-- expected =", "^^^-- but value already exists"), hints ("Hint: invalid: _42, 1__000, 0123") | mlnix's TomlScan words are toml11 3's ("expected a value (line 1)") | probes-p28toml.txt: 25 expressions, none the same (pass 28) | open (the words; what is taken and refused is B59, closed at pass 36) |
+| B55 | fromTOML's syntax errors as toml11 4 words them (Nix 2.35.4): a title ("[error] toml::parse_key: ..."), the excerpt of one or more locations with carets ("^-- expected =", "^^^-- but value already exists"), hints ("Hint: invalid: _42, 1__000, 0123") | mlnix's TomlScan words are toml11 3's ("expected a value (line 1)") | probes-p28toml.txt: 25 expressions, none the same (pass 28) | **closed** (pass 48, re-measured at pass 49 on the D3M-merged master): lowered/nixeval/TomlError.mlir is toml11 4.4.0's grammar (syntax::'s combinators as a node table), its parse functions with their error list, and format_error, run on the error path alone; p28toml 25/25 (0), p36toml's 384 refusals 544/544 with the words, p48toml 88/88, p40prim 11,942/11,942 (6); toml-err-check (toml11 4.4.0 built with GCC's libstdc++, as Nix links it) finds 0 mismatches in 200,000 random documents and in toml-test's files mutated (pass 49's counts) |
 | B59 | fromTOML takes and refuses what Nix 2.35.4's toml11 4 (TOML 1.0.0) takes and refuses | toml-test 1.5.0's TOML 1.0.0 files against a toml11 4.4.0 oracle (scratch b55/toml-oracle.cpp: Nix's fromTOML.cc parse and visit): 56 of the 371 invalid files were values in mlnix (control characters, DEL and lone CRs in comments and strings; ill-formed UTF-8; escapes of surrogates or past U+10FFFF; `03.14`, `.5`, `1.`, `1.e2`, `1e_2`, `1_e2`; a multi-line string as a key; a [header] over a table dotted keys made, dotted keys into a table a header made or implied) | the classes (both values, both errors, mlnix takes, mlnix refuses) over the 553 files; the 160 values compared as builtins.toJSON writes them | **closed** (pass 36): 0 taken, 0 refused, on the Mac and against Nix 2.35.4 itself (544 files, gaps/orb-p36); values 159/160, the one left is toJSON's printing of 5e+22 (B60), not the parse |
 | B56 | the command line takes its argument forms as nix-instantiate does: `-E` with an expression that begins with '-' is an unrecognised flag to Nix ("error: unrecognised flag '-\"a\"'" and the usage hint), `<x>` file arguments (a corepkg among them), a directory, stdin | mlnix evaluates `-"a"`; `<nix/fetchurl.nix>` failed until pass 28 | probe 113 of the 145; a probe set of argument forms | **partly closed** (pass 34): an argument that begins with '-' is a flag, even after -E (Nix's: probe 113 the same), and a usage error points to the command's own --help (nix-instantiate's, nix-build's).  Left: a probe set of the other forms |
 | B51 | probe references survive the scratch directory | Nix 2.35.4's outputs for the 145 probes, probes-p7, probes-p15 and probes-p16 (saved by OrbStack sessions, compared on the Mac since pass 15) live in scratch, which prunes after 24 h idle | the files' home | **closed** (pass 17): one archive in the workspace skill's assets (probe-refs-nix-2.35.4.tgz, 1,255 files: the lists, the p16 fixture and every saved ref/) |
@@ -93,6 +93,9 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B64 | the operators and constructs answer as Nix 2.35.4 does on edge values | probes-p42ops (5,331 expressions, scratch gaps/p42/gen-ops.sh) against Nix 2.35.4: 104 differ (90 words, 14 values: the latter all the working directory or __nixPath) | that set's same count, by class | **closed** (pass 42): a dynamic attribute at its DynamicAttrDef pos, a list's getPos its first element's, the function types one in lessThan; 104 -> 31, the 31 the environment (24, 2) or B63 (5) |
 | B65 | values print as Nix 2.35.4 prints them (lazy and strict --eval, --json, --xml / builtins.toXML) | probes-p43print (105 values x 4 flag sets) against Nix 2.35.4: --xml of a cyclic value crashed mlnix (a bus error: the walk had no call-depth limit), an error inside left the XML unclosed, a corepkg's position file was <nix/X> or «nix-internal»/X where Nix gives /X | that set's same count, per flag set | **closed** (pass 43): the walk takes Nix's call-depth level per value (max-call-depth, then the same error after the same 40,007 lines), the open elements are closed on an error, a corepkg's file is /X in data; xml 11 -> 1 (the working directory), the lazy 5 are B63 |
 | B66 | a flake reference's tarball/file URL is written as Nix re-renders it (ParsedURL::to_string: the query decoded, sorted, re-encoded with unreserved and ":@/?" kept, an empty query dropped), and a fragment's malformed escape is the path step's percentDecode error | mlnix keeps the URL as written (`?b=c d`, `?b=%41`, `??`) and refuses `#%zz` as an unexpected fragment: 7 of probes-p46query (30) | that set's same count | **closed** (pass 47): p46query 30/30, and the new edge sets p47enc 14/14 and p47frag 17/17 |
+| B67 | a directory walk names each entry as Nix's CanonPath does (the root's children `/x`) | probes-p43print, `--json` probe 33 (`/.`: toJSON copies the root into the store): mlnix's error names `//.file` (the first entry of the Mac's root it cannot read); Nix's names `/dev/full` (another machine's root, so another first entry; the doubled slash is mlnix's alone) | a walk of `/` that fails on its first entry, on both sides | open (pass 49) |
+| B68 | a merge keeps the workloads' cost (README: mlnix is faster than Nix) | the D3M of 2026-12-02 measured on Kali (`MLNIX_DEFER=1`, three alternating rounds, the merged `2257008` against `a1dbd3a`): instructions +2.54% on nixos-toplevel (14.882 -> 15.260 G) and +2.00% on nixpkgs-73 (13.858 -> 14.135 G), outputs identical, not attributed to any of the 16 branches merged | instr-ab.sh of each merged branch's tip against `a1dbd3a`, then the commits of the one that costs | open (pass 49): the cost is gaps/loop's own parity passes (pass 49's table).  Pass 50 took back 0.6%: a source with no '\r' needs one memchr a line (pass 26 had made it two), and evalBool inlined into each operator (pass 11's helper cost about 20 instructions a condition) |
+| B69 | mlnix is faster than Nix (README's benchmark headline, ×0.57-0.59 of Nix's time at `ed817cba8`, 30 October) | generation 12 (`52fc03245`, pass 51, live on Kali): mlnix demand min 3.92 s on nixos-toplevel (2.53 s at `ed817cba8`) and 3.80 s on nixpkgs-73 (2.14 s), Nix 2.35.4 4.01 s and 3.78 s (4.44 and 3.71 then); eager 4.39 and 4.27 s (2.89 and 2.50).  On the Mac (`MLNIX_DEFER=1`, minimum of 3): instructions +18.0% on nixos-toplevel (14.48 -> 17.08 G) and +35.1% on nixpkgs-73 (10.71 -> 14.47 G), wall +16% and +28%, outputs identical | the two workloads' instructions (Mac) and minimum wall time (Kali) along master's history from `ed817cba8` to the tip; then the commits of each step that costs | open (pass 51).  Pass 52: located at Nov 19's hollowing series (3042c94 +15.5%/+29.5%; e192f43, the ATerm writer, +13.4%/+26.7% alone); two causes fixed, a Text filled a byte at a time and a memmove call for every small drain: -7.8%/-14.0% against master, now +12.6%/+17.4% against `ed817cba8`.  Pass 53: the parser's types made once (-1.6%).  Pass 54: Linux's wall time was mostly not instructions: the confix scan allocated and freed 33 bytes a byte of the source per band a lazy parse met (glibc mmaps and munmaps such blocks): -29.7%/-25.4% wall on Kali.  Generation 13 (`5fb6591fe`, live): demand / Nix ×0.65 and ×0.69 by the median (×0.90 and ×0.97 at generation 12, ×0.59 and ×0.53 at `ed817cba8`) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1428,3 +1431,226 @@ and p43print 1 (the environment's), the 145 probes 144/145, p7 25/25, p15 50/52,
 OrbStack session (gaps/orb-p47g, started and stopped for it): the Linux gate of `5a227d5` built in 149 s, exact 488/488
 on both schedules; probes-p46query 30/30 against Nix 2.35.4 itself; difftest 74/74.  Refs archived: p46query, p47enc,
 p47frag.
+
+### Pass 48 (2026-12-02, from `955a8bf`): fromTOML's error words as toml11 4.4.0's (B55, closed; recorded at pass 49)
+
+The session that did this pass ended at the provider's usage limit before its commit; the D3M of 2026-12-02 committed
+the worktree as it found it (`c13b7d4`, "wip: worktree wt-gaps as found") and merged it into master (`4dbdd9c`).  This
+record is written from the pass's own files (scratch gaps/p48: final.summary, the check logs) and re-measured at pass 49.
+- lowered/nixeval/TomlError.mlir (3,828 lines) re-reads a text the scan refused with toml11 4.4.0's own grammar and
+  parser: syntax::'s combinators (TOML 1.0.0) as a node table that scan and expected_chars walk, parser.hpp's and
+  skip.hpp's parse functions with their error list (report_error, the errors skipped past), and format_error (take_line's
+  30-byte windows, show_char, the underline).  The tables are generated (toml11-grammar.py, kept with the workspace
+  skill, not in the repository) and committed, so the build needs no generator.
+- The bridge (Formats.cpp parseTOML) asks it for the words with composite::drainText and keeps the scan's own when it
+  gives none (Nix's own refusals: dates, a NUL).  tomlRange, B35's C++ excerpt of an integer out of range, went: those
+  words are toml11's and TomlError.mlir's now.
+- What the oracle's mutations found the scan took wrongly: a float past a double's range is refused (toml11 reads it with
+  an istream, which libstdc++ fails on overflow), and a UTF-8 byte order mark at the start is skipped (toml11's
+  parse_impl).
+- toml-err-check.cc (kept with the skill and in the probe-refs archive): toml11 4.4.0 built with GCC 16's libstdc++ (as
+  Nix links it on Linux) against nixev_te_error, on random documents from a TOML vocabulary and on toml-test's files
+  each mutated (every byte deleted, every cut, every byte replaced by each of 32 bytes that matter).
+Result (Mac, the pass's last build): probes-p36toml 544/544 (the 384 refusals with Nix 2.35.4's words), p28toml 25/25 (0
+before), the new edge set p48toml (88: a BOM, DEL, a lone CR, a number past range, ...; refs gaps/orb-p48) 88/88,
+p40prim 11,942/11,942 (6, all B55's), the 145 probes 145/145 with and without `--show-trace` (144); toml-err-check
+20,000 random documents and, under ASan and UBSan, 492,600 cases of 369 files: 0 mismatches; exact 488/488 on both
+schedules; mlir 55/0; native-check 125/16/0.
+
+### Pass 49 (2026-12-03, from `b63d8ca`, master after the D3M of 2026-12-02): pass 48 re-measured; B68 attributed
+
+The D3M merged 16 branches (gaps/loop among them, as `c13b7d4`) and resolved every carrier.  gaps/loop is fast-forwarded
+to master and its worktree rebuilt there (scratch wt-gaps, 42 s).
+- The merged tree (Mac): exact 488/488 on both schedules; mlir 61/0 (the merged lanes' tests are in); prims 121/121;
+  fixbugs 27/27; confix AGREE; native-check 125/16/0 with the worktree's own nix-truffle; the 145 probes 145/145 with
+  and without `--show-trace`; p7 25/25; p15 50/52; p19b 34/34; parse 30/30; p38lex 217/219; p28toml 25/25; p36toml
+  544/544; p48toml 88/88; p40prim 11,942/11,942; p42ops 5,305/5,331 (the 26 the environment's); p40flake 138/138;
+  p46query 30/30; p47enc 14/14; p47frag 17/17; p43print lazy 104/105, strict 104/105, json 103/105, xml 104/105 (the
+  working directory, and B67); toml-err-check 200,000 random documents, 0 mismatches.
+- A harness artifact, not a regression: pass 48's final.sh ran the p43print strict set through batch-local.sh's
+  default flags, which add `--show-trace`, against references made without it, so probe 60 read as different (103/105).
+  With the references' own flags it is the same.  B67 is the one real difference the sweep shows now: a walk of the root
+  directory names its entries `//.file`.
+- B68 (new): the D3M measured the merged tree 2.0-2.5% above `a1dbd3a` in instructions on Kali.  On the Mac
+  (`MLNIX_DEFER=1`, the minimum of 5 alternating runs; scratch gaps/p49/minab.sh), against `a1dbd3a`: master +3.12% on
+  nixos-toplevel and +2.81% on nixpkgs-73, gaps/loop's own tip `c13b7d4` +3.16% and +2.51%.  So the cost is this track's,
+  not the other lanes'.  Along gaps/loop (the same measure, each commit built in one worktree, scratch gaps/p49/bisect.sh):
+  pass 10 (`ed8bf76`) +0.49/+0.69%, pass 11 (`1d7f14e`, evalBool's context on any error) +1.23/+1.22%, pass 14 +1.28/
+  +1.39%, pass 15 +1.27/+1.37%, pass 18 +1.69/+1.47%, pass 19 (select frames) +2.03/+1.80%, pass 22 +2.20/+1.95%, pass 25
+  +2.14%, pass 26 (`4abd7c5`, lines ended by a lone CR too) +2.92/+2.47%, pass 31 +2.94/+2.74%, pass 48 +3.16/+2.51%.
+  No one commit holds it; passes 11, 18-19 and 26 hold the steps.  The measure's own spread: an identical binary's runs
+  differ by up to 5% (background threads: the source prehash, the derivation hasher; MLNIX_DEFER's prelowering), so a
+  minimum of 5 is the figure and a difference under 0.3% is not one.  Each pass had compared itself with its parent
+  (or not at all): +0.1 to +0.7% at a time was never above that spread.
+- Boundary: nix-truffle's `installDist` failed on the Gradle journal lock (`~/.gradle/caches/journal-1`), held by the
+  core track's daemon, PID 11070, which had been stopped (state T) since 2026-12-02 (the D3M hit the same lock).
+  Commented on t_f4cb1c62; its owner resumed it at 00:08 and it exited.  This pass built nix-truffle with a separate
+  GRADLE_USER_HOME (an APFS clone of the caches) meanwhile.
+- OrbStack was found running idle (since 2026-12-02 11:33, nixref exited); stopped at 00:03 per the maintainer's order.
+
+#### The analysis of passes 48-49, analysed
+- A verified pass went uncommitted again (B30's rule broken): pass 48's gates were green at about 11:00, and the session
+  ran its long probe sets before committing; the provider's usage limit then ended it, and the next 35 attempts were
+  refused.  Only the D3M's checkpoint kept the work.  Rule kept from now: the commit follows the first green Mac gate,
+  before any long set.
+- A harness default hid itself as a regression: batch-local.sh adds `--show-trace` unless told otherwise, and the print
+  sets' references were made without it.  The flags belong with the references: gate.sh (scratch gaps/p49) passes each
+  set's own.
+- Cost was never a gap until someone else measured it: forty passes changed the evaluator's hot paths for Nix's errors,
+  and only passes 39 and 45 were measured, each against its parent, by a mean that the run-to-run spread (up to 5%)
+  swamps.  What was missed: a fixed baseline across passes, and the minimum of several runs.  B68 is the row; every pass
+  that touches lib/Eval now reports its instructions against master's.
+
+### Pass 50 (2026-12-03, from `0b47ef3`): two of the parity passes' costs taken back (B68, part)
+
+- Pass 26 made Lexer::newlineFrom look for a lone '\r' on every line, a second memchr a line, for every token's
+  position.  A Source now says whether a '\r' is in its bytes at all (`lfOnly`, one memchr when the bytes are made, in
+  Source.cpp's `made`), and only a source that has one looks on each line.  (Computing it per Lexer instead cost +11% and
+  +31%: a Lexer is made for every body minted on demand, and each scanned the whole file.)
+- Pass 11's evalBool, Nix's context on any error of a condition or a Boolean operand, is a try around the operand: out of
+  line it cost about 20 instructions a condition (an `if`/`&&`/`||` microbenchmark of 2,000,000 iterations, 4.153 G
+  before pass 11, 4.297 G after).  Inlined into each operator ([[gnu::always_inline]]) it is 4.062 G on master's
+  measure (4.208 G).
+- Paid: the reserved words printIdentifier quotes are the syntax's keywords but `or` (NixSyntax.td's Keyword, through
+  symbolizeKeyword), not a second list in Source.cpp.  C++ 22,263 -> 22,261.
+- Tried and not kept: always_inline on composite::InRow's reads (the binary came out identical: they were inlined
+  already); dyn_pos read only for a select with computed keys (no difference on a select-heavy microbenchmark).
+Result (Mac, `MLNIX_DEFER=1`, the minimum of 7 alternating runs against master `b63d8ca`): nixos-toplevel 17.165 ->
+17.059 G (-0.62%), nixpkgs-73 14.542 -> 14.464 G (-0.54%), outputs identical.  Every gate as at pass 49: exact 488/488
+on both schedules, mlir 61/0, prims 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, and every probe set
+the same (the 145 with and without `--show-trace`, p7, p15, p19b, parse, p38lex, p28toml, p36toml, p48toml, p40prim,
+p42ops, p40flake, p43print in its four modes, p46query, p47enc, p47frag); the nixpkgs parse corpus (40,366 files)
+IDENTICAL.
+
+### Pass 51 (2026-12-03, from `7a4250d`): the Kali gate, and a benchmark generation after five weeks (B3, B29b closed; B69)
+
+Kali is the maintainer's Linux and Docker host since 2026-12-01 (OrbStack is retired; the D3M of 2026-12-02 built and
+measured there), and Kali has native Nix 2.35.4 and Lix 2.91.3 in /nix/store.  So B3, blocked since pass 1 on "nothing
+leaves the machine", is this track's to run: the tree goes there as `git archive` (scratch gaps/p49/kali-gen-run.sh: a
+detached kali-gen.sh in ~/gaps-mlnix/src-SHA, out to /tmp/kb/gen-SHA).
+- The gate of `7a4250d` failed 6 dialect tests on Kali: kali-gen.sh built mlnix and mlnix-opt alone, and the kif and
+  runtime tests need mlnix-kif and TrikeShedRuntime.  `52fc032`: the build stage builds every target.
+- The bench stage reused the October records of Nix and Lix (`--reuse-refs --auto-pin`), whose own commit (cd60c69) says
+  such ratios are not comparable across the host's clock states.  `BENCH_REFS=` now times them live in the same rounds.
+- The first bench run stopped mlnix demand at its cap (1.5x the pinned 2.48 s: 3.72 s); with the cap at 3x it ran.
+Result (Kali, `52fc03245`): build 2.5 min; lang 488/488 exact on both schedules; mlir 60/0, 7 RUN lines skipped; prims
+121/121; difftest 74/74 identical to Nix 2.35.4 and 73/74 to Lix 2.91.3, eager and demand; mlnixci 51 PASS, no C++ runtime
+library.  Generation 12, 5 interleaved rounds, outputs identical: nixos-toplevel Nix 4.01 s (median 4.46), Lix 4.65,
+mlnix eager 4.39, demand 3.92 (4.01); nixpkgs-73 Nix 3.78 (4.22), Lix 4.41, eager 4.27, demand 3.80 (4.10).  demand / Nix
+by the median: ×0.90 and ×0.97, where generation 11 (`ed817cba8`) had ×0.59 and ×0.53.  docs/bench/kali/12-52fc03245
+holds the host's output, and the README's block is rendered from it (readme-bench.py --check: up to date); the README's
+prose says the headline is gone.
+- B69 (new): the month's cost.  Nix's own times are the same or lower than in October, so it is mlnix's: on the Mac
+  `ed817cba8` against this tree (`MLNIX_DEFER=1`, the minimum of 3) is +18.0% instructions on nixos-toplevel and +35.1% on
+  nixpkgs-73, wall +16% and +28%, outputs identical.  B68's 3% is a small part of it.  Kali's wall times grew more
+  (+55%, +78%) than the Mac's (+16%, +28%): a share that is the platform's (x86_64 code, the allocator), or the host's
+  own drift since October; the attribution runs on both.
+
+#### The analysis of pass 51, analysed
+- The largest gap of the repository sat in a row marked blocked for 50 passes: B3's block was a rule (nothing leaves the
+  machine) that the maintainer's own later order (Linux work on Kali) had changed, and no pass re-read it.  A blocked row
+  is re-read when the facts it rests on move: the ledger's blocked rows are re-checked every pass now, not only the open
+  ones.
+- The benchmark that would have caught B69 at once was never run because its script's defaults (two targets built, the
+  references reused) made it fail or mislead quietly on a tree a month newer than its records.  A measuring tool's own
+  defaults are part of the gap analysis.
+
+### Pass 52 (2026-12-03, from `515697d`): B69 bisected; two of its causes fixed (-7.8% and -14.0% instructions)
+
+- Bisect (scratch gaps/p49: bisect.sh builds each commit in one worktree; minab2.sh, `MLNIX_DEFER=1`, the minimum of 3-5
+  runs against `ed817cba8`).  On master's first-parent line: 3ab5025 (Nov 8) +2.6/+3.2%, 3e54d52 +1.7/+1.6%, 2d8cd28
+  (Nov 18) +0.2/+0.3%, 3042c94 (Nov 19's hollowing series) +15.5/+29.5%, later D3Ms and the lanes at about that level
+  (a159391 +17.8/+31.5%, a1dbd3a +18.4/+32.8%).  Inside Nov 19: 70882f2 (list primops) +0.7/+0.7%, fa2d569 (checked
+  arithmetic) +1.7/+4.5%, e61d896 +2.3/+4.8%, 8cb2bb7 +2.7/+5.6%, fe914b8 (lexer) +3.9/+6.9%, 8f5411c (eval-core
+  comparison) +4.6/+7.2%, **e192f43 (the derivation ATerm writer into DrvUnparse.mlir) +13.4/+26.7%**, 3ff88db
+  (DrvStrictOps) +16.6/+30.4%.  A microbenchmark of 2,000 derivations with 15 KB of strings each (gaps/p49/drv-bench.nix):
+  0.88 G instructions at `ed817cba8`, 6.24 G at pass 50.
+- Cause 1 (sample of that benchmark): composite::Text::put(n, c), which resize uses, filled a byte at a time, each byte a
+  put(c) with its own room check; the unparse bridge's `drained` resizes a Text to the ATerm's worst-case bound (twice the
+  strings' bytes) before every write.  Now one room() and one memset.
+- Cause 2: a drain of a small block was a memmove call: each byte of an escaped string (one piece of the escape table a
+  byte) and each 16-byte row of `//`'s union (Rows.mlir's union_into: 63 of the 172 memmove samples on nixpkgs-73).
+  moveBlock (CursorLowering.cpp) now moves a block of at most 16 bytes as two loads and two stores of its two ends (8, 4,
+  2 or 1 bytes wide; every load before any store, so overlap is still safe) and calls memmove past that.  With a constant
+  length the chain folds to the loads and stores (drain-block.mlir's FOLDED lines now check that form).
+- Tried and not kept: DrvUnparse's escape as runs between the escaped bytes (a fold, a where, and a part per run): 2.24
+  G on the benchmark against 2.14 G for the per-byte form once cause 2 was fixed, and +0.8% on the workloads; a compare
+  chain instead of the escape table (the vectorizer's cost model would not widen an i64 count of i8 compares): +17%.
+- Paid: isSeriesOf once (TrikeShed.h) for the confix and kif verifiers; the parser's select and has-attr share their path
+  IR (pathIR).  C++ 22,261 -> 22,260.
+Result (Mac, against master `b63d8ca`, `MLNIX_DEFER=1`, minimum of 5): nixos-toplevel 17.293 -> 15.943 G (-7.81%, wall
+1.39 -> 1.33 s), nixpkgs-73 14.630 -> 12.578 G (-14.03%, wall 1.15 -> 1.05 s), outputs identical.  Against `ed817cba8`
+it is now +12.6% and +17.4% (+18.0% and +35.1% before): B69 stays open.  The benchmark: 6.24 -> 2.15 G.  Every gate as at
+pass 49: exact 488/488 on both schedules, mlir 61/0, prims 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0,
+every probe set the same; the nixpkgs parse corpus IDENTICAL (1.43 -> 1.35 s).
+Kali (pass 53's measure, scripts kali-ab.sh: perf's user-space instructions, `MLNIX_DEFER=1`, 5 alternating runs; the
+minimum and the median agree within 0.1% there): 52fc032 -> 7bffb49 nixos-toplevel 15.069 -> 13.737 G (-8.84%),
+nixpkgs-73 14.053 -> 11.866 G (-15.56%), outputs identical; wall minimum 3,920 -> 3,812 ms and 3,729 -> 3,648 ms.  The
+gate of 7bffb49 there: lang 488/488 exact both schedules, mlir 60/0, prims 121/121, difftest 74/74 (Nix) and 73/74 (Lix).
+
+### Pass 53 (2026-12-03, from `7bffb49`): the parser's types made once a parse (B69, part)
+
+- A sample of nixpkgs-73 at 7bffb49 put ~150 of ~2,700 main-thread samples in MLIR's parametric storage uniquer (a
+  hashed, locked lookup): the parser asked `nd::stringType(ctx)` (four uniqued types: i8, a series of it, a series of
+  that, their join) for every string literal and interpolation, `nd::fnType` for every lambda, and the list and
+  attribute-set types for every list and set.  At `ed817cba8` every op made a !nix.value, a singleton.  The Parser now
+  keeps each type once a parse (valTy, listTy, attrsTy, strTy, fnTy, made at first use).
+- Paid: TrikeShedDialect.cpp's two `nodes` lambdas and SumoDialect.cpp's i32Series are isSeriesOf(t, 32) (pass 52's
+  TrikeShed.h).  C++ 22,260 -> 22,252.
+Result (Mac, `MLNIX_DEFER=1`, minimum of 5 against 7bffb49): nixos-toplevel 15.938 -> 15.676 G (-1.64%), nixpkgs-73 12.570
+-> 12.364 G (-1.64%), outputs identical.  Every gate as at pass 52 (exact 488/488 both schedules, mlir 61/0, prims
+121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe set the same, the parse corpus IDENTICAL).
+
+### Pass 54 (2026-12-03, from `bcc79bf`): the confix scan's stacks kept, not allocated per scan (B69: Linux's wall time)
+
+- Kali, against `ed817cba8`, the same commit pair: user-space instructions +12.4% and +17.3% (perf stat, kali-ab.sh) but
+  wall time +44% and +62% (2,642 -> 3,809 ms, 2,150 -> 3,493 ms).  So most of Kali's loss was not instructions.  perf
+  stat of one nixpkgs-73 run: task-clock 2.39 -> 4.09 s, page faults 6,014 -> 48,934; strace -f -c: mmap 1,328 ->
+  43,178 calls, munmap -> 41,858, madvise 322 -> 42,163.  The big ones (gdb on mmap): 18,492 each of 377 MB and 126 MB
+  and 4,806 of 16 MB, every one malloc's mmap for confix_scan_nix's three stacks (memref.alloc of n + 1 state bytes,
+  3 (n + 1) band words, n + 1 pending ends: 33 bytes a byte of the source).  A lazy parse rescans from each band it meets
+  (Bands::need, rooted), so a 11 MB all-packages.nix paid ~500 MB of fresh, faulted, freed memory per band met.
+  (glibc's malloc mmaps a block over its threshold and munmaps it on free; macOS's allocator keeps large blocks, so the
+  Mac saw little of it.)
+- The stacks are now the caller's: three more words in the scan record (Confix.td documents them as scratch), one block
+  a thread in the bridge (Confix.cpp's runScan), grown to the largest source and kept; untouched pages past the deepest
+  nesting are never faulted.  confix-bands.mlir gives its record the three arrays.
+- Paid: isPairsOf (TrikeShed.h) for five verifiers' (start, length) / (first, count) series checks (parts, combineAll,
+  adjacency, closure x2); the scan record's static asserts one; the adopted counts one statement.  C++ 22,252 -> 22,243.
+Result: Kali (kali-ab.sh, 5 alternating runs, against bcc79bf) wall minimum nixos-toplevel 4,316 -> 3,035 ms (-29.7%),
+nixpkgs-73 3,894 -> 2,904 ms (-25.4%); instructions -0.14% and -0.20%; outputs identical.  Mac (`MLNIX_DEFER=1`,
+minimum of 5, against 7bffb49): 15.921 -> 15.509 G (-2.59%), 12.546 -> 12.235 G (-2.48%), wall -2.3% and -5.9%.  Every
+gate as at pass 53, every probe set the same, the parse corpus IDENTICAL (1.42 -> 1.34 s).
+Generation 13 (`5fb6591fe`, Kali, kali-gen.sh build, gates and bench, Nix and Lix live in the same 5 rounds; the host
+busier than at generation 12, Nix's own minimum 4.60 s against 4.01): lang 488/488 exact both schedules, mlir 60/0,
+prims 121/121, difftest 74/74 and 73/74; nixos-toplevel Nix 4.60 s (median 5.00), mlnix eager 3.67, demand 3.13 (3.26),
+demand / Nix ×0.65 by the median; nixpkgs-73 Nix 4.54 (4.59), eager 3.33, demand 2.88 (3.18), ×0.69.  Rendered into the
+README (readme-bench.py --check: up to date).
+
+### Pass 55 (2026-12-03, from `3fc8eb1`): a set lookup reads O(log n) rows again (B69, part)
+
+- perf's per-symbol difference on Kali (scripts kali-prof.sh, kali-prof-diff.sh: user instructions of one nixpkgs-73 run,
+  `ed817cba8` against `5fb6591`) put set_intersect at +255 M: SetOps.mlir's intersectAttrs, like getAttr and hasAttr
+  (set_find), gathered the probed set's symbols into a fresh buffer on every call before bisecting it, a malloc and n
+  loads a lookup where `ed817cba8` bisected in place.  callPackage intersects a function's formals with all of nixpkgs (40k
+  rows), so each call copied 320 KB.  The rows are now a series of u32 words over the set's own memory (set_words: a
+  descriptor, four words a row), which trikeshed-lower-cursors' fuseSeriesReads bisects in place: its region holds only
+  trikeshed.at, where the old one's llvm.load made it materialize.  (scratch gaps/p49/gather-check.sh lists lazy series
+  with loads that a bisect, an at or a slice reads: none is left but GroupOps' listToAttrs rows, which force in order and
+  are meant to be made once.)
+- Paid: AdjacencyLowering's two edge loops one (eachEdge); every lowered module's cursors output is byte-identical before
+  and after.  C++ 22,243 -> 22,235.
+Result (Mac, `MLNIX_DEFER=1`, minimum of 5, against 5fb6591): nixos-toplevel 15.548 -> 15.436 G (-0.72%), nixpkgs-73
+12.263 -> 12.023 G (-1.96%), outputs identical.  Every gate as at pass 54 (exact 488/488 both schedules, mlir 61/0, prims
+121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe set the same, the parse corpus IDENTICAL).
+
+### Pass 56 (2026-12-03, from `0b571e8`): an ATerm string with nothing to escape is one block (B69, part)
+
+- DrvUnparse.mlir's four string sites (output paths, inputs, sources, args and env values) drained every string a byte
+  a part, each part one piece of the escape table.  Now a fold first asks whether any byte escapes (`" \ newline CR tab`,
+  dr_esc's compares, which the loop vectorizer widens: 7 loops vectorized in the module); a string with none is one part,
+  itself, one block move, and only a string with an escapable byte is drained a byte a part as before.
+- Result (Mac, `MLNIX_DEFER=1`): the 2,000-derivation benchmark (gaps/p49/drv-bench.nix) 2.19 -> 1.49 G instructions
+  (`ed817cba8`: 0.91 G); the workloads -0.13% and -0.31% (minimum of 5 against 0b571e8), outputs identical; the escape
+  probe (gaps/p49/drv-esc.nix: every escaped byte at the start, middle and end of each field, drvPath and outPath of 16
+  derivations) byte-identical.  Every gate as at pass 55, every probe set the same, the parse corpus IDENTICAL.  No C++.

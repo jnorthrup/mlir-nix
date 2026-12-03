@@ -1810,8 +1810,9 @@ void evalSelect(EvalState &st, Node *n, Frame *env, Value &out) {
   }
 }
 
-// Nix's evalBool: a condition's or operand's context goes on any error its evaluation throws, not only on its type error
-static bool evalBool(EvalState &st, Frame *env, Node *v, PosPtr pos, const char *ctx) {
+// Nix's evalBool: a condition's or operand's context goes on any error its evaluation throws, not only on its type error.
+// Inlined into each operator: out of line, its call cost about 20 instructions a condition (B68)
+[[gnu::always_inline]] static inline bool evalBool(EvalState &st, Frame *env, Node *v, PosPtr pos, const char *ctx) {
   Value t;
   try { return st.forceBool(st.operand(env, v, t), pos, ""); } catch (EvalError &e) { e.addTrace(pos, cp::Text(ctx)); throw; }
 }

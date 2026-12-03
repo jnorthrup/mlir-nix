@@ -1,6 +1,6 @@
 // confix.bands: the Nix delimiter scan (the frontend's Bands, Nix/Confix.h), the body of the op in
 // lowered/nixfrontend/ConfixScan.mlir (compiled at build time, linked into MLIRNix as confix.ll's scanner).  The record
-// is Confix.td's: src, n, start, rooted, span, kind, stmts, ends, rows, nends, rowCap, endCap; the status 0 balanced,
+// is Confix.td's: src, n, start, rooted, span, kind, stmts, ends, rows, nends, rowCap, endCap, st, stack, pend; the status 0 balanced,
 // 1 not, 2 room.  The cases below are what the C++ Scanner gave for these texts (span open << 32 | close, stmts
 // first << 32 | count into ends):
 //   { a=1; b="x"; }  rows 2: the brace 0..14 with ends [5, 12], the string 9..11 with none
@@ -15,7 +15,7 @@
 // LLVM-DAG: llvm.func @confix_scan_nix(!llvm.ptr) -> i32
 // LLVM: llvm.call @confix_scan_nix(%{{.*}}) : (!llvm.ptr) -> i32
 
-!rec = !llvm.struct<(ptr, i64, i64, i64, ptr, ptr, ptr, ptr, i64, i64, i64, i64)>
+!rec = !llvm.struct<(ptr, i64, i64, i64, ptr, ptr, ptr, ptr, i64, i64, i64, i64, ptr, ptr, ptr)>
 
 llvm.mlir.global internal constant @text1("{ a=1; b=\22x\22; }") {addr_space = 0 : i32}
 llvm.mlir.global internal constant @text2("{") {addr_space = 0 : i32}
@@ -69,6 +69,16 @@ llvm.func private @scan(%src: !llvm.ptr, %n: i64, %start: i64, %rooted: i64, %re
   %c64 = llvm.mlir.constant(64 : i64) : i64
   %f11 = llvm.getelementptr %rec[0, 11] : (!llvm.ptr) -> !llvm.ptr, !rec
   llvm.store %c64, %f11 : i64, !llvm.ptr
+  // the scan's stacks, the caller's: n + 1 state bytes, 3 (n + 1) band words, n + 1 pending ends (the texts are short)
+  %st = llvm.alloca %one x !llvm.array<64 x i8> : (i64) -> !llvm.ptr
+  %stack = llvm.alloca %one x !llvm.array<64 x i64> : (i64) -> !llvm.ptr
+  %pend = llvm.alloca %one x !llvm.array<64 x i64> : (i64) -> !llvm.ptr
+  %f12 = llvm.getelementptr %rec[0, 12] : (!llvm.ptr) -> !llvm.ptr, !rec
+  llvm.store %st, %f12 : !llvm.ptr, !llvm.ptr
+  %f13 = llvm.getelementptr %rec[0, 13] : (!llvm.ptr) -> !llvm.ptr, !rec
+  llvm.store %stack, %f13 : !llvm.ptr, !llvm.ptr
+  %f14 = llvm.getelementptr %rec[0, 14] : (!llvm.ptr) -> !llvm.ptr, !rec
+  llvm.store %pend, %f14 : !llvm.ptr, !llvm.ptr
   %status = confix.bands %rec : !llvm.ptr
   llvm.return %status : i32
 }

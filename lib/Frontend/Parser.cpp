@@ -196,7 +196,7 @@ struct Lexer : public lex::Rules {
     const char *b = src.data() + from, *e = src.data() + src.size();
     auto *q = static_cast<const char *>(memchr(b, '\n', size_t(e - b)));
     if (!q) q = e;
-    auto *r = static_cast<const char *>(memchr(b, '\r', size_t(q - b))); // the first '\r' of the line: "\r\n" only as q's
+    auto *r = origin->text->lfOnly ? nullptr : static_cast<const char *>(memchr(b, '\r', size_t(q - b))); // the line's first '\r': "\r\n" only as q's
     return size_t((r && (q == e || r + 1 != q) ? r : q) - src.data());
   }
 
@@ -422,7 +422,7 @@ struct Parser {
     Value result;
     eagerAt = cur().offset;
     if (go->scoped) { // scope: <expr>, with the scope's names bound lexically
-      auto lam = nd::LambdaOp::create(b, noLoc(), nd::fnType(b.getContext()), mlir::ArrayAttr(), mlir::DenseBoolArrayAttr(), false,
+      auto lam = nd::LambdaOp::create(b, noLoc(), fnTy(), mlir::ArrayAttr(), mlir::DenseBoolArrayAttr(), false,
                                       b.getStringAttr("scope"), mlir::StringAttr(), mlir::DenseI64ArrayAttr(),
                                       mlir::ValueRange{}, mlir::IntegerAttr(), 0);
       mlir::Block *lb = new mlir::Block();
@@ -583,11 +583,14 @@ struct Parser {
   // Ops (Gen)
   //===--------------------------------------------------------------------===//
 
-  mlir::Type valTy() { return nd::ValueType::get(b.getContext()); }
+  mlir::Type valT, listT, attrsT, strT, fnT; // the types ops are made with, each uniqued once a parse (a get() is a hashed lookup)
+  mlir::Type valTy() { return valT ? valT : valT = nd::ValueType::get(b.getContext()); }
   /// A list (PRELOAD.md: Series<!nix.value>).
-  mlir::Type listTy() { return composite::SeriesType::get(b.getContext(), valTy()); }
+  mlir::Type listTy() { return listT ? listT : listT = composite::SeriesType::get(b.getContext(), valTy()); }
   /// An attribute set: its rows in name order (Series2<symbol, value>).
-  mlir::Type attrsTy() { return composite::Series2Type::get(b.getContext(), b.getIntegerType(32), valTy()); }
+  mlir::Type attrsTy() { return attrsT ? attrsT : attrsT = composite::Series2Type::get(b.getContext(), b.getIntegerType(32), valTy()); }
+  mlir::Type strTy() { return strT ? strT : strT = nd::stringType(b.getContext()); }
+  mlir::Type fnTy() { return fnT ? fnT : fnT = nd::fnType(b.getContext()); }
   mlir::Location noLoc() { return mlir::UnknownLoc::get(b.getContext()); }
   /// The position word of `p` (Nix/Pos.h): what an op carries in its `pos` property.
   int64_t at(Pos p) {
@@ -634,7 +637,7 @@ struct Parser {
                                                   : nd::BuiltinOp::create(b, noLoc(), valTy(), Name::persist(name)).getResult();
     return builtinCache[name] = v;
   }
-  Value str(Name n) { return nd::StringOp::create(b, noLoc(), nd::stringType(b.getContext()), n); }
+  Value str(Name n) { return nd::StringOp::create(b, noLoc(), strTy(), n); }
   /// `base.key` with a literal key.
   Value selectLiteral(Pos p, Value base, Name key, Value def = Value()) {
     Name path[1] = {key};
@@ -802,6 +805,14 @@ struct Parser {
     }
     return f;
   }
+  /// A select's or a has-attr's path in the IR: the names, and each computed key's value and place (Nix's getPos of it,
+  /// for its error)
+  struct PathIR { llvm::SmallVector<Name> comps; llvm::SmallVector<Value> dyn; llvm::SmallVector<int64_t> dynAt; };
+  PathIR pathIR(Path &path) {
+    PathIR r;
+    for (Comp &c : path) if (r.comps.push_back(c.name); c.computed()) r.dyn.push_back(val(c.expr)), r.dynAt.push_back(at(c.expr.pos));
+    return r;
+  }
   Node select(Pos p, Node &e, Path &path, Node *def) {
     if (mode == Mode::Show) {
       for (Comp &c : path)
@@ -812,15 +823,9 @@ struct Parser {
     }
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     Value base = val(e);
-    llvm::SmallVector<Name> comps;
-    llvm::SmallVector<Value> dyn;
-    llvm::SmallVector<int64_t> dynAt; // each computed key's place (Nix's getPos of it), for its error
-    for (Comp &c : path) {
-      comps.push_back(c.name);
-      if (c.computed()) dyn.push_back(val(c.expr)), dynAt.push_back(at(c.expr.pos));
-    }
+    PathIR q = pathIR(path);
     Value dv = def ? val(*def) : Value();
-    return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, dyn, dv, comps, dynAt, at(p)));
+    return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, q.dyn, dv, q.comps, q.dynAt, at(p)));
   }
   Node hasAttr(Pos p, Node &e, Path &path) {
     if (mode == Mode::Show) {
@@ -830,14 +835,8 @@ struct Parser {
     }
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     Value base = val(e);
-    llvm::SmallVector<Name> comps;
-    llvm::SmallVector<Value> dyn;
-    llvm::SmallVector<int64_t> dynAt;
-    for (Comp &c : path) {
-      comps.push_back(c.name);
-      if (c.computed()) dyn.push_back(val(c.expr)), dynAt.push_back(at(c.expr.pos));
-    }
-    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, dyn, comps, dynAt, at(p)));
+    PathIR q = pathIR(path);
+    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, q.dyn, q.comps, q.dynAt, at(p)));
   }
   Node not_(Pos p, Node e) {
     if (mode == Mode::Show) return text(composite::cat("(! ", txt(e), ")"), K_EXPR, p);
@@ -876,7 +875,7 @@ struct Parser {
     auto vs = llvm::to_vector(parts |α| [&](Node &x) { return val(x); });
     auto ps = llvm::to_vector(parts |α| [&](Node &x) { return at(x.pos); }); // each part's place for its errors (part_pos)
     if (forceString) // an interpolation: always a string
-      return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), nd::stringType(b.getContext()), vs, ps, at(p)));
+      return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), strTy(), vs, ps, at(p)));
     return mk(K_EXPR, p, nd::ConcatStringsOp::create(b, noLoc(), valTy(), vs, ps, at(p)));
   }
   Node intLit(int64_t v, Pos p) {
@@ -1635,7 +1634,7 @@ struct Parser {
       hasDef.push_back(f.hasDef);
       locs.push_back(at(f.pos));
     }
-    return nd::LambdaOp::create(b, noLoc(), nd::fnType(b.getContext()), h.formals ? b.getArrayAttr(names) : mlir::ArrayAttr(),
+    return nd::LambdaOp::create(b, noLoc(), fnTy(), h.formals ? b.getArrayAttr(names) : mlir::ArrayAttr(),
                                 h.formals ? b.getDenseBoolArrayAttr(hasDef) : mlir::DenseBoolArrayAttr(), h.ellipsis,
                                 h.arg.isNull() ? mlir::StringAttr() : b.getStringAttr(h.arg.str()), mlir::StringAttr(),
                                 h.formals ? b.getDenseI64ArrayAttr(locs) : mlir::DenseI64ArrayAttr(), caps, bodyIndex,

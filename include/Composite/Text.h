@@ -56,7 +56,7 @@ struct Text {
     return *this;
   }
   template <class V> requires ByteView<V> Text &put(const V &v) { return put(static_cast<const char *>(v.data()), static_cast<size_t>(v.size())); }
-  Text &put(size_t n, char c) { for (size_t i = 0; i < n; i++) put(c); return *this; }
+  Text &put(size_t n, char c) { if (n) room(size() + n), __builtin_memset(bytes.p + bytes.n, c, n), bytes.n += uint32_t(n), bytes.p[bytes.n] = 0; return *this; } // one fill (B69)
   /// The decimal digits of x, with a '-' when negative (INT64_MIN too).
   Text &putInt(int64_t x) {
     uint64_t u = x < 0 ? 0 - uint64_t(x) : uint64_t(x);

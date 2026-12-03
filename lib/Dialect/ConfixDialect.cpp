@@ -32,10 +32,7 @@
 namespace mlir::confix {
 
 namespace {
-bool isSeriesOf(Type t, unsigned width) {
-  auto s = dyn_cast<composite::SeriesType>(t);
-  return s && s.getElement().isSignlessInteger(width);
-}
+using composite::isSeriesOf;
 /// !trikeshed.cursor<"ConfixIndex", [!trikeshed.twin<i32>, i8, !trikeshed.twinpacked<i32>]>
 bool isIndexRows(Type t) {
   auto c = dyn_cast<composite::CursorType>(t);

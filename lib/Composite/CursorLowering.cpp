@@ -190,7 +190,20 @@ bool moveBlock(OpBuilder &b, Location loc, Value src, Value srcOffset, Value dst
   };
   Value read = address(src, srcOffset), written = address(dst, dstOffset);
   Value length = arith::MulIOp::create(b, loc, arith::IndexCastOp::create(b, loc, i64, count), cInt(b, loc, i64, bytes));
-  LLVM::MemmoveOp::create(b, loc, written, read, length, /*isVolatile=*/false);
+  // A block of at most 16 bytes (a row of a set, a piece of an escape table: the common case) moves without a call: two
+  // loads of the widest unit that fits, from its two ends (they overlap when the block is shorter than two), then two
+  // stores; every load is made before any store, so the two blocks may overlap.  A longer block is one memmove.
+  OpBuilder::InsertionGuard g(b);
+  auto ifLength = [&](arith::CmpIPredicate p, int64_t n) { auto i = scf::IfOp::create(b, loc, arith::CmpIOp::create(b, loc, p, length, cInt(b, loc, i64, n)), true); return b.setInsertionPointToStart(i.thenBlock()), i; };
+  auto small = ifLength(arith::CmpIPredicate::ule, 16);
+  for (unsigned w : {8u, 4u, 2u, 1u}) { // 8..16, 4..7, 2..3 and 1 bytes (none when the block is empty)
+    auto wide = ifLength(w > 1 ? arith::CmpIPredicate::uge : arith::CmpIPredicate::eq, w);
+    auto end = [&, tail = Value(arith::SubIOp::create(b, loc, length, cInt(b, loc, i64, w)))](Value p) { return LLVM::GEPOp::create(b, loc, ptr, b.getI8Type(), p, ArrayRef<LLVM::GEPArg>{tail}).getResult(); };
+    Value h = LLVM::LoadOp::create(b, loc, b.getIntegerType(8 * w), read, 1), e = LLVM::LoadOp::create(b, loc, h.getType(), end(read), 1);
+    LLVM::StoreOp::create(b, loc, h, written, 1), LLVM::StoreOp::create(b, loc, e, end(written), 1);
+    b.setInsertionPointToStart(wide.elseBlock());
+  }
+  b.setInsertionPointToStart(small.elseBlock()), LLVM::MemmoveOp::create(b, loc, written, read, length, /*isVolatile=*/false);
   return true;
 }
 
@@ -855,16 +868,17 @@ struct AdjacencyLowering : Lowering<AdjacencyOp> {
       store(rw, loc, cInt(rw, loc, i64, 0), index, clear.getInductionVar());
       rw.setInsertionPointAfter(clear);
     }
-    {
-      auto count = scf::ForOp::create(rw, loc, zero, m, one);
-      rw.setInsertionPoint(count.getBody()->getTerminator());
-      Value f = load(rw, loc, from, count.getInductionVar());
+    // body(e, k) for each edge e whose from[e] is a node k, in edge order
+    auto eachEdge = [&](auto body) {
+      auto loop = scf::ForOp::create(rw, loc, zero, m, one);
+      rw.setInsertionPoint(loop.getBody()->getTerminator());
+      Value e = loop.getInductionVar(), f = load(rw, loc, from, e);
       auto kept = scf::IfOp::create(rw, loc, inRange(f), /*withElseRegion=*/false);
       rw.setInsertionPoint(kept.thenBlock()->getTerminator());
-      Value k = arith::IndexCastOp::create(rw, loc, idx, f);
-      store(rw, loc, arith::AddIOp::create(rw, loc, load(rw, loc, index, k), cInt(rw, loc, i64, 1)).getResult(), index, k);
-      rw.setInsertionPointAfter(count);
-    }
+      body(e, arith::IndexCastOp::create(rw, loc, idx, f).getResult());
+      rw.setInsertionPointAfter(loop);
+    };
+    eachEdge([&](Value, Value k) { store(rw, loc, arith::AddIOp::create(rw, loc, load(rw, loc, index, k), cInt(rw, loc, i64, 1)).getResult(), index, k); });
     // firsts: the running sum, packed with each count; `next` starts at each first
     Value next = memref::AllocOp::create(rw, loc, MemRefType::get({ShapedType::kDynamic}, i64), ValueRange{n});
     auto sum = scf::ForOp::create(rw, loc, zero, n, one, ValueRange{cInt(rw, loc, i64, 0)});
@@ -878,19 +892,11 @@ struct AdjacencyLowering : Lowering<AdjacencyOp> {
     }
     rw.setInsertionPointAfter(sum);
     Value ends = newSeriesBuffer(rw, loc, i32, arith::IndexCastUIOp::create(rw, loc, idx, sum.getResult(0)));
-    {
-      auto fill = scf::ForOp::create(rw, loc, zero, m, one);
-      rw.setInsertionPoint(fill.getBody()->getTerminator());
-      Value e = fill.getInductionVar();
-      Value f = load(rw, loc, from, e);
-      auto kept = scf::IfOp::create(rw, loc, inRange(f), /*withElseRegion=*/false);
-      rw.setInsertionPoint(kept.thenBlock()->getTerminator());
-      Value k = arith::IndexCastOp::create(rw, loc, idx, f);
+    eachEdge([&](Value e, Value k) {
       Value at = load(rw, loc, next, k);
       store(rw, loc, load(rw, loc, to, e), ends, at);
       store(rw, loc, arith::AddIOp::create(rw, loc, at, cInt(rw, loc, i64, 1)).getResult(), next, k);
-      rw.setInsertionPointAfter(fill);
-    }
+    });
     rw.replaceOp(op, ValueRange{index, ends});
     return success();
   }
@@ -1650,7 +1656,7 @@ struct LowerCursors : PassWrapper<LowerCursors, OperationPass<ModuleOp>> {
     CursorTypes types;
     ConversionTarget target(*ctx);
     target.addLegalDialect<arith::ArithDialect, memref::MemRefDialect, scf::SCFDialect>();
-    target.addLegalOp<LLVM::IntToPtrOp, LLVM::GEPOp, LLVM::MemmoveOp>(); // moveBlock's: a block's two addresses and its move
+    target.addLegalOp<LLVM::IntToPtrOp, LLVM::GEPOp, LLVM::MemmoveOp, LLVM::LoadOp, LLVM::StoreOp>(); // moveBlock's: addresses, move
     target.addIllegalDialect<TrikeShedDialect>();
     target.addLegalOp<KeyOp>(); // read by the patterns, erased below
     target.addLegalOp<ClusterOrderOp>(); // trikeshed-lower-clusters' business
