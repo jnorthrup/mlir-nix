@@ -439,6 +439,41 @@ struct Store {
   composite::Text infoFile(std::string_view path) const;
   SortedMap<composite::Text> realise(std::string_view drvPath,
                                              SortedSet &visiting);
+<<<<<<< HEAD
+||||||| 1b96b68
+  void runBuilder(std::string_view drvPath, const Derivation &drv,
+                  const SortedMap<composite::Text> &outputs);
+  void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
+};
+
+/// confix.checked's record (Confix.td): src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end; its
+/// arrays here, grown when the scan asks (nixev_json_grow, StructuredAttrs.cpp).  builtins.fromJSON and the structured attributes read JSON so.
+struct JsonRec {
+  uint64_t w[16] = {};
+  composite::MutableSeries<uint64_t> span, kids, stack;
+  composite::MutableSeries<uint8_t> tag;
+  composite::MutableSeries<uint32_t> kid, pend;
+  void size(uint64_t rows, uint64_t depth) {
+    span.resize(rows), kids.resize(rows), tag.resize(rows), kid.resize(rows), pend.resize(rows), stack.resize(depth);
+    w[3] = rows, w[4] = uint64_t(span.data()), w[5] = uint64_t(tag.data()), w[6] = uint64_t(kids.data()), w[7] = uint64_t(kid.data());
+    w[9] = uint64_t(stack.data()), w[11] = depth, w[12] = uint64_t(pend.data());
+  }
+=======
+};
+
+/// confix.checked's record (Confix.td): src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end; its
+/// arrays here, grown when the scan asks (nixev_json_grow, StructuredAttrs.cpp).  builtins.fromJSON and the structured attributes read JSON so.
+struct JsonRec {
+  uint64_t w[16] = {};
+  composite::MutableSeries<uint64_t> span, kids, stack;
+  composite::MutableSeries<uint8_t> tag;
+  composite::MutableSeries<uint32_t> kid, pend;
+  void size(uint64_t rows, uint64_t depth) {
+    span.resize(rows), kids.resize(rows), tag.resize(rows), kid.resize(rows), pend.resize(rows), stack.resize(depth);
+    w[3] = rows, w[4] = uint64_t(span.data()), w[5] = uint64_t(tag.data()), w[6] = uint64_t(kids.data()), w[7] = uint64_t(kid.data());
+    w[9] = uint64_t(stack.data()), w[11] = depth, w[12] = uint64_t(pend.data());
+  }
+>>>>>>> a07742c48666041206b0f0135d38605ec2fb90a1
 };
 
 /// (.attrs.json, .attrs.sh) contents for a structured-attrs derivation.
