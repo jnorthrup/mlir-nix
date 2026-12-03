@@ -1600,3 +1600,24 @@ gate of 7bffb49 there: lang 488/488 exact both schedules, mlir 60/0, prims 121/1
 Result (Mac, `MLNIX_DEFER=1`, minimum of 5 against 7bffb49): nixos-toplevel 15.938 -> 15.676 G (-1.64%), nixpkgs-73 12.570
 -> 12.364 G (-1.64%), outputs identical.  Every gate as at pass 52 (exact 488/488 both schedules, mlir 61/0, prims
 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe set the same, the parse corpus IDENTICAL).
+
+### Pass 54 (2026-12-03, from `bcc79bf`): the confix scan's stacks kept, not allocated per scan (B69: Linux's wall time)
+
+- Kali, against `ed817cba8`, the same commit pair: user-space instructions +12.4% and +17.3% (perf stat, kali-ab.sh) but
+  wall time +44% and +62% (2,642 -> 3,809 ms, 2,150 -> 3,493 ms).  So most of Kali's loss was not instructions.  perf
+  stat of one nixpkgs-73 run: task-clock 2.39 -> 4.09 s, page faults 6,014 -> 48,934; strace -f -c: mmap 1,328 ->
+  43,178 calls, munmap -> 41,858, madvise 322 -> 42,163.  The big ones (gdb on mmap): 18,492 each of 377 MB and 126 MB
+  and 4,806 of 16 MB, every one malloc's mmap for confix_scan_nix's three stacks (memref.alloc of n + 1 state bytes,
+  3 (n + 1) band words, n + 1 pending ends: 33 bytes a byte of the source).  A lazy parse rescans from each band it meets
+  (Bands::need, rooted), so a 11 MB all-packages.nix paid ~500 MB of fresh, faulted, freed memory per band met.
+  (glibc's malloc mmaps a block over its threshold and munmaps it on free; macOS's allocator keeps large blocks, so the
+  Mac saw little of it.)
+- The stacks are now the caller's: three more words in the scan record (Confix.td documents them as scratch), one block
+  a thread in the bridge (Confix.cpp's runScan), grown to the largest source and kept; untouched pages past the deepest
+  nesting are never faulted.  confix-bands.mlir gives its record the three arrays.
+- Paid: isPairsOf (TrikeShed.h) for five verifiers' (start, length) / (first, count) series checks (parts, combineAll,
+  adjacency, closure x2); the scan record's static asserts one; the adopted counts one statement.  C++ 22,252 -> 22,243.
+Result: Kali (kali-ab.sh, 5 alternating runs, against bcc79bf) wall minimum nixos-toplevel 4,316 -> 3,035 ms (-29.7%),
+nixpkgs-73 3,894 -> 2,904 ms (-25.4%); instructions -0.14% and -0.20%; outputs identical.  Mac (`MLNIX_DEFER=1`,
+minimum of 5, against 7bffb49): 15.921 -> 15.509 G (-2.59%), 12.546 -> 12.235 G (-2.48%), wall -2.3% and -5.9%.  Every
+gate as at pass 53, every probe set the same, the parse corpus IDENTICAL (1.42 -> 1.34 s).

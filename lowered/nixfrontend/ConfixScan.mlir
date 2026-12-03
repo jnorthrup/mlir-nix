@@ -14,7 +14,7 @@
 // Lowered at build time by lib/CMakeLists.txt's mlnix_lower_trikeshed (the stock buffer pipeline, its cf loops lifted to
 // scf first) and linked into NixFrontend; the C++ bridge (lib/Frontend/Confix.cpp) sizes the Bands and adopts the rows.
 
-!rec = !llvm.struct<(ptr, i64, i64, i64, ptr, ptr, ptr, ptr, i64, i64, i64, i64)>
+!rec = !llvm.struct<(ptr, i64, i64, i64, ptr, ptr, ptr, ptr, i64, i64, i64, i64, ptr, ptr, ptr)>
 !stt = !llvm.struct<(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)>
 
 llvm.mlir.global internal constant @nx_idstart(dense<[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<256xi8>) {addr_space = 0 : i32} : !llvm.array<256 x i8>
@@ -690,26 +690,25 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   func.call @nx_wp(%s, %c1016, %stmts0) : (!llvm.ptr, i64, !llvm.ptr) -> ()
   %c1017 = arith.constant 19 : i64
   func.call @nx_wp(%s, %c1017, %ends0) : (!llvm.ptr, i64, !llvm.ptr) -> ()
+  // the state stack (n + 1 bytes), the band stack (3 (n + 1) words) and the pending ends (n + 1 words): the caller's
+  // scratch (rec fields 12-14, kept between scans), not allocated here: a lazy rooted scan of a band ran per band met,
+  // and allocating 33 bytes a byte of the WHOLE source each time was an mmap, a munmap and their faults on Linux (B69)
   %n1 = arith.addi %n0, %c1 : i64
-  %ni = arith.index_cast %n1 : i64 to index
-  %stm = memref.alloc(%ni) : memref<?xi8>
-  %sti = memref.extract_aligned_pointer_as_index %stm : memref<?xi8> -> index
-  %st64 = arith.index_cast %sti : index to i64
+  %f12 = llvm.getelementptr %rec[0, 12] : (!llvm.ptr) -> !llvm.ptr, !rec
+  %stp = llvm.load %f12 : !llvm.ptr -> !llvm.ptr
+  %st64 = llvm.ptrtoint %stp : !llvm.ptr to i64
   %c1018 = arith.constant 13 : i64
   func.call @nx_wr(%s, %c1018, %st64) : (!llvm.ptr, i64, i64) -> ()
-  %n3 = arith.muli %n1, %c3 : i64
-  %n3i = arith.index_cast %n3 : i64 to index
-  %stackm = memref.alloc(%n3i) : memref<?xi64>
-  %stacki = memref.extract_aligned_pointer_as_index %stackm : memref<?xi64> -> index
-  %stack64 = arith.index_cast %stacki : index to i64
+  %f13 = llvm.getelementptr %rec[0, 13] : (!llvm.ptr) -> !llvm.ptr, !rec
+  %stackp = llvm.load %f13 : !llvm.ptr -> !llvm.ptr
+  %stack64 = llvm.ptrtoint %stackp : !llvm.ptr to i64
   %c1019 = arith.constant 14 : i64
   func.call @nx_wr(%s, %c1019, %stack64) : (!llvm.ptr, i64, i64) -> ()
-  %pendm = memref.alloc(%ni) : memref<?xi64>
-  %pendi = memref.extract_aligned_pointer_as_index %pendm : memref<?xi64> -> index
-  %pend64 = arith.index_cast %pendi : index to i64
+  %f14 = llvm.getelementptr %rec[0, 14] : (!llvm.ptr) -> !llvm.ptr, !rec
+  %pendp = llvm.load %f14 : !llvm.ptr -> !llvm.ptr
+  %pend64 = llvm.ptrtoint %pendp : !llvm.ptr to i64
   %c1020 = arith.constant 15 : i64
   func.call @nx_wr(%s, %c1020, %pend64) : (!llvm.ptr, i64, i64) -> ()
-  %stp = llvm.inttoptr %st64 : i64 to !llvm.ptr
   func.call @nx_s8(%stp, %c0, %z8) : (!llvm.ptr, i64, i8) -> ()
   cf.br ^main
 ^ok:
