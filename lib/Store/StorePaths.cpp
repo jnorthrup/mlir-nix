@@ -118,13 +118,12 @@ void deletePathRecursive(std::string_view path) {
 extern "C" size_t nixstore_ts_basename(const char *p, size_t n, char *out);
 extern "C" size_t nixstore_ts_dirname(const char *p, size_t n, char *out);
 
-composite::Text baseNameOf(std::string_view p) {
-  return composite::written(p.size(), [&](char *o, size_t) { return nixstore_ts_basename(p.data(), p.size(), o); });
+composite::Text baseNameOf(std::string_view p, std::string_view none) {
+  if (composite::Text b = composite::written(p.size(), [&](char *o, size_t) { return nixstore_ts_basename(p.data(), p.size(), o); }); !b.empty()) return b;
+  return composite::Text(none);
 }
 
-composite::Text dirOf(std::string_view p) { // room for "." when there is no slash
-  return composite::written(p.size() + 1, [&](char *o, size_t) { return nixstore_ts_dirname(p.data(), p.size(), o); });
-}
+composite::Text dirOf(std::string_view p) { return composite::written(p.size() + 1, [&](char *o, size_t) { return nixstore_ts_dirname(p.data(), p.size(), o); }); } // "." needs a byte more
 
 // jsonFloat is lowered/nixstore/JsonFloat.mlir (nlohmann's grisu2 digits, format_buffer's layout, one combine drained
 // once): the text at the start of 64 bytes of room, the digits at 40.

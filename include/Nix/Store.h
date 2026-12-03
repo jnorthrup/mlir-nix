@@ -479,7 +479,9 @@ char typeOf(std::string_view path);
 std::string_view typeName(char t);
 void createDirs(std::string_view path);
 void deletePathRecursive(std::string_view path);
-composite::Text baseNameOf(std::string_view p);
+/// The last component, one trailing slash stripped (Nix's legacyBaseNameOf); `none` when there is none: a source path's
+/// name passes "source", as Nix's SourcePath::baseName names the root.
+composite::Text baseNameOf(std::string_view p, std::string_view none = "");
 composite::Text dirOf(std::string_view p);
 /// Number formatting as done by nlohmann::json for doubles.
 composite::Text jsonFloat(double d);

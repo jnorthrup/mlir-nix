@@ -65,15 +65,25 @@ func.func private @narw_skip(%p: !llvm.ptr, %n: i64) -> !llvm.ptr {
 }
 
 // the path buffer's bytes [from, from + |piece| + 1) := piece then a NUL (one combine, drained once); the buffer is
-// grown first, so the bytes before `from` are kept
-func.func private @narw_put(%pb: !llvm.ptr, %from: i64, %pre: i64, %p: !llvm.ptr, %n: i64) {
+// grown first, so the bytes before `from` are kept.  Answers the path's new length.  Under the root "/" the separator
+// is the slash the root already is: CanonPath's "/" + "x" is "/x", not "//x" (B67).
+func.func private @narw_put(%pb: !llvm.ptr, %from: i64, %pre0: i64, %p: !llvm.ptr, %n: i64) -> i64 {
   %c1 = arith.constant 1 : i64
   %c0i = arith.constant 0 : index
   %one = arith.constant 1 : index
+  %len0 = arith.addi %pre0, %n : i64
+  %w0 = arith.addi %len0, %c1 : i64
+  %need = arith.addi %from, %w0 : i64
+  %base = func.call @nixstore_nar_room(%pb, %need) : (!llvm.ptr, i64) -> !llvm.ptr
+  %b0 = llvm.load %base : !llvm.ptr -> i8
+  %slash = arith.constant 47 : i8
+  %isslash = arith.cmpi eq, %b0, %slash : i8
+  %at1 = arith.cmpi eq, %from, %c1 : i64
+  %underRoot = arith.andi %at1, %isslash : i1
+  %c0 = arith.constant 0 : i64
+  %pre = arith.select %underRoot, %c0, %pre0 : i64
   %len = arith.addi %pre, %n : i64
   %w = arith.addi %len, %c1 : i64
-  %need = arith.addi %from, %w : i64
-  %base = func.call @nixstore_nar_room(%pb, %need) : (!llvm.ptr, i64) -> !llvm.ptr
   %sg = memref.get_global @narw_sep : memref<2xi8>
   %sep = trikeshed.text %sg : memref<2xi8> -> !b
   %pre_i = arith.index_cast %pre : i64 to index
@@ -87,7 +97,8 @@ func.func private @narw_put(%pb: !llvm.ptr, %from: i64, %pre: i64, %p: !llvm.ptr
   %od = func.call @nar_desc(%at, %w) : (!llvm.ptr, i64) -> !d
   %om = builtin.unrealized_conversion_cast %od : !d to !m
   %end = trikeshed.drain %all, %om : !b, !m -> index
-  return
+  %total = arith.addi %from, %len : i64
+  return %total : i64
 }
 
 // The node whose path is pb's first len bytes; depth names the callback's listing buffer for a directory.
@@ -202,7 +213,6 @@ func.func private @narw_node(%ctx: !llvm.ptr, %pb: !llvm.ptr, %out: !llvm.ptr, %
       %os = builtin.unrealized_conversion_cast %om : !m64 to !s64
       %ni = arith.index_cast %n : i64 to index
       %next = arith.addi %depth, %c1 : i64
-      %nl = arith.addi %len, %c1 : i64
       scf.for %j = %i0 to %ni step %i1 {
         %e = trikeshed.at %os[%j] : !s64, index -> i64
         %ei = arith.index_cast %e : i64 to index
@@ -211,8 +221,7 @@ func.func private @narw_node(%ctx: !llvm.ptr, %pb: !llvm.ptr, %out: !llvm.ptr, %
         %np64 = trikeshed.at %ws[%wi] : !s64, index -> i64
         %nn = trikeshed.at %ws[%wi1] : !s64, index -> i64
         %np = llvm.inttoptr %np64 : i64 to !llvm.ptr
-        func.call @narw_put(%pb, %len, %c1, %np, %nn) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> ()
-        %clen = arith.addi %nl, %nn : i64
+        %clen = func.call @narw_put(%pb, %len, %c1, %np, %nn) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> i64
         %keep = func.call @nixstore_nw_keep(%ctx, %clen) : (!llvm.ptr, i64) -> i64
         %kept = arith.cmpi ne, %keep, %c64z : i64
         scf.if %kept {
@@ -314,7 +323,7 @@ func.func @nixstore_ts_nardump(%ctx: !llvm.ptr, %pb: !llvm.ptr, %out: !llvm.ptr,
   %i0 = arith.constant 0 : index
   %i216 = arith.constant 216 : index
   %i24 = arith.constant 24 : index
-  func.call @narw_put(%pb, %c0, %c0, %root, %rn) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> ()
+  %rl = func.call @narw_put(%pb, %c0, %c0, %root, %rn) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> i64
   // the magic: str("nix-archive-1"), a framed token of the blob
   %fg = memref.get_global @nar_framed : memref<240xi8>
   %fr = trikeshed.text %fg : memref<240xi8> -> !b
@@ -564,9 +573,7 @@ func.func private @narr_node(%pb: !llvm.ptr, %nar: !llvm.ptr, %size: i64, %p: i6
           func.call @nixstore_nr_fail(%pb, %c3, %np, %nn) : (!llvm.ptr, i64, !llvm.ptr, i64) -> ()
         }
         %e4 = func.call @narr_expect(%pb, %nar, %size, %e3, %t_node) : (!llvm.ptr, !llvm.ptr, i64, i64, i64) -> i64
-        func.call @narw_put(%pb, %len, %c1, %np, %nn) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> ()
-        %cl0 = arith.addi %len, %c1 : i64
-        %clen = arith.addi %cl0, %nn : i64
+        %clen = func.call @narw_put(%pb, %len, %c1, %np, %nn) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> i64
         %e5 = func.call @narr_node(%pb, %nar, %size, %e4, %clen) : (!llvm.ptr, !llvm.ptr, i64, i64, i64) -> i64
         %e6 = func.call @narr_expect(%pb, %nar, %size, %e5, %t_close) : (!llvm.ptr, !llvm.ptr, i64, i64, i64) -> i64
         scf.yield %e6 : i64
@@ -580,7 +587,7 @@ func.func private @narr_node(%pb: !llvm.ptr, %nar: !llvm.ptr, %size: i64, %p: i6
 
 func.func @nixstore_ts_narrestore(%pb: !llvm.ptr, %nar: !llvm.ptr, %size: i64, %root: !llvm.ptr, %rn: i64) {
   %c0 = arith.constant 0 : i64
-  func.call @narw_put(%pb, %c0, %c0, %root, %rn) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> ()
+  %rl = func.call @narw_put(%pb, %c0, %c0, %root, %rn) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> i64
   %t_magic = arith.constant 13 : i64
   %p = func.call @narr_expect(%pb, %nar, %size, %c0, %t_magic) : (!llvm.ptr, !llvm.ptr, i64, i64, i64) -> i64
   %q = func.call @narr_node(%pb, %nar, %size, %p, %rn) : (!llvm.ptr, !llvm.ptr, i64, i64, i64) -> i64

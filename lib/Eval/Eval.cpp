@@ -2092,7 +2092,7 @@ cp::Text EvalState::coerceToString(Value &v, NixStringContext &ctx, bool coerceM
 }
 
 cp::Text EvalState::copyPathToStore(NixStringContext &ctx, std::string_view path) {
-  cp::Text base = nixstore::baseNameOf(path);
+  cp::Text base = nixstore::baseNameOf(path, "source");
   if (base.ends_with(".drv"))
     throw EvalError("file names are not allowed to end in '.drv'");
   const char *dst;

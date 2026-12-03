@@ -657,14 +657,14 @@ void registerStoreBuiltins(EvalState &state) {
       else throw EvalError(composite::cat("unsupported argument '", n, "' to 'builtins.path'"), st.positionOf(a));
     }
     if (path.empty()) throw EvalError("missing required 'path' attribute in the first argument to 'builtins.path'", pos);
-    if (name.empty()) name = nixstore::baseNameOf(path);
+    if (name.empty()) name = nixstore::baseNameOf(path, "source");
     addPath(st, pos, name, path, filter, method, expected, v, ctx);
   });
   S.addPrimOp("__filterSource", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx;
     composite::Text path = st.coerceToPath(*args[1], ctx, pos, "while evaluating the second argument (the path to filter) passed to 'builtins.filterSource'");
     st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.filterSource");
-    addPath(st, pos, nixstore::baseNameOf(path), path, args[0], nixstore::FileIngestionMethod::NixArchive,
+    addPath(st, pos, nixstore::baseNameOf(path, "source"), path, args[0], nixstore::FileIngestionMethod::NixArchive,
             nullptr, v, ctx);
   });
   S.addPrimOp("__fetchurl", [](EvalState &st, A args, Value &v, PosPtr pos) { fetchImpl(st, args, v, pos, false, "fetchurl"); });
