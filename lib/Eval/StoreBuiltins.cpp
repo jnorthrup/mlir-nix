@@ -10,6 +10,8 @@
 #include <unistd.h>
 
 extern char **environ;
+extern "C" int64_t mlnix_ed25519_sign_b64(char *out, const char *msg, int64_t mlen, const char *key, int64_t keylen); // Ed25519.mlir
+extern "C" int mlnix_ed25519_verify_b64(const char *sig, size_t siglen, const char *msg, size_t mlen, const char *key, size_t keylen);
 extern "C" int64_t nixstore_ts_argv(const char *, const void *, int64_t, char **);
 
 namespace nixev {
@@ -750,7 +752,16 @@ static void registerBoundary(EvalState &S) {
   });
   // cryptoVerify { sig; message; key; }: an Ed25519 signature (base64) over `message` by a public key (base64).
   S.addPrimOp("cryptoVerify", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.mkBool(v, nixstore::ed25519VerifyBase64(pathArg(st, *args[0], "sig", pos), pathArg(st, *args[0], "message", pos), pathArg(st, *args[0], "key", pos)));
+    composite::Text sig = pathArg(st, *args[0], "sig", pos), msg = pathArg(st, *args[0], "message", pos), key = pathArg(st, *args[0], "key", pos);
+    st.mkBool(v, mlnix_ed25519_verify_b64(sig.data(), sig.size(), msg.data(), msg.size(), key.data(), key.size()) != 0);
+  });
+  // cryptoSign { key; message; }: by a secret key (base64; libsodium's 64 bytes, seed and public key) the signature of
+  // `message`, or for "" the public key; base64, "" for a key that is not 64 bytes (Ed25519.mlir's sign_b64)
+  S.addPrimOp("cryptoSign", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    composite::Text key = pathArg(st, *args[0], "key", pos), msg = pathArg(st, *args[0], "message", pos);
+    char out[64]; // a signature (64) or a public key (32)
+    int64_t n = mlnix_ed25519_sign_b64(out, msg.data(), int64_t(msg.size()), key.data(), int64_t(key.size()));
+    st.mkString(v, n ? nixstore::base64Encode(std::string_view(out, size_t(n))) : composite::Text());
   });
   // storeDerivation DRVPATH: the derivation's record as JSON (the pre-2.33 `nix derivation show` format: <nix/derivation-show.nix>
   // reshapes it to 2.35's), from this evaluation's own record of it.

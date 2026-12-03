@@ -2,7 +2,7 @@
 
 mlnix invoked as `nix` (a symlink: `ln -s mlnix ~/.local/bin/nix`) is a `nix` command over the evaluator.
 
-    nix build|eval|run|shell REF#ATTR[^OUTPUTS]    nix env shell    nix nar pack|cat|ls    nix copy --from|--to STORE PATHS    nix edit INSTALLABLE    nix registry add|remove|list|resolve    nix search INSTALLABLE REGEX...    nix profile add|list|remove|upgrade|history|rollback|wipe-history|diff-closures
+    nix build|eval|run|shell REF#ATTR[^OUTPUTS]    nix env shell    nix nar pack|cat|ls    nix copy --from|--to STORE PATHS    nix edit INSTALLABLE    nix registry add|remove|list|resolve    nix search INSTALLABLE REGEX...    nix key generate-secret|convert-secret-to-public    nix profile add|list|remove|upgrade|history|rollback|wipe-history|diff-closures
     nix derivation|hash|store|path-info|log|why-depends    nix flake metadata|show    nix-collect-garbage    nix-prefetch-url
 
 ## Where each part lives
@@ -13,7 +13,7 @@ mlnix invoked as `nix` (a symlink: `ln -s mlnix ~/.local/bin/nix`) is a `nix` co
 | an installable `REF#ATTR` to a derivation (`packages.<system>.ATTR`, `legacyPackages`, the default package) | Nix | lib/Corepkgs/installable.nix |
 | the two primops that enter the Nix above, declared in the `nixstore` dialect (`fetch_tree`, `get_flake`) | IRDL + C++ | include/NixDialect/NixPrims.irdl.mlir, lib/Eval/StoreBuiltins.cpp |
 | binary cache substitution: narinfo, fingerprint, signature policy, the references first, `ensure` over a derivation's closure | Nix | lib/Corepkgs/substitute.nix |
-| the NAR restore with its hash check and registration (`storeImportNar`), `storeDerivation`, the Ed25519 check (`cryptoVerify`) | IRDL + C++ | lib/Eval/StoreBuiltins.cpp, lib/Store/Ed25519.cpp |
+| the NAR restore with its hash check and registration (`storeImportNar`), `storeDerivation`, Ed25519's check and signature (`cryptoVerify`, `cryptoSign`) | IRDL + C++ + MLIR | lib/Eval/StoreBuiltins.cpp, lowered/nixstore/Ed25519.mlir |
 | the command: arguments, `build`/`eval`/`run`, profiles as Nix 2.35.4's (each version a store path `profile` of links and manifest.json, Nix's buildProfile rules, `PROFILE-N-link` a GC root), the store commands, `why-depends`, `flake metadata`/`show`, and the legacy nix-collect-garbage and nix-prefetch-url | Nix | lib/Corepkgs/cli.nix |
 | the boundary cli.nix stands on: `fsMkdir`, `fsSymlink`, `fsRename`, `fsWrite`, `fsLstat`, `fsUnlink`, `fsNarHash`, `storeReal`, `storeInfo`, `storeAddTree`, `storePrefetch`, `utcOffset`, `procSelf`, `procRun`, `procExec` (with an environment), `procEnviron`, declared in the `nixstore` dialect | IRDL + C++ | include/NixDialect/NixPrims.irdl.mlir, lib/Eval/StoreBuiltins.cpp |
 | `nix`, `nix-collect-garbage` and `nix-prefetch-url` as program names: the argument vector becomes a Nix list handed to cli.nix | C++ | tools/mlnix.cpp |
@@ -52,8 +52,8 @@ and a derivation absent from every cache (pi, for one) is then built by `runBuil
     python3 scripts/run-mlir-tests.py substitute   # test/mlir/substitute.mlir, offline: a signed file:// cache; fetched with its key, refused with another's
     python3 scripts/run-mlir-tests.py flake     # test/mlir/flake.mlir, offline: path flakes, lock graph with follows, dir, installables, the nix command
 
-Compared against Nix 2.35.4 on Kali (scratch probe sets, see docs/GAPS.md): `nix search` (search-forms, 26 forms,
-B89), `nix registry` (registry-forms, 22 forms, B88), `nix edit` (edit-forms, 25 forms, B87),
+Compared against Nix 2.35.4 on Kali (scratch probe sets, see docs/GAPS.md): `nix key` (key-forms, 22 forms, B90),
+`nix search` (search-forms, 26 forms, B89), `nix registry` (registry-forms, 22 forms, B88), `nix edit` (edit-forms, 25 forms, B87),
 `nix copy` (copy-forms, 15 forms, B86),
 `nix nar` (nar-forms, 47 forms, B85),
 `import` of a .drv (import-drv, B84), `nix shell` and `nix run` (shell-forms, 56 forms, B83), `nix profile` (profile-forms, 33 forms, B82),

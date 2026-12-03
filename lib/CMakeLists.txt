@@ -50,7 +50,7 @@ add_mlir_dialect_library(MLIRTrikeShed
 add_library(TrikeShedRuntime SHARED)
 set_target_properties(TrikeShedRuntime PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib LINKER_LANGUAGE C)
 
-add_library(NixStore STATIC Store/Hash.cpp Store/StorePaths.cpp Store/LocalStore.cpp Store/StructuredAttrs.cpp Store/Prefetch.cpp Store/Ed25519.cpp)
+add_library(NixStore STATIC Store/Hash.cpp Store/StorePaths.cpp Store/LocalStore.cpp Store/StructuredAttrs.cpp Store/Prefetch.cpp)
 target_link_libraries(NixStore PUBLIC LLVMSupport)
 # SHA-256 is lowered/nixstore/Sha256.mlir (below, with the other lowered modules): its rounds are the CPU's SHA-2 instructions
 # where the processor has them, else portable.  On arm64 that is the rate of CommonCrypto and of libcrypto (measured
@@ -169,7 +169,7 @@ mlnix_lower_interface(NixStore lowered/nixstore/HashEq.mlir HashEq)
 # nixstore::isInStore (lib/Store/StorePaths.cpp's definition is gone; include/Nix/Store.h keeps the declaration).
 mlnix_lower_interface(NixStore lowered/nixstore/IsInStore.mlir IsInStore)
 # SHA-512 (lib/Store/Hash.cpp's SHA512Ctx is gone; HashSink keeps the context as plain state and calls these entries) and
-# Ed25519 verification (lib/Store/Ed25519.cpp keeps only the ed25519VerifyBase64 bridge).  The compression is a fold over
+# Ed25519 verification and signing (cryptoVerify's and cryptoSign's entries; no C++ left).  The compression is a fold over
 # each block's 8-byte slices plus scf.for rounds; the padding a combine of a pad slice and a length series, drained; the
 # field/point/scalar arithmetic is scf/arith over i64 limb memrefs with trikeshed.fold/compare for the S < L and R checks.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/Sha512.mlir Sha512)

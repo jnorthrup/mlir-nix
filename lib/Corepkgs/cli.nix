@@ -957,6 +957,51 @@ let
       else if results == [ ] then say "" "${evaluating}error: no results for the given search term(s)!\n" 1
       else note evaluating (concatStringsSep "\n" (map shown results)));
 
+  # -- nix key: Nix 2.35.4's (src/nix/sigs.cc, libutil's local-keys.cc) ------------------------------------------------
+  # generate-secret: NAME:base64(seed || public key) for a random 32-byte seed (/dev/urandom), the public key derived
+  # (cryptoSign with no message); convert-secret-to-public: the key read from stdin parsed as Nix's parseColonBase64
+  # (NAME up to the first ':'; empty either side: "key is corrupt"), 64 bytes or "secret key is not valid", then
+  # NAME:base64(public key).  Neither ends its line, as Nix's writeFull does not.
+  keyCommand = rest:
+    let
+      sub = if rest == [ ] then null else head rest;
+      args = if rest == [ ] then [ ] else tail rest;
+      nameAt = let i = builtins.filter (j: elemAt args j == "--key-name") (genList (j: j) (length args)); in
+        if i == [ ] then null else if head i + 1 < length args then elemAt args (head i + 1) else usageError "flag '--key-name' requires 1 argument(s), but only 0 were given";
+      # bytes as hex (od), and hex back to base64 through printf's \\xHH (no xxd on every host)
+      b64 = hex: (procRun { prog = "bash"; args = [ "-c" "printf \"$(printf '%s' \"$0\" | sed 's/../\\\\x&/g')\" | base64 | tr -d '\\n'" hex ]; }).stdout;
+      seedHex = (procRun { prog = "sh"; args = [ "-c" "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'" ]; }).stdout;
+      hexOf = b: (procRun { prog = "sh"; args = [ "-c" "printf '%s' \"$0\" | base64 -d | od -An -tx1 | tr -d ' \\n'" b ]; }).stdout;
+    in
+    if isNull sub then multiUsage "key" [ "convert-secret-to-public" "generate-secret" ]
+    else if sub == "generate-secret" then
+      (if isNull nameAt then usageError "required argument '--key-name' is missing"
+      else let pk = builtins.cryptoSign { key = b64 (seedHex + "0000000000000000000000000000000000000000000000000000000000000000"); message = ""; }; in
+        "${nameAt}:${b64 (seedHex + hexOf pk)}")
+    else if sub == "convert-secret-to-public" then
+      # stdin is this process's: read by a shell that replaces it, the key handed back as __convert's argument
+      (if args != [ ] then usageError "unexpected argument '${head args}'"
+      else procExec { prog = "bash"; args = [ "-c" "exec -a nix \"$0\" key __convert \"$(cat)\"" self ]; })
+    else if sub == "__convert" then
+      (let
+        # Nix's parseColonBase64 and base64::decode: the name up to the first ':', the rest decoded up to a '=' with
+        # newlines skipped; another byte outside the alphabet "invalid character" (its %c prints as nothing); an empty
+        # name or nothing decoded "key is corrupt"; then 64 bytes or "secret key is not valid"
+        text = head args;
+        m = match "([^:]*):(.*)" (replaceStrings [ "\n" ] [ "" ] text);
+        name = head m;
+        data = head (match "([^=]*).*" (elemAt m 1));
+        bad = match ".*[^A-Za-z0-9+/].*" data != null;
+        decodes = builtins.stringLength data * 6 >= 8;
+        err = w: say "" "error:\n       … while decoding key named ''\n\n       error: ${w}\n" 1;
+      in
+      if isNull m then err "key is corrupt"
+      else if bad then err "invalid character in Base64 string: ''"
+      else if name == "" || !decodes then err "key is corrupt"
+      else let pk = builtins.cryptoSign { key = data; message = ""; }; in
+        if pk == "" then say "" "error: secret key is not valid\n" 1 else "${name}:${pk}")
+    else usageError "'${sub}' is not a recognised command";
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
@@ -984,6 +1029,7 @@ let
     else if cmd == "edit" then edit rest
     else if cmd == "registry" then registry rest
     else if cmd == "search" then search rest
+    else if cmd == "key" then keyCommand rest
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 

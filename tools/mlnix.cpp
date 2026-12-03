@@ -771,8 +771,7 @@ int realMain(int argc, char **argv) {
   if (prog == "nix-hash") return cmdHash(argc, argv, 1);
   if (argc < 2) return printHelp(), 1;
   std::string_view cmd = argv[1];
-  if (cmd == "--help" || cmd == "-h" || cmd == "help") return printHelp(), 0;
-  if (cmd == "--version") return lineToStdout("mlnix (Nix-compatible) 2.35.4"), 0;
+  if (cmd == "--help" || cmd == "-h" || cmd == "help" || cmd == "--version") return cmd == "--version" ? lineToStdout("mlnix (Nix-compatible) 2.35.4") : printHelp(), 0;
   if (cmd == "__usage" && argc > 2) usageOf = argc > 3 ? argv[3] : "nix", usage(argv[2]); // cli.nix's usage errors, in Nix's words (whose: the 3rd word)
   if (cmd == "__legacy" && argc > 3) usageOf = argv[2], about(std::string_view(argv[3]) == "--help"); // cli.nix's legacy --help, --version
   if (cmd == "__say" && argc > 3) return nixsys::toStderr(std::string_view(argv[3])), nixsys::toStdout(std::string_view(argc > 4 ? argv[4] : "")), atoi(argv[2]); // cli.nix's: STATUS ERR [OUT]

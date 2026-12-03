@@ -116,6 +116,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B87 | `nix edit` as Nix 2.35.4's: meta.position, $EDITOR (+LINE for emacs/nano/vim/kak), pure evaluation's refusal, its errors | pass 84, Kali against Nix 2.35.4 (scratch gaps/p49/edit-forms.sh: 25 forms, EDITOR a script that prints its arguments; evaluation only): 0/25 at dc9c9d9, `nix edit` was "not a recognised command" | edit-forms.sh, test/mlir/nix-edit.mlir | **closed** (pass 84): 25/25 |
 | B88 | `nix registry` (add, remove, list, resolve, --registry FILE) as Nix 2.35.4's, and indirect flake references resolved through the user registry | pass 85, Kali against Nix 2.35.4 (scratch gaps/p49/registry-forms.sh: 22 forms, each side its own HOME and XDG_CONFIG_HOME, the global registry off by `flake-registry =`; the registry file's text compared too): 0/20 at dd19333 (the set then had 20 forms), `nix registry` was "not a recognised command" and `mine#attr` resolved only the built-in defaults | registry-forms.sh, test/mlir/nix-registry.mlir | **closed** (pass 85); `nix registry pin` left (it locks a flake: needs fetchTree's locking for every input type) |
 | B89 | `nix search` as Nix 2.35.4's: the walk (packages, legacyPackages with recurseForDerivations, an attribute path, -f/--expr), POSIX extended case-insensitive regexes and -e, Nix's highlighting, --json, the "evaluating" lines; and `mlnix eval --apply` whose function keeps its argument | pass 86, Kali against Nix 2.35.4 (scratch gaps/p49/search-forms.sh: 26 forms; evaluation only): 0/26 at 069fb25, `nix search` was "not a recognised command"; the --apply bug (found by search's -f path: `--apply 'v: { s = v.a; }'` read v from the result being built, infinite recursion or a wrong attribute) is in HEAD's tools/mlnix.cpp | search-forms.sh, test/mlir/nix-search.mlir | **closed** (pass 86): 25/26; left: an invalid regex's message is boost's in Nix ("Unmatched marking parenthesis ( or \\(. ..."), mlnix's says "invalid regular expression" (kept: each engine words its own) |
+| B90 | `nix key` (generate-secret, convert-secret-to-public) as Nix 2.35.4's, on Ed25519 signing in MLIR (TweetNaCl's crypto_sign, detached, and sk_to_pk beside the verification) | pass 87, Kali against Nix 2.35.4 (scratch gaps/p49/key-forms.sh: 22 forms; the conversion of fixed keys, RFC 8032's test keys as libsodium secret keys and broken ones, byte for byte; generated keys by shape and by each side's key converting identically on the other; the errors); RFC 8032 tests 1 and 2 (public keys, test 2's signature) and a cryptoVerify round trip (scratch gaps/p49/ed-sign-check.sh): 0/22 at 6a8bf1f, `nix key` was "not a recognised command" and mlnix could not sign | key-forms.sh, ed-sign-check.sh, test/mlir/nix-key.mlir | **closed** (pass 87): 22/22, the RFC vectors exact; `nix store sign` left (it needs signatures kept in the store's path info) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2423,3 +2424,32 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: search-forms 25/26 (from 0/26); every other probe set unchanged.  On the Mac:
   the language suite exact 488/488 both schedules, mlir 69/0 (test/mlir/nix-search.mlir new, with the --apply case),
   prims 126/126, the gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.
+
+### Pass 87 (2026-12-03, from `6a8bf1f`): `nix key` and Ed25519 signing (B90)
+- Next by the list of Nix's commands.  Measured with a new probe set, scratch gaps/p49/key-forms.sh: 22 forms.
+  convert-secret-to-public on fixed keys (RFC 8032's test keys 1 and 2 as libsodium's 64-byte secret keys, a name
+  with a colon in it, surrounding spaces, a trailing newline, a key too short, no colon, an empty name or key, empty
+  input, bytes outside base64, an extra argument) compared byte for byte; generate-secret by its shape (NAME:86
+  base64 characters and "==", no newline) and by each side's generated key converting to the same public key on the
+  other side; two generated keys differing; the errors.  0/22 at 6a8bf1f: `nix key` was not recognised and mlnix
+  had no Ed25519 signing.
+- Done: lowered/nixstore/Ed25519.mlir gains TweetNaCl's crypto_sign (detached) and sk_to_pk beside the verification,
+  on the module's own field, point and scalar arithmetic (seed hash and clamp, r = H(prefix || m) mod L, R = [r]B,
+  h = H(R || A || m) mod L, S = (r + h·a) mod L), with a base64 entry; the primop cryptoSign { key; message; } calls
+  it ("" for the public key).  RFC 8032 tests 1 and 2 (public keys and test 2's signature) are exact
+  (scratch gaps/p49/ed-sign-check.sh, on the Mac and on Kali), and a signature round-trips through cryptoVerify.
+  cli.nix's nix key: generate-secret from 32 bytes of /dev/urandom, convert-secret-to-public as Nix's
+  parseColonBase64 and base64::decode (the name up to the first ':', newlines skipped, '=' ends the data, "invalid
+  character" with Nix's empty %c, "key is corrupt", "secret key is not valid"); neither output ends its line, as
+  Nix's writeFull does not.  stdin is read by a shell that hands it back as an internal sub-command's argument
+  (procRun's children read /dev/null; builtins.readFile refuses a pipe, as Nix's does).
+- Also: lib/Store/Ed25519.cpp is gone: cryptoVerify calls the MLIR entry directly, as cryptoSign does, so the bridge,
+  its header declaration and the file went.  C++ 22,142 -> 22,142 (the new primop paid by that and by joining the
+  CLI's --help and --version lines).
+- Found on the way, recorded for the tests: FileCheck's RUN substitution replaces `%s` everywhere in the line,
+  printf's format too (a test's `printf '%s' "$k"` printed the test file's path); use echo -n there.
+- Left: `nix store sign` and `nix store copy-sigs` (signatures need to be kept in the store's path info; mlnix's
+  path info has no `sigs` yet).
+- Measured on Kali against Nix 2.35.4: key-forms 22/22 (from 0/22); every other probe set unchanged.  On the Mac: the
+  language suite exact 488/488 both schedules, mlir 70/0 (test/mlir/nix-key.mlir new), prims 127/127, the gate's sets
+  unchanged, the parse corpus IDENTICAL.
