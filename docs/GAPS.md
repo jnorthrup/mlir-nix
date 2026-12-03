@@ -1643,3 +1643,14 @@ README (readme-bench.py --check: up to date).
 Result (Mac, `MLNIX_DEFER=1`, minimum of 5, against 5fb6591): nixos-toplevel 15.548 -> 15.436 G (-0.72%), nixpkgs-73
 12.263 -> 12.023 G (-1.96%), outputs identical.  Every gate as at pass 54 (exact 488/488 both schedules, mlir 61/0, prims
 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe set the same, the parse corpus IDENTICAL).
+
+### Pass 56 (2026-12-03, from `0b571e8`): an ATerm string with nothing to escape is one block (B69, part)
+
+- DrvUnparse.mlir's four string sites (output paths, inputs, sources, args and env values) drained every string a byte
+  a part, each part one piece of the escape table.  Now a fold first asks whether any byte escapes (`" \ newline CR tab`,
+  dr_esc's compares, which the loop vectorizer widens: 7 loops vectorized in the module); a string with none is one part,
+  itself, one block move, and only a string with an escapable byte is drained a byte a part as before.
+- Result (Mac, `MLNIX_DEFER=1`): the 2,000-derivation benchmark (gaps/p49/drv-bench.nix) 2.19 -> 1.49 G instructions
+  (`ed817cba8`: 0.91 G); the workloads -0.13% and -0.31% (minimum of 5 against 0b571e8), outputs identical; the escape
+  probe (gaps/p49/drv-esc.nix: every escaped byte at the start, middle and end of each field, drvPath and outPath of 16
+  derivations) byte-identical.  Every gate as at pass 55, every probe set the same, the parse corpus IDENTICAL.  No C++.

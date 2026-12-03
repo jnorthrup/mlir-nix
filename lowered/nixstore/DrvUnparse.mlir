@@ -22,6 +22,25 @@ memref.global "private" constant @l_open : memref<1xi8> = dense<"0x28">
 memref.global "private" constant @l_closep : memref<1xi8> = dense<"0x29">
 memref.global "private" constant @l_quote : memref<1xi8> = dense<"0x22">
 
+// a byte the ATerm escapes (" \ newline CR tab: the bytes esc_len gives two), as compares the loop vectorizer can widen
+func.func private @dr_esc(%b: i8) -> i1 {
+  %q = arith.constant 34 : i8
+  %bs = arith.constant 92 : i8
+  %nl = arith.constant 10 : i8
+  %cr = arith.constant 13 : i8
+  %tb = arith.constant 9 : i8
+  %e1 = arith.cmpi eq, %b, %q : i8
+  %e2 = arith.cmpi eq, %b, %bs : i8
+  %e3 = arith.cmpi eq, %b, %nl : i8
+  %e4 = arith.cmpi eq, %b, %cr : i8
+  %e5 = arith.cmpi eq, %b, %tb : i8
+  %o1 = arith.ori %e1, %e2 : i1
+  %o2 = arith.ori %e3, %e4 : i1
+  %o3 = arith.ori %o1, %o2 : i1
+  %o = arith.ori %o3, %e5 : i1
+  return %o : i1
+}
+
 func.func private @nx_desc(%p: !llvm.ptr, %n: i64) -> !d {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
@@ -50,6 +69,7 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %c37 = arith.constant 0 : index
   %c44 = arith.constant 1 : index
   %c231 = arith.constant 2 : index
+  %noesc = arith.constant false
   %ni1 = arith.index_cast %nouts : i64 to index
   %ni2 = arith.index_cast %ninputs : i64 to index
   %ni3 = arith.index_cast %nsrcs : i64 to index
@@ -272,7 +292,15 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %t228 = trikeshed.text %g227 : memref<512xi8> -> !s
   %g229 = memref.get_global @esc_len : memref<256xi8>
   %t230 = trikeshed.text %g229 : memref<256xi8> -> !s
-  %ev232, %ec233 = trikeshed.combineAll %ni226 : !s, !trikeshed.series<!trikeshed.twinpacked<i32>> {
+  %q226 = trikeshed.fold %s225, %noesc : !s, i1 -> i1 {
+  ^bb0(%qa226: i1, %qb226: i8):
+    %qe226 = func.call @dr_esc(%qb226) : (i8) -> i1
+    %qo226 = arith.ori %qa226, %qe226 : i1
+    trikeshed.yield %qo226 : i1
+  }
+  %qm226 = arith.minui %ni226, %c44 : index
+  %qp226 = arith.select %q226, %ni226, %qm226 : index
+  %ev232, %ec233 = trikeshed.combineAll %qp226 : !s, !trikeshed.series<!trikeshed.twinpacked<i32>> {
   ^bb0(%j234: index):
     %b235 = trikeshed.at %s225[%j234] : !s, index -> i8
     %bi236 = arith.index_castui %b235 : i8 to index
@@ -280,7 +308,9 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
     %bli238 = arith.index_castui %bl237 : i8 to index
     %at239 = arith.muli %bi236, %c231 : index
     %p240 = trikeshed.slice %t228[%at239, %bli238] : !s -> !s
-    trikeshed.yield %p240 : !s
+    %qw226 = trikeshed.slice %s225[%c37, %ni226] : !s -> !s
+    %qs226 = arith.select %q226, %p240, %qw226 : !s
+    trikeshed.yield %qs226 : !s
   }
   %g241 = memref.get_global @l_quote : memref<1xi8>
   %s242 = trikeshed.text %g241 : memref<1xi8> -> !s
@@ -330,7 +360,15 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %t285 = trikeshed.text %g284 : memref<512xi8> -> !s
   %g286 = memref.get_global @esc_len : memref<256xi8>
   %t287 = trikeshed.text %g286 : memref<256xi8> -> !s
-  %ev288, %ec289 = trikeshed.combineAll %ni283 : !s, !trikeshed.series<!trikeshed.twinpacked<i32>> {
+  %q283 = trikeshed.fold %s282, %noesc : !s, i1 -> i1 {
+  ^bb0(%qa283: i1, %qb283: i8):
+    %qe283 = func.call @dr_esc(%qb283) : (i8) -> i1
+    %qo283 = arith.ori %qa283, %qe283 : i1
+    trikeshed.yield %qo283 : i1
+  }
+  %qm283 = arith.minui %ni283, %c44 : index
+  %qp283 = arith.select %q283, %ni283, %qm283 : index
+  %ev288, %ec289 = trikeshed.combineAll %qp283 : !s, !trikeshed.series<!trikeshed.twinpacked<i32>> {
   ^bb0(%j290: index):
     %b291 = trikeshed.at %s282[%j290] : !s, index -> i8
     %bi292 = arith.index_castui %b291 : i8 to index
@@ -338,7 +376,9 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
     %bli294 = arith.index_castui %bl293 : i8 to index
     %at295 = arith.muli %bi292, %c231 : index
     %p296 = trikeshed.slice %t285[%at295, %bli294] : !s -> !s
-    trikeshed.yield %p296 : !s
+    %qw283 = trikeshed.slice %s282[%c37, %ni283] : !s -> !s
+    %qs283 = arith.select %q283, %p296, %qw283 : !s
+    trikeshed.yield %qs283 : !s
   }
   %g297 = memref.get_global @l_quote : memref<1xi8>
   %s298 = trikeshed.text %g297 : memref<1xi8> -> !s
@@ -355,7 +395,15 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %t309 = trikeshed.text %g308 : memref<512xi8> -> !s
   %g310 = memref.get_global @esc_len : memref<256xi8>
   %t311 = trikeshed.text %g310 : memref<256xi8> -> !s
-  %ev312, %ec313 = trikeshed.combineAll %ni307 : !s, !trikeshed.series<!trikeshed.twinpacked<i32>> {
+  %q307 = trikeshed.fold %s306, %noesc : !s, i1 -> i1 {
+  ^bb0(%qa307: i1, %qb307: i8):
+    %qe307 = func.call @dr_esc(%qb307) : (i8) -> i1
+    %qo307 = arith.ori %qa307, %qe307 : i1
+    trikeshed.yield %qo307 : i1
+  }
+  %qm307 = arith.minui %ni307, %c44 : index
+  %qp307 = arith.select %q307, %ni307, %qm307 : index
+  %ev312, %ec313 = trikeshed.combineAll %qp307 : !s, !trikeshed.series<!trikeshed.twinpacked<i32>> {
   ^bb0(%j314: index):
     %b315 = trikeshed.at %s306[%j314] : !s, index -> i8
     %bi316 = arith.index_castui %b315 : i8 to index
@@ -363,7 +411,9 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
     %bli318 = arith.index_castui %bl317 : i8 to index
     %at319 = arith.muli %bi316, %c231 : index
     %p320 = trikeshed.slice %t309[%at319, %bli318] : !s -> !s
-    trikeshed.yield %p320 : !s
+    %qw307 = trikeshed.slice %s306[%c37, %ni307] : !s -> !s
+    %qs307 = arith.select %q307, %p320, %qw307 : !s
+    trikeshed.yield %qs307 : !s
   }
   %g321 = memref.get_global @l_quote : memref<1xi8>
   %s322 = trikeshed.text %g321 : memref<1xi8> -> !s
@@ -406,7 +456,15 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %t357 = trikeshed.text %g356 : memref<512xi8> -> !s
   %g358 = memref.get_global @esc_len : memref<256xi8>
   %t359 = trikeshed.text %g358 : memref<256xi8> -> !s
-  %ev360, %ec361 = trikeshed.combineAll %ni355 : !s, !trikeshed.series<!trikeshed.twinpacked<i32>> {
+  %q355 = trikeshed.fold %s354, %noesc : !s, i1 -> i1 {
+  ^bb0(%qa355: i1, %qb355: i8):
+    %qe355 = func.call @dr_esc(%qb355) : (i8) -> i1
+    %qo355 = arith.ori %qa355, %qe355 : i1
+    trikeshed.yield %qo355 : i1
+  }
+  %qm355 = arith.minui %ni355, %c44 : index
+  %qp355 = arith.select %q355, %ni355, %qm355 : index
+  %ev360, %ec361 = trikeshed.combineAll %qp355 : !s, !trikeshed.series<!trikeshed.twinpacked<i32>> {
   ^bb0(%j362: index):
     %b363 = trikeshed.at %s354[%j362] : !s, index -> i8
     %bi364 = arith.index_castui %b363 : i8 to index
@@ -414,7 +472,9 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
     %bli366 = arith.index_castui %bl365 : i8 to index
     %at367 = arith.muli %bi364, %c231 : index
     %p368 = trikeshed.slice %t357[%at367, %bli366] : !s -> !s
-    trikeshed.yield %p368 : !s
+    %qw355 = trikeshed.slice %s354[%c37, %ni355] : !s -> !s
+    %qs355 = arith.select %q355, %p368, %qw355 : !s
+    trikeshed.yield %qs355 : !s
   }
   %g369 = memref.get_global @l_quote : memref<1xi8>
   %s370 = trikeshed.text %g369 : memref<1xi8> -> !s
