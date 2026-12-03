@@ -371,8 +371,12 @@ struct Store {
     ~FetchWrites() { s.settings.readOnly = was; }
   };
 
-  /// Physical location of a logical store path.
+  /// Physical location of a logical store path, and back: a path under a chroot store's root without the root.
   composite::Text toReal(std::string_view logical) const;
+  composite::Text toLogical(std::string_view real) const {
+    const composite::Text &r = settings.realRoot;
+    return composite::Text(!r.empty() && real.starts_with(std::string_view(r)) ? real.substr(r.size()) : real);
+  }
 
   bool isValidPath(std::string_view path);
   composite::Maybe<PathInfo> queryPathInfo(std::string_view path);

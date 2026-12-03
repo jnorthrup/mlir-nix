@@ -209,8 +209,8 @@ composite::Text autoSpec(int argc, char **argv) {
   char name[32];
   named.append({cwd.data(), int64_t(cwd.size())});
   for (int i = 1; i < argc; i++) named.append({argv[i], int64_t(strlen(argv[i]))});
-  const char *state = getenv("MLNIX_STATE_DIR"), *home = getenv("HOME");
-  composite::Text dir = state ? composite::Text(state) : composite::cat(home ? home : "/tmp", "/.cache/mlnix");
+  const char *state = getenv("MLNIX_STATE_DIR");
+  composite::Text dir = state ? composite::Text(state) : composite::cat(nixsys::home(), "/.cache/mlnix");
   dir += "/prefetch";
   composite::Text cmd = composite::cat("mkdir -p '", dir, "'");
   if (system(cmd.c_str()) != 0) return "";

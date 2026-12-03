@@ -107,6 +107,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B78 | `nix derivation show` prints Nix 2.35.4's derivation JSON (version 4) for the forms Nix takes (several paths, -r, an output by its deriver, an installable), with Nix's errors | pass 74, Kali against Nix 2.35.4 (scratch gaps/p49/drvshow-forms.sh, 8 derivations: input-addressed, multiple outputs with a source and a derivation input, fixed flat and recursive, structured attributes, passAsFile, every env value kind, an output dependency): 0/8.  mlnix printed the pre-2.33 format (paths as keys at the top, inputDrvs/inputSrcs, outputs with hashAlgo "r:sha256" and a hex hash, no version); it took no -r, no output path, no installable | drvshow-forms.sh | **closed** (pass 74): 8/8 byte-identical, the argument forms 6/7 (the seventh needs mlnix to build into a chroot store: B75; on a store mlnix can build into the output form equals the .drv form) |
 | B79 | building reports as Nix 2.35.4's: what will be built (printMissing), each failure as "Cannot build ... Reason ... Output paths" with each dependent that failed by it, nix-build's status 100, the nix command's log tail; nix-build's and the nix command's links and output | pass 76, Kali against Nix 2.35.4 (scratch gaps/p49/build-forms.sh, 29 forms of nix-build, nix-store -r and nix build: plain, with an input, multiple outputs, -o, --no-out-link, --dry-run, a builder that fails, one with no output, a failing input, 25+ log lines, mixed stdout/stderr): 3/19 of the first 19.  mlnix listed nothing before building, said "builder for ... failed with exit code N", exited 1, linked a chroot store's results to its physical paths, printed `nix build`'s paths, named its links result-2 (Nix: result-1) and built a multi-output derivation's out alone | build-forms.sh | **closed** (pass 76): 28/29; the 29th is the order Nix builds two failing inputs of one derivation in (by its goal addresses, not by their names or paths: measured, so not reproducible by rule) |
 | B80 | the nix command's store commands as Nix 2.35.4's: `nix store` and its sub-commands (path-info, ls, cat, dump-path, path-from-hash-part, info, verify, delete, gc, add, add-file, add-path, diff-closures), `nix path-info` (-r, -s, -S, -h, --json) and `nix log` (the build log, which mlnix now keeps where Nix keeps it) | pass 77, Kali against Nix 2.35.4 (scratch gaps/p49/nstore-forms.sh, 40 forms on chroot stores holding the same paths): every form refused ("no operation specified": cli.nix handed `nix store X` to nix-store), `nix path-info` and `nix log` "not a recognised command"; mlnix kept no build log at all | nstore-forms.sh | **closed** (pass 77): 40/40 |
+| B81 | the programs and sub-commands left: nix-prefetch-url, nix-collect-garbage, `nix why-depends`, `nix flake metadata` and `nix flake show` (a flake in a local directory) as Nix 2.35.4's | pass 78, Kali against Nix 2.35.4 (scratch gaps/p49/misc-forms.sh: 39 forms on chroot stores holding the same paths, file:// URLs only): nix-prefetch-url and nix-collect-garbage ran mlnix's usage, why-depends and flake metadata/show were "not a recognised command" | misc-forms.sh | **closed** (pass 78): 39/39 but nix-prefetch-url --version's "(mlnix)", as every program's (B57) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2158,3 +2159,51 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Paid: TracePrinter::print's loops counted twice (`cur` beside `i`) and its one-statement branches; KursiveDialect's
   own copy of mlnix_kursive_walk's declaration (Composite/Kursive.h has it); finishOptions' two NIX_PATH loops as one;
   four empty catch blocks written as two lines.  C++ 22,155 -> 22,147.
+
+### Pass 78 (2026-12-03): the programs and sub-commands left (B81)
+- Found by a new probe set: scratch gaps/p49/misc-forms.sh, 39 forms on Kali, Nix 2.35.4 and mlnix each on a chroot
+  store holding the same paths, file:// URLs only: nix-prefetch-url (flat, --type, --print-path, --name, --unpack of
+  one directory, of two entries and of one file, --executable, md5, a URL ending in /, a bad name, a hash given right
+  and wrong, a missing file, usage errors), nix-collect-garbage (--dry-run, --help), `nix why-depends` (one path,
+  --all, none, --precise), `nix flake metadata` (text, --json, path:) and `nix flake show` of two local flakes.  Before:
+  nix-prefetch-url and nix-collect-garbage ran mlnix's own usage; why-depends and flake were "not a recognised command".
+- Done, in cli.nix (Nix, not C++), each as Nix's source does it:
+  - nix-prefetch-url (prefetchFile): the argument forms, the name (--name, else the URL's last non-empty path
+    segment, checked in Nix's words), a path already there under a given hash taken as it is, else the fetch;
+    "path is" on stderr, the hash in nix32 (MD5's in base16), the path with --print-path or PRINT_PATH=1.
+  - nix-collect-garbage (removeOldGenerations, deleteGenerationsOlderThan): -d and --delete-older-than Nd (Nix's
+    parseOlderThanTimeSpec and its words; the newest generation older than the time kept) in the state profiles,
+    $NIX_STATE_DIR/profiles and the default profile's directory, then the GC (--dry-run: the count of what would go).
+  - nix why-depends: Nix's Dijkstra over the reversed references, the nearest edge first, --all, --precise's file
+    excerpts with the hash in colour, "does not depend on".
+  - nix flake metadata / show for a flake in a local directory: the locked URL (lastModified, narHash), Nix's
+    fingerprint (sha256 of "path:NARHASH;;LOCKFILE;lastModified=N" with the lock file Nix writes for no inputs), the
+    date in local time, --json; show's tree with Nix's hasContent and visit (packages, devShells, checks, formatter,
+    overlays, nixosModules, nixosConfigurations, apps, templates, hydraJobs, legacyPackages; another system "omitted";
+    ANSI as Nix's).  A flake with inputs or a lock file is refused as not supported yet.
+- Fixed on the way: `builtins.getFlake`/fetchTree of a path read narHash from the store's info, which is null in a
+  read-only evaluation and refused a store path's context; it is now the tree's own NAR hash (`fsNarHash`), as Nix's.
+  lastModified is the newest mtime in the tree (Nix's dumpPathAndGetMtime).  nix-store -r takes --add-root (Nix's
+  realisePath: each path's root, R-N from the second, -OUTPUT past out) and --indirect; nix-store -q refuses two query
+  kinds ("conflicts with earlier flag"); --help of nix-store, nix-hash, nix-instantiate, nix-build runs man as Nix's.
+- The boundary gains `storePrefetch` (Nix's prefetchFile: download into $TMPDIR/nix-PID-N, unpack, hash, add),
+  `fsNarHash` and `utcOffset`, declared in NixPrims.irdl.mlir; builtins.fetchurl and fetchTarball share
+  storePrefetch's one fetch (fetchIntoStore), whose temporaries now go under $TMPDIR as Nix's do.  `fsUnlink` removes
+  a tree.  `__legacy PROG --help|--version` and `__usage MSG PROG` let cli.nix answer as a legacy program.
+- Incident (see the board, task t_8b40a108): while testing, `nix-collect-garbage --delete-older-than 3x` without
+  --store swept the Mac's default store (~/.local/share/mlnix/root, no gcroots: 341 paths, 432 MiB).  Cause: the
+  argument check sat in a let binding that nothing forced.  Now every check is forced (`seq days`) before anything
+  acts; GC and delete forms are tested only on a scratch --store with a scratch HOME (the workspace skill says so).
+- Measured: misc-forms 38/39 (the one left: nix-prefetch-url --version's "(mlnix)", as every program's); cli-forms
+  72/72, version-forms 10/10, hash-forms 52/53 (was 51: --help), store-forms 37/37, gc-ab2 3/3, gc-keep as Nix's;
+  the language suite exact 488/488 both schedules, mlir 64/0, prims 125/125, fixbugs 27/27, confix AGREE,
+  native-check 125/16/0; the Mac gate's probe sets unchanged; the nixpkgs parse corpus IDENTICAL; fetch-tmp: nothing
+  left in /tmp or $TMPDIR after a good fetch, a wrong hash or an archive tar cannot read.
+- Paid: nix-prefetch-url and nix-collect-garbage out of tools/mlnix.cpp (both now cli.nix); fetchImpl's download,
+  unpack and add folded into fetchIntoStore (with the expected path's shortcut), which storePrefetch shares; three
+  mkdtemp templates into nixsys::tempDir, seven readlink buffers into nixsys::readLink, three HOME fallbacks into
+  nixsys::home; three chroot-root strips into
+  Store::toLogical; nix-instantiate's and nix-store -r's --add-root naming into permRoot; nix-store -q's seven flags
+  into one kind; version() and manPage() into about(); the parser's select and hasAttr into one walk; three includes
+  tools/mlnix.cpp no longer needs; --print-count dropped (the dry run counts --print-dead).  C++ 22,147 -> 22,146,
+  dialect declarations +33 (the three new primitives).

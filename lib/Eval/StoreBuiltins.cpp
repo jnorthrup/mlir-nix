@@ -300,16 +300,39 @@ static void addPath(EvalState &st, PosPtr pos, std::string_view name, std::strin
   throw EvalError(se.what()).addTrace(nullptr, composite::cat("while adding path '", path, "'"));
 }
 
-static composite::Text downloadToTemp(std::string_view url, PosPtr pos) {
-  char tmpl[] = "/tmp/mlnix-dl-XXXXXX";
-  int fd = mkstemp(tmpl);
-  if (fd < 0) throw EvalError("cannot create temporary file", pos);
-  close(fd);
-  try { nixstore::download(url, tmpl); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
-  return composite::Text(tmpl);
-}
 /// A fetch's temporary file or tree, deleted however the fetch ends (a store's error, a hash that does not match).
 struct Gone { const char *d; ~Gone() { nixstore::deletePathRecursive(d); } };
+
+/// Nix's fetch into the store: the URL's bytes into a fresh temporary directory (as Nix's prefetchFile names it,
+/// $TMPDIR/nix-PID-N/tmp), made executable or unpacked (an archive's one top-level entry, else all of it: `one` says
+/// whether a single entry is taken when it is not a directory), its hash in algo (its NAR's when recursive) refused
+/// unless it is `expected` (the store's words), added under name.  The hash is put in *got.  Temporaries go however it ends.
+static composite::Text fetchIntoStore(EvalState &st, std::string_view url, std::string_view name, nixstore::HashAlgo algo, bool recursive,
+                                      bool unpack, bool executable, bool one, composite::Maybe<nixstore::Hash> expected, PosPtr pos,
+                                      nixstore::Hash *got = nullptr) {
+  try { nixstore::checkName(name); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
+  auto method = recursive ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
+  if (composite::Text p = expected ? nixstore::makeFixedOutputPath(st.store->storeDir(), name, method, *expected) : composite::Text(); !p.empty() && st.store->isValidPath(p)) {
+    if (got) *got = *expected; // a path already there under the expected hash, taken as it is
+    return p;
+  }
+  composite::Text dir = nixsys::tempDir(composite::cat("nix-", getpid()).c_str()), src = dir + "/tmp", tree = dir + "/unpacked", out;
+  if (dir.empty()) throw EvalError(composite::cat("creating temporary directory: ", strerror(errno)), pos);
+  Gone gone{dir.c_str()};
+  try { nixstore::download(url, src); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
+  if (executable) chmod(src.c_str(), 0700);
+  if (unpack) {
+    mkdir(tree.c_str(), 0700);
+    if (nixstore::runProgram("tar", progArgs("xf", src, "-C", tree), &out) != 0) throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
+    auto entries = nixstore::dirNames(tree);
+    if (entries.empty() && one) throw EvalError(composite::cat("archive '", url, "' is empty"), pos);
+    src = entries.size() == 1 && (one || nixstore::typeOf(composite::cat(tree, '/', entries[0])) == 'd') ? composite::cat(tree, '/', entries[0]) : composite::mv(tree);
+  }
+  if (got) *got = recursive ? nixstore::hashPath(src, nullptr, algo).a : nixstore::hashFile(algo, src);
+  if (got && expected && !(*got == *expected)) throw EvalError(composite::cat("hash mismatch for '", src, "'"), pos); // prefetchFile's words
+  nixstore::Store::FetchWrites writes(*st.store);
+  return st.store->addToStore(name, src, method, algo, nullptr, {}, expected);
+}
 
 // Nix 2.35.4's fetch (primops/fetchTree.cc): url, sha256 and name, each forced at its attribute; the name (else the URL's
 // base name, trailing slashes dropped) is checked before anything is fetched, with a hint for how the call gave it.
@@ -343,31 +366,7 @@ static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, 
   }
   if (st.settings.pureEval && !expected)
     throw EvalError(composite::cat("in pure evaluation mode, '", who, "' requires a 'sha256' argument"), pos);
-  auto method = unpack ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
-  if (expected) {
-    composite::Text exp = nixstore::makeFixedOutputPath(st.store->storeDir(), name, method, *expected);
-    if (st.store->isValidPath(exp)) {
-      st.mkStoreString(v, exp);
-      return;
-    }
-  }
-  composite::Text file = downloadToTemp(url, pos);
-  Gone fileGone{file.c_str()};
-  composite::Text dst;
-  nixstore::Store::FetchWrites writes(*st.store);
-  if (unpack) {
-    char dtmpl[] = "/tmp/mlnix-unpack-XXXXXX";
-    if (!mkdtemp(dtmpl)) throw EvalError("cannot create temporary directory", pos);
-    Gone treeGone{dtmpl};
-    composite::Text out;
-    if (nixstore::runProgram("tar", progArgs("xf", file, "-C", dtmpl), &out) != 0) throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
-    // Use the single top-level directory if there is one.
-    composite::MutableSeries<composite::Text> entries = nixstore::dirNames(dtmpl);
-    composite::Text root(dtmpl);
-    if (entries.size() == 1 && nixstore::typeOf(composite::cat(root, '/', entries[0])) == 'd') root.put('/').put(entries[0]);
-    dst = st.store->addToStore(name, root, method, nixstore::HashAlgo::SHA256, nullptr, {}, expected);
-  } else dst = st.store->addToStore(name, file, method, expected ? expected->algo : nixstore::HashAlgo::SHA256, nullptr, {}, expected);
-  st.mkStoreString(v, dst);
+  st.mkStoreString(v, fetchIntoStore(st, url, name, expected && !unpack ? expected->algo : nixstore::HashAlgo::SHA256, unpack, unpack, false, false, expected, pos));
 }
 
 // Nix's fetchTree checks before it fetches (primops/fetchTree.cc, fetchers/tarball.cc), which lib/Corepkgs/flake.nix then
@@ -431,10 +430,10 @@ static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
   (void)allRefs;
   if (st.settings.pureEval && rev.empty())
     throw EvalError("in pure evaluation mode, 'fetchGit' requires a Git revision", pos);
-  char tmpl[] = "/tmp/mlnix-git-XXXXXX";
-  if (!mkdtemp(tmpl)) throw EvalError("cannot create temporary directory", pos);
-  Gone gone{tmpl}; // the checkout, however this ends
-  composite::Text dir = composite::cat(tmpl, "/checkout");
+  composite::Text tmp = nixsys::tempDir("mlnix-git");
+  if (tmp.empty()) throw EvalError("cannot create temporary directory", pos);
+  Gone gone{tmp.c_str()}; // the checkout, however this ends
+  composite::Text dir = composite::cat(tmp, "/checkout");
   composite::Text out;
   composite::MutableSeries<composite::Text> cloneArgs = {"clone", "--quiet"};
   if (shallow && rev.empty()) cloneArgs.append("--depth=1");
@@ -698,10 +697,25 @@ static void registerBoundary(EvalState &S) {
     nixstore::writeFile(path, text);
     st.mkNull(v);
   });
-  S.addPrimOp("fsUnlink", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    composite::Text path(st.forceStringNoCtx(*args[0], pos));
-    unlink(path.c_str());
+  S.addPrimOp("fsUnlink", [](EvalState &st, A args, Value &v, PosPtr pos) { // a file, or a tree and all in it
+    nixstore::deletePathRecursive(st.forceStringNoCtx(*args[0], pos));
     st.mkNull(v);
+  });
+  // storePrefetch { url; name; algo; recursive; unpack; executable; expected (SRI or null); }: Nix's prefetchFile,
+  // { path; hash (SRI); }
+  S.addPrimOp("storePrefetch", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    auto flag = [&](const char *n) { return st.forceBool(*namedArg(st, *args[0], n, pos), pos); };
+    auto algo = nixstore::parseHashAlgo(pathArg(st, *args[0], "algo", pos)).value_or(nixstore::HashAlgo::SHA256);
+    Value *want = namedArg(st, *args[0], "expected", pos);
+    composite::Maybe<nixstore::Hash> expected;
+    if (st.forceValue(*want, pos), want->type != VType::Null) expected = nixstore::parseHash(st.forceStringNoCtx(*want, pos), algo);
+    nixstore::Hash h;
+    composite::Text path = fetchIntoStore(st, pathArg(st, *args[0], "url", pos), pathArg(st, *args[0], "name", pos), algo, flag("recursive"),
+                                          flag("unpack"), flag("executable"), true, expected, pos, &h);
+    EvalState::BindingsBuilder bb(st);
+    st.mkString(bb.alloc(st.symbols.create("path")), path);
+    st.mkString(bb.alloc(st.symbols.create("hash")), h.to_string(nixstore::HashFormat::SRI, true));
+    st.mkAttrs(v, bb.finish());
   });
   S.addPrimOp("storeValid", [](EvalState &st, A args, Value &v, PosPtr pos) {
     st.mkBool(v, st.store->isValidPath(st.forceStringNoCtx(*args[0], pos)));
@@ -743,23 +757,34 @@ static void registerBoundary(EvalState &S) {
     st.mkString(v, nixstore::derivationToJSON(st.store->storeDir(), drvPath, st.store->readDerivation(drvPath)));
   });
   // fsLstat PATH: null where nothing is, else { type ("regular", "directory", "symlink" or "unknown"); size; executable; target
-  // (a symlink's, else null); }
+  // (a symlink's, else null); mtime; }
   S.addPrimOp("fsLstat", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path(st.forceStringNoCtx(*args[0], pos));
     struct stat sb;
     if (lstat(path.c_str(), &sb) != 0) return st.mkNull(v);
-    char buf[4096];
-    ssize_t n = S_ISLNK(sb.st_mode) ? readlink(path.c_str(), buf, sizeof buf) : -1;
     EvalState::BindingsBuilder bb(st);
     st.mkString(bb.alloc(st.symbols.create("type")), S_ISREG(sb.st_mode) ? "regular" : S_ISDIR(sb.st_mode) ? "directory" : S_ISLNK(sb.st_mode) ? "symlink" : "unknown");
     st.mkInt(bb.alloc(st.symbols.create("size")), S_ISREG(sb.st_mode) ? int64_t(sb.st_size) : 0);
+    st.mkInt(bb.alloc(st.symbols.create("mtime")), int64_t(sb.st_mtime));
     st.mkBool(bb.alloc(st.symbols.create("executable")), S_ISREG(sb.st_mode) && (sb.st_mode & S_IXUSR));
-    if (n < 0) st.mkNull(bb.alloc(st.symbols.create("target"))); else st.mkString(bb.alloc(st.symbols.create("target")), std::string_view(buf, size_t(n)));
+    if (!S_ISLNK(sb.st_mode)) st.mkNull(bb.alloc(st.symbols.create("target"))); else st.mkString(bb.alloc(st.symbols.create("target")), nixsys::readLink(path));
     st.mkAttrs(v, bb.finish());
+  });
+  // fsNarHash { path; algo; }: its NAR serialisation's hash in that algorithm, in SRI (a path fetch's narHash: no store)
+  S.addPrimOp("fsNarHash", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    auto algo = nixstore::parseHashAlgo(pathArg(st, *args[0], "algo", pos));
+    st.mkString(v, nixstore::hashPath(pathArg(st, *args[0], "path", pos), nullptr, algo ? *algo : nixstore::HashAlgo::SHA256).a.to_string(nixstore::HashFormat::SRI, true));
+  });
+  // utcOffset T: the host's offset from UTC at time T, in seconds east (localtime's tm_gmtoff: what %F %T in local time needs)
+  S.addPrimOp("utcOffset", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    time_t t = time_t(st.forceInt(*args[0], pos));
+    struct tm tmv;
+    st.mkInt(v, localtime_r(&t, &tmv) ? int64_t(tmv.tm_gmtoff) : 0);
   });
   // storeInfo PATH: null unless valid, else its info { narHash (SRI); narSize; references; deriver; ca; registrationTime; }
   S.addPrimOp("storeInfo", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    std::string_view p = st.forceStringNoCtx(*args[0], pos);
+    NixStringContext ctx; // a store path's own context is no reason to refuse it
+    std::string_view p = st.forceString(*args[0], ctx, pos);
     auto info = st.store->queryPathInfo(p);
     if (!info) return st.mkNull(v);
     struct stat sb; // registered when its info was written

@@ -1048,6 +1048,39 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.operands(a0: %o0)
     irdl.results(r: %r)
   }
+  irdl.operation @fs_nar_hash attributes {nix.key = "fsNarHash", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @store_prefetch attributes {nix.key = "storePrefetch", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @utc_offset attributes {nix.key = "utcOffset", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
   irdl.operation @store_info attributes {nix.key = "storeInfo", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"

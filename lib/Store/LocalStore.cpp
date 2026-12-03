@@ -65,12 +65,8 @@ bool enterStore(const composite::Text &real, const composite::Text &logical) {
 } // namespace
 
 Store::Store(StoreSettings s) : settings(std::move(s)) {
-  if (settings.stateDir.empty()) {
-    const char *home = getenv("HOME");
-    settings.stateDir = settings.realRoot.empty()
-                            ? composite::cat(home ? home : "/tmp", "/.local/state/mlnix")
-                            : settings.realRoot + "/nix/var/mlnix";
-  }
+  if (settings.stateDir.empty())
+    settings.stateDir = settings.realRoot.empty() ? composite::cat(nixsys::home(), "/.local/state/mlnix") : settings.realRoot + "/nix/var/mlnix";
   if (!settings.cores) settings.cores = nixsys::processors();
   log = [](std::string_view m) { nixsys::lineToStderr(m.data(), m.size()); };
   try {
@@ -205,11 +201,9 @@ static void copyRecursive(const composite::Text &from, const composite::Text &to
       copyRecursive(c, to + "/" + n, filter, false);
     }
   } else if (S_ISLNK(st.st_mode)) {
-    char buf[PATH_MAX + 1];
-    ssize_t n = readlink(from.c_str(), buf, PATH_MAX);
-    if (n < 0) throw Error(composite::cat("reading symlink '", from, "'"));
-    if (symlink(composite::Text(buf, size_t(n)).c_str(), to.c_str()) != 0)
-      throw Error(composite::cat("creating symlink '", to, "': ", strerror(errno)));
+    composite::Text tgt = nixsys::readLink(from);
+    if (tgt.empty()) throw Error(composite::cat("reading symlink '", from, "'"));
+    if (symlink(tgt.c_str(), to.c_str()) != 0) throw Error(composite::cat("creating symlink '", to, "': ", strerror(errno)));
   } else {
     throw Error(composite::cat("file '", from, "' has an unsupported type"));
   }
@@ -571,11 +565,8 @@ static SortedSet scanForReferences(const composite::Text &path, const SortedSet 
     if (lstat(p.c_str(), &st) != 0) return;
     composite::Text data;
     if (S_ISREG(st.st_mode)) data = readFile(p);
-    else if (S_ISLNK(st.st_mode)) {
-      char buf[PATH_MAX + 1];
-      ssize_t n = readlink(p.c_str(), buf, PATH_MAX);
-      if (n > 0) data.assign(buf, n);
-    } else if (S_ISDIR(st.st_mode)) {
+    else if (S_ISLNK(st.st_mode)) data = nixsys::readLink(p);
+    else if (S_ISDIR(st.st_mode)) {
       for (auto &n : dirNames(p)) self(self, p + "/" + n);
       return;
     }
@@ -697,14 +688,8 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
 extern "C" int64_t nixstore_ts_cstrs(composite::Text *t, const void *rows, int64_t n, int64_t pairs, char **ptrs);
 void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
                        const SortedMap<composite::Text> &outputs) {
-  const char *tmp = getenv("TMPDIR");
-  composite::Text tmpBase = tmp && *tmp ? tmp : "/tmp";
-  composite::Text tmpl = tmpBase + "/nix-build-" + drv.name + "-XXXXXX";
-  composite::MutableSeries<char> buf;
-  for (char ch : tmpl) buf.append(ch);
-  buf.append('\0');
-  if (!mkdtemp(buf.data())) throw Error(composite::cat("creating build directory: ", strerror(errno)));
-  composite::Text top = buf.data();
+  composite::Text top = nixsys::tempDir(composite::cat("nix-build-", drv.name).c_str());
+  if (top.empty()) throw Error(composite::cat("creating build directory: ", strerror(errno)));
 
   SortedMap<composite::Text> env;
   env["PATH"] = "/path-not-set";
@@ -856,18 +841,12 @@ bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text
       if (lstat(p.c_str(), &st) != 0) continue;
       if (S_ISDIR(st.st_mode)) { self(self, p); continue; }
       if (!S_ISLNK(st.st_mode)) continue;
-      char buf[PATH_MAX + 1];
-      ssize_t len = readlink(p.c_str(), buf, PATH_MAX);
-      if (len <= 0) continue;
-      composite::Text target(buf, size_t(len));
-      // Indirect root: a symlink to a symlink into the store.
-      char buf2[PATH_MAX + 1];
-      ssize_t len2 = readlink(target.c_str(), buf2, PATH_MAX);
-      if (len2 > 0) target.assign(buf2, len2);
-      const composite::Text &real = settings.realRoot;
-      if (!real.empty() && target.rfind(real, 0) == 0) target = composite::Text(target.substr(real.size()));
-      if (isInStore(settings.storeDir, target)) roots.insert(toStorePath(settings.storeDir, target));
-      else if (len2 <= 0 && !pathExists(target)) unlink(p.c_str());
+      composite::Text target = nixsys::readLink(p), t2 = target.empty() ? composite::Text() : nixsys::readLink(target);
+      if (target.empty()) continue;
+      bool indirect = !t2.empty(); // a link to a link into the store
+      if (indirect) target = composite::mv(t2);
+      if (target = toLogical(target); isInStore(settings.storeDir, target)) roots.insert(toStorePath(settings.storeDir, target));
+      else if (!indirect && !pathExists(target)) unlink(p.c_str());
     }
   };
   scanRoots(scanRoots, settings.stateDir + "/gcroots");

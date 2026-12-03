@@ -2593,11 +2593,9 @@ cp::Text followLinks(cp::Text path, bool mustExist) {
       break;
     }
     if (!S_ISLNK(st.st_mode)) break;
-    char buf[PATH_MAX + 1];
-    ssize_t n = readlink(path.c_str(), buf, PATH_MAX);
-    if (n < 0) break;
-    cp::Text tgt(buf, size_t(n));
-    if (tgt.empty() || tgt[0] != '/') tgt = cp::cat(nixstore::dirOf(path), '/', tgt); // (tgt[0] of an empty standard string was its NUL)
+    cp::Text tgt = nixsys::readLink(path);
+    if (tgt.empty()) break;
+    if (tgt[0] != '/') tgt = cp::cat(nixstore::dirOf(path), '/', tgt);
     path = nixfe::canonPath(tgt);
   }
   return path;
@@ -2617,10 +2615,7 @@ Value *EvalState::evalFile(std::string_view pathIn) {
   if (Value **hit = fileEvalCache.find(path.data(), uint32_t(path.size()))) return *hit;
   cp::Text real = realisePath(path, nullptr);
   cp::Text resolved = resolveExprPath(real);
-  // Map back from the physical location when using a chroot store.
-  cp::Text logical = resolved.clone();
-  if (!store->config().realRoot.empty() && resolved.starts_with(store->config().realRoot))
-    logical = cp::Text(resolved.substr(store->config().realRoot.size()));
+  cp::Text logical = store->toLogical(resolved); // a chroot store's physical location, mapped back
   if (Value **hit = fileEvalCache.find(logical.data(), uint32_t(logical.size()))) {
     Value *same = *hit; // read before the set, which may move the rows
     fileEvalCache.set(path.data(), uint32_t(path.size()), same, [&] { return copyString(path); });

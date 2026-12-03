@@ -67,6 +67,11 @@ let
 
   withHash = a: if a ? narHash then { sha256 = a.narHash; } else { };
   opt = cond: set: if cond then set else { };
+  # Nix's dumpPathAndGetMtime: the newest modification time over every entry of a tree, as its dump lstat()s them
+  newestMtime = p:
+    let s = builtins.fsLstat p; in
+    if s.type != "directory" then s.mtime
+    else builtins.foldl' (m: n: let x = newestMtime "${p}/${n}"; in if x > m then x else m) s.mtime (attrNames (builtins.readDir p));
 
   # fetchTree: the source tree of a reference, with what is known of it (rev, narHash, dates).
   fetchTree = args:
@@ -85,7 +90,9 @@ let
             // opt (a ? submodules) { inherit (a) submodules; }); in
           g
         else if t == "path" then
-          { outPath = builtins.path { path = a.path; name = "source"; }; }
+          let out = builtins.path { path = a.path; name = "source"; }; in
+          { outPath = out; narHash = builtins.fsNarHash { path = toString a.path; algo = "sha256"; }; }
+          // opt (!(a ? lastModified)) { lastModified = newestMtime (toString a.path); }
         else throw "unsupported flake input type '${t}'";
       rev = fetched.rev or a.rev or null;
       lastModified = fetched.lastModified or a.lastModified or null;

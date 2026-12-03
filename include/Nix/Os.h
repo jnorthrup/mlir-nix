@@ -43,6 +43,21 @@ inline composite::Text executablePath() {
 /// The working directory (what getcwd answers), or "/" when it cannot say.
 inline composite::Text cwd() { char buf[4096]; return composite::Text(getcwd(buf, sizeof buf) ? buf : "/"); }
 
+/// A symlink's target, or "" when path is not one.
+inline composite::Text readLink(const composite::Text &path) {
+  char buf[4096];
+  ssize_t n = readlink(path.c_str(), buf, sizeof buf);
+  return n > 0 ? composite::Text(buf, size_t(n)) : composite::Text();
+}
+/// $HOME, or /tmp without one.
+inline const char *home() { const char *h = getenv("HOME"); return h && *h ? h : "/tmp"; }
+/// A fresh directory $TMPDIR/PREFIX-XXXXXX (/tmp without TMPDIR), as mkdtemp makes it, or "" when it cannot be made.
+inline composite::Text tempDir(const char *prefix) {
+  const char *t = getenv("TMPDIR");
+  composite::Text tmpl = composite::cat(t && *t ? t : "/tmp", "/", prefix, "-XXXXXX");
+  return mkdtemp(const_cast<char *>(tmpl.c_str())) ? composite::mv(tmpl) : composite::Text();
+}
+
 /// Nanoseconds on the monotonic clock (what std::chrono::steady_clock was read for): only differences mean anything.
 inline uint64_t monotonicNs() {
   timespec t;
