@@ -587,7 +587,7 @@ composite::Text hashPlaceholder(std::string_view output) {
 // nixstore::isInStore is hollowed out to MLIR: lowered/nixstore/IsInStore.mlir, built into NixStore by lib/CMakeLists.txt.
 
 composite::Text toStorePath(std::string_view storeDir, std::string_view path) {
-  if (!isInStore(storeDir, path)) throw Error(composite::cat("path '", path, "' is not in the Nix store"));
+  if (!isInStore(storeDir, path)) throw Error(composite::cat("path \"", path, "\" is not in the Nix store")); // the CLI's: the evaluator checks first, in its own words
   auto slash = path.find('/', storeDir.size() + 1);
   return composite::Text(slash == std::string_view::npos ? path : path.substr(0, slash));
 }

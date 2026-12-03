@@ -511,6 +511,7 @@ const GWin *nixstore_walk_next(Walk *c, const char *p, int64_t n, int64_t which,
 }
 void nixstore_walk_gone(Walk *c, const char *p, int64_t n) {
   std::string_view path(p, size_t(n));
+  if (!c->dryRun) c->st->log(composite::cat("deleting '", path, "'")); // as Nix's deleteFromStore, before it deletes
   if (!c->dryRun) deletePathRecursive(c->st->toReal(path), &c->freed), unlink(c->st->infoFile(path).c_str());
   c->deleted->append(composite::Text(path));
 }
@@ -784,14 +785,9 @@ void Store::addPermRoot(std::string_view storePath, std::string_view link) {
   symlink(abs.c_str(), rootLink.c_str());
 }
 
-bool Store::deletePath(std::string_view path) {
-  if (!queryReferrers(path).empty()) return false;
-  deletePathRecursive(toReal(path));
-  nixsi_unlink(infoFile(path).c_str());
-  return true;
-}
-
-bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted, uint64_t *freed) {
+/// Nix's collectGarbage: the roots' closure is live (derivers kept, outputs not: Nix's defaults); with `only` the
+/// sweep is gcDeleteSpecific's, those paths alone, each refused unless dead ("still alive"), else every dead path.
+bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted, uint64_t *freed, const SortedSet *only) {
   SortedSet roots;
   auto scanRoots = [&](auto &self, const composite::Text &dir) -> void {
     for (auto &n : dirNames(dir)) {
@@ -819,7 +815,23 @@ bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text
   // Live: the roots' closure with Nix's defaults, gc-keep-derivations (a live path's deriver is live) and not gc-keep-outputs.
   SortedSet live = computeFSClosure(roots, false, true);
   Walk g{this, {}, {}, {}, dryRun, &deleted};
-  nixstore_ts_gc(&g, wins(valid).data(), valid.size(), wins(live).data(), live.size());
+  if (!only) nixstore_ts_gc(&g, wins(valid).data(), valid.size(), wins(live).data(), live.size());
+  for (auto &p : only ? *only : SortedSet()) { // Nix's deleteReferrersClosure: p goes with the paths that refer to it (and a
+    SortedSet group, gone(deleted.begin(), deleted.end()); // derivation with its outputs), all named and none live, or not at all
+    bool ok = true;
+    auto visit = [&](auto &self, const composite::Text &q) -> void {
+      if (!ok || group.count(q) || gone.count(q)) return;
+      if (live.count(q) || !only->count(q)) { ok = false; return; }
+      group.insert(q.clone());
+      if (!isValidPath(q)) return;
+      for (auto &r : queryReferrers(q)) self(self, r);
+      if (q.ends_with(".drv"))
+        for (auto &[n, o] : readDerivation(q).outputs) if (isValidPath(o.path) && queryPathInfo(o.path)->deriver == q) self(self, o.path);
+    };
+    visit(visit, p);
+    if (!ok) throw Error(composite::cat("Cannot delete path '", p, "' since it is still alive. To find out why, use: nix-store --query --roots and nix-store --query --referrers"));
+    nixstore_ts_gc(&g, wins(group).data(), group.size(), nullptr, 0); // the group's deletions in referrer-safe order
+  }
   if (freed) *freed = g.freed;
   return true;
 }

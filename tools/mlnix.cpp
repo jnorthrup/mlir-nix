@@ -59,6 +59,11 @@ nixstore::HashAlgo algoOf(std::string_view s) {
   if (auto a = nixstore::parseHashAlgo(s)) return *a;
   usage(composite::cat("unknown hash algorithm '", s, "', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'"));
 }
+/// Nix's printGCWarning: once a process, for a result made without --add-root.
+void gcWarning() {
+  static bool warned = false;
+  if (!warned) warned = true, lineToStderr("warning: you did not specify '--add-root'; the result might be removed by the garbage collector");
+}
 
 composite::Text absPath(std::string_view p) {
   return nixfe::canonPath(!p.empty() && p[0] == '/' ? composite::Text(p) : composite::cat(nixsys::cwd(), '/', p));
@@ -459,7 +464,6 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
   };
 
   int rootNr = 0;
-  bool gcWarned = false;
   composite::MutableSeries<composite::Text> buildOutputs;
   for (uint32_t i = 0, nRoots = o.readStdin ? 1 : o.files.size(); i < nRoots; i++) {
     Value *root = rootOf(i);
@@ -514,9 +518,7 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
               if (++rootNr > 1) rootName.put('-').putInt(rootNr);
               store->addPermRoot(d.drvPath, rootName);
               out = composite::mv(rootName);
-            } else if (!gcWarned) { // Nix's printGCWarning, once a process
-              gcWarned = true, lineToStderr("warning: you did not specify '--add-root'; the result might be removed by the garbage collector");
-            }
+            } else gcWarning();
             if (d.outputName != "out") out.put('!').put(d.outputName);
             lineToStdout(out);
           } else {
@@ -574,7 +576,7 @@ int cmdStore(int argc, char **argv, int start) {
   std::string_view op;
   composite::MutableSeries<composite::Text> args;
   bool queryRefs = false, queryReqs = false, queryReferrers = false, queryDeriver = false, queryOutputs = false,
-       queryHash = false, querySize = false, includeOutputs = false;
+       queryHash = false, querySize = false, includeOutputs = false, recursive = false;
   int gcPrint = 0; // --gc --print-dead 1, --print-live 2
   usageOf = "nix-store";
   composite::Text bad; // the first flag no operation takes
@@ -592,7 +594,7 @@ int cmdStore(int argc, char **argv, int start) {
     else if (a == "--size") querySize = true;
     else if (a == "--include-outputs") includeOutputs = true;
     else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
-    else if (a == "--recursive") {}
+    else if (a == "--recursive") recursive = true;
     else if (a.size() > 1 && a[0] == '-') bad = bad.empty() ? composite::Text(a) : composite::mv(bad); // Nix: the operation first, then "unknown flag"
     else args.append(composite::Text(a));
   });
@@ -616,49 +618,37 @@ int cmdStore(int argc, char **argv, int start) {
   };
   auto validInfo = [&](const composite::Text &p) { auto i = store.queryPathInfo(p); return i ? i : throw nixstore::Error(composite::cat("path '", p, "' is not valid")); };
   try {
-    if (op == "--add") {
-      for (auto &a : args) lineToStdout(store.addToStore(nixstore::baseNameOf(absPath(a)), absPath(a)));
-    } else if (op == "--add-fixed") {
-      if (args.empty()) usage("--add-fixed requires an algorithm");
-      nixstore::HashAlgo algo = algoOf(args[0]);
-      for (size_t i = 1; i < args.size(); i++)
-        lineToStdout(store.addToStore(nixstore::baseNameOf(absPath(args[i])), absPath(args[i]), nixstore::FileIngestionMethod::Flat, algo));
+    if (op == "--add" || op == "--add-fixed") { // Nix's opAdd/opAddFixed: a source that is not there in Nix's words
+      if (op == "--add-fixed" && args.empty()) usage("first argument must be hash algorithm");
+      nixstore::HashAlgo algo = op == "--add" ? nixstore::HashAlgo::SHA256 : algoOf(args[0]);
+      for (size_t i = op == "--add-fixed"; i < args.size(); i++) {
+        composite::Text src = absPath(args[i]);
+        if (struct stat st; lstat(src.c_str(), &st) != 0) throw nixstore::Error(composite::cat("opening file \"", src, "\": ", strerror(errno)));
+        lineToStdout(store.addToStore(nixstore::baseNameOf(src), src, op == "--add" || recursive ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat, algo));
+      }
     } else if (op == "--realise") {
       for (auto &a : args) {
         composite::Text p = toStore(a);
-        if (p.size() > 4 && p.substr(p.size() - 4) == ".drv") {
-          for (auto &[n, out] : store.buildDerivation(p)) lineToStdout(out);
-        } else {
-          store.ensurePath(p);
-          lineToStdout(p);
-        }
+        if (p.ends_with(".drv")) {
+          auto outs = store.buildDerivation(p);
+          gcWarning(); // Nix's realisePath: after the build, before its paths
+          for (auto &[n, out] : outs) lineToStdout(out);
+        } else store.ensurePath(p), gcWarning(), lineToStdout(p);
       }
     } else if (op == "--query") {
       nixstore::SortedSet out;
       composite::MutableSeries<composite::Text> ordered;
       for (auto &a : args) {
         composite::Text p = toStore(a);
-        if (queryRefs) {
-          for (auto info = validInfo(p); auto &r : info->references) out.insert(r);
-        } else if (queryReqs) {
-          auto c = store.computeFSClosure(nixstore::SortedSet::of(p), includeOutputs);
-          out.insert(c.begin(), c.end());
-        } else if (queryReferrers) {
-          auto r = store.queryReferrers(p);
-          out.insert(r.begin(), r.end());
-        } else if (queryDeriver) {
+        if (queryRefs) for (auto info = validInfo(p); auto &r : info->references) out.insert(r);
+        else if (queryReqs || queryReferrers)
+          for (auto &r : queryReqs ? store.computeFSClosure(nixstore::SortedSet::of(p), includeOutputs) : store.queryReferrers(p)) out.insert(r);
+        else if (queryDeriver) {
           auto info = store.queryPathInfo(p);
           ordered.append(info && !info->deriver.empty() ? info->deriver.clone() : composite::Text("unknown-deriver"));
-        } else if (queryOutputs) {
-          const auto &d = store.readDerivation(p);
-          for (auto &[n, o2] : d.outputs) ordered.append(o2.path.clone());
-        } else if (queryHash || querySize) {
-          auto info = validInfo(p);
-          ordered.append(queryHash ? info->narHash.to_string(nixstore::HashFormat::Nix32, true)
-                                      : composite::str(info->narSize));
-        } else {
-          ordered.append(composite::mv(p));
-        }
+        } else if (queryOutputs) for (auto &[n, o2] : store.readDerivation(p).outputs) ordered.append(o2.path.clone());
+        else if (queryHash || querySize) ordered.append(queryHash ? validInfo(p)->narHash.to_string(nixstore::HashFormat::Nix32, true) : composite::str(validInfo(p)->narSize));
+        else ordered.append(composite::mv(p));
       }
       for (auto &p : out) lineToStdout(p);
       for (auto &p : ordered) lineToStdout(p);
@@ -668,25 +658,20 @@ int cmdStore(int argc, char **argv, int start) {
     } else if (op == "--restore") {
       if (args.size() != 1) usage("--restore requires a path");
       nixstore::restorePath(absPath(args[0]), readStdin());
-    } else if (op == "--gc") {
-      composite::MutableSeries<composite::Text> deleted; // a sweep's paths, in its order; nothing is deleted when one prints
-      uint64_t freed = 0;
-      lineToStderr("finding garbage collector roots...");
-      store.collectGarbage(gcPrint != 0, deleted, &freed);
-      // As nix-store 2.35 prints them: its progress lines on stderr; --print-dead and --print-live the paths, sorted, on
-      // stdout; a sweep its paths on stderr and, on stdout, the count and the bytes freed in renderSize's words (this store
-      // has no hard-link directory, so the links it deletes and what they save are none).
-      lineToStderr(gcPrint ? "determining live/dead paths..." : "deleting garbage...");
-      nixstore::SortedSet dead(deleted.begin(), deleted.end()), live;
+    } else if (op == "--gc" || op == "--delete") {
+      // As nix-store 2.35: its progress lines on stderr; --print-dead and --print-live the paths, sorted, on stdout; a sweep
+      // (--gc, or --delete's paths alone) each path on stderr as it is deleted and, on stdout, even after an error (Nix's
+      // PrintFreed), the count and the bytes freed in renderSize's words (no hard-link directory here: its lines say none).
+      nixstore::SortedSet only; // before the report: a path outside the store is refused with nothing printed, as Nix's opDelete
+      for (auto &a : args) only.insert(toStore(a));
+      struct Report { composite::MutableSeries<composite::Text> deleted; uint64_t freed = 0; bool show;
+        ~Report() { if (show) lineToStdout(composite::cat(deleted.size(), " store paths deleted, ", renderSize(freed), " freed")); } } r{{}, 0, gcPrint == 0};
+      lineToStderr(composite::cat("finding garbage collector roots...\n", gcPrint ? "determining live/dead paths..." : op == "--gc" ? "deleting garbage..." : "deleting specified paths..."));
+      store.collectGarbage(gcPrint != 0, r.deleted, &r.freed, op == "--delete" ? &only : nullptr);
+      nixstore::SortedSet dead(r.deleted.begin(), r.deleted.end()), live;
       if (gcPrint == 2) for (auto &p : store.allValidPaths()) if (!dead.count(p)) live.insert(p);
       if (gcPrint) for (auto &p : gcPrint == 2 ? live : dead) lineToStdout(p);
-      else for (auto &d : deleted) lineToStderr(composite::cat("deleting '", d, "'"));
-      if (!gcPrint) lineToStderr("deleting unused links...\nnote: hard linking is currently saving 0.0 KiB"), lineToStdout(composite::cat(deleted.size(), " store paths deleted, ", renderSize(freed), " freed"));
-    } else if (op == "--delete") {
-      for (auto &a : args) {
-        composite::Text p = toStore(a);
-        if (!store.deletePath(p)) throw nixstore::Error(composite::cat("cannot delete path '", p, "' since it is still alive"));
-      }
+      else lineToStderr("deleting unused links...\nnote: hard linking is currently saving 0.0 KiB");
     } else if (op == "--verify-path" || op == "--verify") {
       int bad = 0;
       composite::MutableSeries<composite::Text> paths = args.empty() ? store.allValidPaths() : composite::MutableSeries<composite::Text>{};

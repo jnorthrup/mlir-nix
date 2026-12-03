@@ -408,8 +408,8 @@ struct Store {
   /// Add a symlink GC root.
   void addPermRoot(std::string_view storePath, std::string_view link);
 
-  bool collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted, uint64_t *freed = nullptr);
-  bool deletePath(std::string_view path);
+  /// Nix's GC (see LocalStore.cpp); `only`: nix-store --delete's paths alone.  A deleted path is logged as it goes.
+  bool collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted, uint64_t *freed = nullptr, const SortedSet *only = nullptr);
 
   void (*log)(std::string_view) = nullptr;
 
