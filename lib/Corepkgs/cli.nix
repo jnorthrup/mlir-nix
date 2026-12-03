@@ -639,6 +639,66 @@ let
     if !(inClosure ? ${dep}) then say "" "'${pkg}' does not depend on '${dep}'\n" 0
     else (printNode { out = if precise then "" else "${pkg}\n"; visited = { }; bail = false; } pkg "" "").out;
 
+  # -- nix nar: Nix 2.35.4's (src/nix/nar.cc, cat.cc, ls.cc, dump-path.cc) ---------------------------------------------
+  # pack writes a path's NAR (nix-store --dump); cat and ls read the NAR restored into a scratch directory.  A regular
+  # file's narOffset (ls --json) is where its contents start in the NAR, from the format's sizes: each string 8 bytes of
+  # length and its bytes padded to 8; a node "(" "type" T ... ")"; a directory's entries "entry" "(" "name" N "node" X ")"
+  narCommand = argv:
+    let
+      q = storeParse { opts = [ ]; flags = [ ]; mode = null; name = null; paths = [ ]; } argv;
+      sub = if q.paths == [ ] then null else head q.paths;
+      ps = if q.paths == [ ] then [ ] else tail q.paths;
+      has = fs: builtins.any (f: elem f q.flags) fs;
+      args = n: if length ps < n then usageError "more arguments are required" else if length ps > n then usageError "unexpected argument '${elemAt ps n}'" else ps;
+      abs = p: if hasPrefix "/" p then p else "${toString cwd}/${p}";
+      comps = p: foldl' (acc: c: if c == "" || c == "." then acc else if c == ".." then (if acc == [ ] then [ ] else genList (elemAt acc) (length acc - 1)) else acc ++ [ c ]) [ ] (filter builtins.isString (split "/" p));
+      canon = p: "/${concatStringsSep "/" (comps p)}"; # Nix's CanonPath
+      str = n: 8 + (n + 7) / 8 * 8;
+      entry = d: n: 80 + str (builtins.stringLength n) + nodeSize "${d}/${n}"; # an entry's bytes, its node's included
+      nodeSize = p: let s = fsLstat p; in
+        if s.type == "regular" then 80 + (if s.executable then 32 else 0) + str s.size
+        else if s.type == "symlink" then 80 + str (builtins.stringLength s.target)
+        else 72 + foldl' (a: n: a + entry p n) 0 (attrNames (readDir p));
+      # the node at path components cs below directory d (its node at offset off): where its own node starts
+      offsetOf = d: off: cs: if cs == [ ] then off else
+        let c = head cs; in offsetOf "${d}/${c}" (foldl' (a: n: a + entry d n) (off + 56) (filter (n: n < c) (attrNames (readDir d))) + 64 + str (builtins.stringLength c)) (tail cs);
+      listing = deep: p: off: let s = fsLstat p; in
+        if s.type == "regular" then { type = "regular"; inherit (s) size executable; narOffset = off + 72 + (if s.executable then 32 else 0); }
+        else if s.type == "symlink" then { type = "symlink"; inherit (s) target; }
+        else { type = "directory"; entries = (foldl' (acc: n: { at = acc.at + entry p n; set = acc.set // { ${n} = if deep then listing true "${p}/${n}" (acc.at + 64 + str (builtins.stringLength n)) else { }; }; })
+          { at = off + 56; set = { }; } (attrNames (readDir p))).set; };
+      # Nix's MixLs.listText: a directory's entries (with -d the directory itself) as "./NAME", -l as "%s %20d %s", -R down
+      fileLines = p: rel: let s = fsLstat p; in
+        [ (if has [ "-l" "--long" ] then "${if s.type == "directory" then "dr-xr-xr-x" else if s.type == "symlink" then "lrwxrwxrwx" else if s.executable then "-r-xr-xr-x" else "-r--r--r--"} ${pad 20 (toString s.size)} ${rel}${if s.type == "symlink" then " -> ${s.target}" else ""}" else rel) ]
+        ++ (if has [ "-R" "--recursive" ] && s.type == "directory" then textLines p rel false else [ ]);
+      textLines = p: rel: showDir: if (fsLstat p).type == "directory" && !showDir then concatMap (n: fileLines "${p}/${n}" "${rel}/${n}") (attrNames (readDir p)) else fileLines p rel;
+      # the NAR restored, the answer made from it, the scratch removed, then the answer given
+      fromNar = nar: f:
+        let
+          tmp = head (lines (procRun { prog = "mktemp"; args = [ "-d" ]; }).stdout);
+          r = if isNull (fsLstat (abs nar)) then { err = "error: opening NAR file \"${nar}\": No such file or directory\n"; }
+            else let x = procRun { prog = "sh"; args = [ "-c" "exec \"$0\" store --restore \"$1\" < \"$2\"" self "${tmp}/r" (abs nar) ]; }; in
+              if x.status != 0 then { err = ""; } else f "${tmp}/r";
+        in deepSeq r (seq (builtins.fsUnlink tmp) (if r ? err then say "" r.err 1 else note (r.note or "") (r.out or "")));
+      at = root: p: "${root}${let c = canon p; in if c == "/" then "" else c}";
+    in
+    if isNull sub then multiUsage "nar" [ "cat" "dump-path" "ls" "pack" ]
+    else if sub == "pack" || sub == "dump-path" then
+      let x = abs (head (args 1)); in
+      seq (if sub == "dump-path" then note "warning: 'nix nar dump-path' is a deprecated alias for 'nix nar pack'\n" null else null)
+        (if isNull (fsLstat x) then say "" "error: opening file \"${x}\": No such file or directory\n" 1 else procExec { prog = self; args = [ "store" "--dump" x ]; })
+    else if sub == "cat" then
+      let a = args 2; in fromNar (head a) (root: let s = fsLstat (at root (elemAt a 1)); in
+        if !isNull s && s.type == "regular" then { out = readFile (at root (elemAt a 1)); } else { err = "error: NAR does not contain regular file '${canon (elemAt a 1)}'\n"; })
+    else if sub == "ls" then
+      let a = args 2; c = comps (elemAt a 1); in
+      if has [ "--json" ] && has [ "-d" "--directory" ] then usageError "'--directory' is useless with '--json'"
+      else fromNar (head a) (root: let p = at root (elemAt a 1); s = fsLstat p; in
+        if isNull s then { err = "error: path '«unknown»${canon (elemAt a 1)}' does not exist\n"; }
+        else if has [ "--json" ] then { out = "${toJSON (listing (has [ "-R" "--recursive" ]) p (offsetOf root 24 c))}\n"; }
+        else { out = concatStringsSep "" (map (l: "${l}\n") (textLines p (if s.type == "directory" then "." else if c == [ ] then "" else elemAt c (length c - 1)) (has [ "-d" "--directory" ]))); })
+    else usageError "'${sub}' is not a recognised command";
+
   # -- run, shell: a program from the store, its environment as Nix's MixEnvironment makes it --------------------------
   # Nix's setEnviron: the environment cleared but for -k's (with -i), -s's set, -u's unset; its two checks, which Nix
   # makes once the installables are built
@@ -715,6 +775,7 @@ let
     else if cmd == "hash" then procExec { prog = self; args = [ cmd ] ++ rest; }
     else if cmd == "store" || cmd == "path-info" || cmd == "log" || cmd == "why-depends" then storeCommand (if cmd == "store" then rest else [ cmd ] ++ rest)
     else if cmd == "flake" then flakeCommand rest
+    else if cmd == "nar" then narCommand rest
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 

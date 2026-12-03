@@ -452,7 +452,7 @@ composite::Join<Hash, uint64_t> hashPath(std::string_view path, const PathFilter
 extern "C" void nixstore_ts_narrestore(composite::Text *, const char *, int64_t, const char *, int64_t);
 extern "C" [[noreturn]] void nixstore_nr_fail(composite::Text *, int64_t code, const char *p, int64_t n) {
   std::string_view s(p, size_t(n));
-  if (code == 0) throw Error("NAR truncated");
+  if (code == 0) throw Error("unexpected end-of-file"); // Nix's EndOfFile
   if (code == 1) throw Error(composite::cat("bad NAR: expected '", s, "'"));
   if (code == 3) throw Error(composite::cat("NAR contains invalid file name '", s, "'"));
   throw Error(code == 2 ? "bad NAR" : "bad NAR: unknown file type");

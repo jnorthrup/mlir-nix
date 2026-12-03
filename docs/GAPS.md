@@ -111,6 +111,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B82 | `nix profile` as Nix 2.35.4's: a version is a store path (`profile`: Nix's buildProfile tree of links and manifest.json, referring to its packages) rooted by PROFILE-N-link, so a GC keeps what a profile holds; add (names, --priority, conflicts in Nix's words), list (--json), remove (names, store paths, --regex, --all), upgrade, history, diff-closures, rollback (--to, --dry-run), wipe-history (--older-than, --dry-run) | pass 79, Kali against Nix 2.35.4 (scratch gaps/p49/profile-forms.sh: each side in its own user and mount namespace with its own store at /nix, scratch HOME and profiles; 33 forms): 3/33 at 44c8b88 — mlnix wrote a profile as a plain directory of links outside the store, no GC root, so `nix-store --gc` deleted every installed package (the profile's links dangled); history, diff-closures, rollback, wipe-history and upgrade "not supported"; the manifest kept the installable's text, not its flake attribute and locked URL | profile-forms.sh | **closed** (pass 79): 33/33 |
 | B83 | `nix shell` / `nix env shell` and `nix run` as Nix 2.35.4's: PATH, outputs, apps, arguments and the environment flags | pass 80, Kali against Nix 2.35.4 (scratch gaps/p49/shell-forms.sh, each side in its own namespace with its own /nix; 56 forms): 2/56 at b82867f — `nix shell` and `nix env` were "not a recognised command"; `nix run` ignored apps (type "app", program), its arguments, and refused -i/-k/-u/-s; an installable's `^OUTPUTS` was read as part of the attribute name; a plain flake installable built every output where Nix builds `out` (or meta.outputsToInstall); a directory without flake.nix was not searched up; an empty argument ended a child's argv (nixstore_ts_argv took an empty Text's null pointer for the end) | shell-forms.sh | **closed** (pass 80): 56/56 |
 | B84 | `import` of a store derivation gives its outputs as Nix 2.35.4's derivationToValue does (imported-drv-to-derivation.nix) | pass 81, Kali against Nix 2.35.4 (scratch gaps/p49/import-drv.sh: 13 forms on twin chroot stores, nothing built): 1/13 at a475883 — mlnix parsed the .drv's ATerm as a Nix expression ("syntax error, unexpected ','"); found by pass 80's `nix run` of an app whose program has a derivation's context | import-drv.sh, test/mlir/flake.mlir IMPORTDRV | **closed** (pass 81): 13/13 |
+| B85 | `nix nar` (pack, dump-path, cat, ls with -l -R -d --json) as Nix 2.35.4's | pass 82, Kali against Nix 2.35.4 (scratch gaps/p49/nar-forms.sh: 47 forms, no store): 0/47 at fea137e, `nix nar` was "not a recognised command"; found by listing Nix's commands against cli.nix's dispatch (pass 80's method) | nar-forms.sh, test/mlir/nix-nar.mlir | **closed** (pass 82): 47/47 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2302,3 +2303,25 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Seen, not changed: printing a derivation whose `outputs` repeat a name.  Nix 2.35.4 prints the lazy value without
   error (`{ ... outputName = "b"; ... }`), as HEAD does; pass 63's binary threw "duplicate derivation output".  Nix's
   is the reference, so nothing to do.
+
+### Pass 82 (2026-12-03, from `fea137e`): `nix nar` (B85)
+- The gap analysis after pass 81 listed Nix 2.35.4's commands against cli.nix's dispatch.  Still missing: nar, copy,
+  develop, print-dev-env, search, repl, registry, config, key, edit, bundle, fmt/formatter, daemon, upgrade-nix, help,
+  help-stores; and the legacy programs nix-env, nix-shell, nix-channel, nix-copy-closure.  `nix nar` was picked first:
+  self-contained (no store, no network), with an existing NAR reader and writer underneath.  Measured with a new
+  probe set, scratch gaps/p49/nar-forms.sh: 47 forms (pack of a tree, a file, a link, an empty directory, a missing
+  path; cat of files, of a directory, a link, a missing name, a single-file NAR, a truncated NAR; ls of the root, a
+  directory, a file, a link, with -l, -R, -lR, -d, -dl, -dR, --json, --json -R, the --json -d usage error; the
+  sub-command errors).  0/47 at fea137e.
+- Done, in cli.nix from Nix's src/nix/nar.cc, cat.cc, ls.cc and dump-path.cc: pack (and the deprecated dump-path,
+  with Nix's warning) writes `nix-store --dump`; cat and ls restore the NAR into a scratch directory (removed after)
+  and read it, MixLs's listText and listNar rules; ls --json's narOffset (where a regular file's contents start in
+  the NAR) computed from the format's sizes.  Their errors in Nix's words; a truncated NAR's in Nix's
+  ("unexpected end-of-file", where mlnix said "NAR truncated": nix-store --restore too).
+- Measured on Kali against Nix 2.35.4: nar-forms 47/47 (from 0/47); every other probe set unchanged (import-drv 13/13,
+  shell-forms 56/56, profile-forms 33/33, misc-forms 38/39, cli-forms 72/72, version-forms 10/10, hash-forms 52/53,
+  store-forms 37/37, gc 3/3, build-forms 28/29, nstore-forms 40/40, drvshow-forms 7/7, neweval-forms 58/59).  On the
+  Mac: the language suite exact 488/488 both schedules, mlir 65/0 (test/mlir/nix-nar.mlir new), prims 126/126, the
+  gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.
+- Next by the same list: `nix copy` and `nix-copy-closure` (closures between stores; testable with two chroot stores),
+  `nix registry` and `nix flake` commands that read the registry, `nix-env` (profiles, the largest).
