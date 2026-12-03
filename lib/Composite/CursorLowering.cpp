@@ -868,16 +868,17 @@ struct AdjacencyLowering : Lowering<AdjacencyOp> {
       store(rw, loc, cInt(rw, loc, i64, 0), index, clear.getInductionVar());
       rw.setInsertionPointAfter(clear);
     }
-    {
-      auto count = scf::ForOp::create(rw, loc, zero, m, one);
-      rw.setInsertionPoint(count.getBody()->getTerminator());
-      Value f = load(rw, loc, from, count.getInductionVar());
+    // body(e, k) for each edge e whose from[e] is a node k, in edge order
+    auto eachEdge = [&](auto body) {
+      auto loop = scf::ForOp::create(rw, loc, zero, m, one);
+      rw.setInsertionPoint(loop.getBody()->getTerminator());
+      Value e = loop.getInductionVar(), f = load(rw, loc, from, e);
       auto kept = scf::IfOp::create(rw, loc, inRange(f), /*withElseRegion=*/false);
       rw.setInsertionPoint(kept.thenBlock()->getTerminator());
-      Value k = arith::IndexCastOp::create(rw, loc, idx, f);
-      store(rw, loc, arith::AddIOp::create(rw, loc, load(rw, loc, index, k), cInt(rw, loc, i64, 1)).getResult(), index, k);
-      rw.setInsertionPointAfter(count);
-    }
+      body(e, arith::IndexCastOp::create(rw, loc, idx, f).getResult());
+      rw.setInsertionPointAfter(loop);
+    };
+    eachEdge([&](Value, Value k) { store(rw, loc, arith::AddIOp::create(rw, loc, load(rw, loc, index, k), cInt(rw, loc, i64, 1)).getResult(), index, k); });
     // firsts: the running sum, packed with each count; `next` starts at each first
     Value next = memref::AllocOp::create(rw, loc, MemRefType::get({ShapedType::kDynamic}, i64), ValueRange{n});
     auto sum = scf::ForOp::create(rw, loc, zero, n, one, ValueRange{cInt(rw, loc, i64, 0)});
@@ -891,19 +892,11 @@ struct AdjacencyLowering : Lowering<AdjacencyOp> {
     }
     rw.setInsertionPointAfter(sum);
     Value ends = newSeriesBuffer(rw, loc, i32, arith::IndexCastUIOp::create(rw, loc, idx, sum.getResult(0)));
-    {
-      auto fill = scf::ForOp::create(rw, loc, zero, m, one);
-      rw.setInsertionPoint(fill.getBody()->getTerminator());
-      Value e = fill.getInductionVar();
-      Value f = load(rw, loc, from, e);
-      auto kept = scf::IfOp::create(rw, loc, inRange(f), /*withElseRegion=*/false);
-      rw.setInsertionPoint(kept.thenBlock()->getTerminator());
-      Value k = arith::IndexCastOp::create(rw, loc, idx, f);
+    eachEdge([&](Value e, Value k) {
       Value at = load(rw, loc, next, k);
       store(rw, loc, load(rw, loc, to, e), ends, at);
       store(rw, loc, arith::AddIOp::create(rw, loc, at, cInt(rw, loc, i64, 1)).getResult(), next, k);
-      rw.setInsertionPointAfter(fill);
-    }
+    });
     rw.replaceOp(op, ValueRange{index, ends});
     return success();
   }

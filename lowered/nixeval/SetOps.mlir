@@ -5,8 +5,8 @@
 //
 // A set is a Bindings: u32 size_@0, PosPtr pos@8, Attr attrs[0]@16, the rows sorted by Symbol (a u32).  An Attr is 16
 // bytes: Symbol name@0, PosIdx pos@4, Value* value@8.  A Value is 24 bytes: VType u8@0 (Int 5, Bool 7, Attrs 11, List 12),
-// aux u32@4, union@8 (list.elems ptr@8, attrs ptr@8, boolean@8).  A series is stride-1, so the rows' symbols (one u32
-// every 16 bytes) are gathered once into a contiguous series<i64> to bisect; symbols are non-negative, so the signed
+// aux u32@4, union@8 (list.elems ptr@8, attrs ptr@8, boolean@8).  The rows are read in place as a series of u32 words
+// (four a row, the symbol first: set_words) and bisected there; symbols are non-negative, so the signed
 // order is their order.  A list's cells (Value**) are a series<i64> of pointer bits, drained into the arena cells mkList
 // made.
 //
@@ -20,6 +20,8 @@
 // carries an error context stays in the C++ bridge.  nixev_name_cell is the callback for a name's string cell only the
 // evaluator can make (newStringWindow over the symbol table's own bytes).
 !s64 = !trikeshed.series<i64>
+!w32 = !trikeshed.series<i32>
+!m32 = memref<?xi32, strided<[1], offset: ?>>
 !text = !trikeshed.series<i8>
 !m64 = memref<?xi64, strided<[1], offset: ?>>
 !m8 = memref<?xi8, strided<[1], offset: ?>>
@@ -114,22 +116,33 @@ func.func private @set_name_order(%attrs: !llvm.ptr, %prefixes: !llvm.ptr, %name
   return %r : i32
 }
 
-// the row of a symbol among the rows sorted by symbol, or a negative insertion code.  The rows' symbols are gathered into
-// a contiguous series<i64> (a series is stride-1, so the 16-byte rows' names are collected once), then bisected signed:
-// symbols are u32, non-negative as i64, so the signed order is their order.
-func.func private @set_find(%set: !llvm.ptr, %sym: i64) -> index {
+// the row of a symbol among the rows sorted by symbol, or a negative insertion code.  The rows are read where they lie, as
+// a series of u32 words (a row is four of them, its symbol the first), so the bisect reads log2(n) symbols in place
+// (trikeshed-lower-cursors' fuseSeriesReads): no gather of the whole set into a buffer, which was a malloc and n loads a
+// lookup (getAttr, hasAttr, and intersectAttrs probing the larger set: O(n) per call where Nix is O(log n), B69).
+// Symbols are u32, non-negative as i64, so the signed order is their order.  set_words is the rows' descriptor (a struct,
+// so no buffer crosses the call); each function casts it to its word series where it reads them.
+func.func private @set_words(%set: !llvm.ptr) -> (!d, index) {
   %np = llvm.getelementptr %set[0] : (!llvm.ptr) -> !llvm.ptr, i8
   %n32 = llvm.load %np : !llvm.ptr -> i32
   %n = arith.extui %n32 : i32 to i64
   %ni = arith.index_cast %n : i64 to index
   %attrs = llvm.getelementptr %set[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %c4 = arith.constant 4 : i64
+  %c1 = arith.constant 1 : i64
+  %nw = arith.muli %n, %c4 : i64
+  %d = func.call @set_desc(%attrs, %nw, %c1) : (!llvm.ptr, i64, i64) -> !d
+  return %d, %ni : !d, index
+}
+func.func private @set_find(%set: !llvm.ptr, %sym: i64) -> index {
+  %d, %ni = func.call @set_words(%set) : (!llvm.ptr) -> (!d, index)
+  %m = builtin.unrealized_conversion_cast %d : !d to !m32
+  %w = builtin.unrealized_conversion_cast %m : !m32 to !w32
+  %c4 = arith.constant 4 : index
   %syms = trikeshed.series %ni : !s64 {
   ^bb0(%i: index):
-    %i64 = arith.index_cast %i : index to i64
-    %c16 = arith.constant 16 : i64
-    %off = llvm.mul %i64, %c16 : i64
-    %rp = llvm.getelementptr %attrs[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-    %s32 = llvm.load %rp : !llvm.ptr -> i32
+    %at = arith.muli %i, %c4 : index
+    %s32 = trikeshed.at %w[%at] : !w32, index -> i32
     %s64 = arith.extui %s32 : i32 to i64
     trikeshed.yield %s64 : i64
   }
@@ -265,19 +278,15 @@ func.func private @set_intersect(%out: !llvm.ptr, %walk: !llvm.ptr, %probe: !llv
   %nw = arith.extui %nw32 : i32 to i64
   %nwi = arith.index_cast %nw : i64 to index
   %walkAttrs = llvm.getelementptr %walk[16] : (!llvm.ptr) -> !llvm.ptr, i8
-  // the probe's symbols, gathered once into a contiguous series<i64> to bisect (signed: symbols are non-negative)
-  %ppn = llvm.getelementptr %probe[0] : (!llvm.ptr) -> !llvm.ptr, i8
-  %pn32 = llvm.load %ppn : !llvm.ptr -> i32
-  %pn = arith.extui %pn32 : i32 to i64
-  %pni = arith.index_cast %pn : i64 to index
-  %probeAttrs0 = llvm.getelementptr %probe[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  // the probe's symbols read where they lie (set_words), bisected in place for each walked row
+  %pd, %pni = func.call @set_words(%probe) : (!llvm.ptr) -> (!d, index)
+  %pm = builtin.unrealized_conversion_cast %pd : !d to !m32
+  %pw = builtin.unrealized_conversion_cast %pm : !m32 to !w32
+  %c4i = arith.constant 4 : index
   %ps = trikeshed.series %pni : !s64 {
   ^bb0(%i: index):
-    %i64 = arith.index_cast %i : index to i64
-    %c16 = arith.constant 16 : i64
-    %off = llvm.mul %i64, %c16 : i64
-    %rp = llvm.getelementptr %probeAttrs0[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-    %s32 = llvm.load %rp : !llvm.ptr -> i32
+    %at = arith.muli %i, %c4i : index
+    %s32 = trikeshed.at %pw[%at] : !w32, index -> i32
     %s64 = arith.extui %s32 : i32 to i64
     trikeshed.yield %s64 : i64
   }

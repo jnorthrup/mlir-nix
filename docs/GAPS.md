@@ -1626,3 +1626,20 @@ busier than at generation 12, Nix's own minimum 4.60 s against 4.01): lang 488/4
 prims 121/121, difftest 74/74 and 73/74; nixos-toplevel Nix 4.60 s (median 5.00), mlnix eager 3.67, demand 3.13 (3.26),
 demand / Nix ×0.65 by the median; nixpkgs-73 Nix 4.54 (4.59), eager 3.33, demand 2.88 (3.18), ×0.69.  Rendered into the
 README (readme-bench.py --check: up to date).
+
+### Pass 55 (2026-12-03, from `3fc8eb1`): a set lookup reads O(log n) rows again (B69, part)
+
+- perf's per-symbol difference on Kali (scripts kali-prof.sh, kali-prof-diff.sh: user instructions of one nixpkgs-73 run,
+  `ed817cba8` against `5fb6591`) put set_intersect at +255 M: SetOps.mlir's intersectAttrs, like getAttr and hasAttr
+  (set_find), gathered the probed set's symbols into a fresh buffer on every call before bisecting it, a malloc and n
+  loads a lookup where `ed817cba8` bisected in place.  callPackage intersects a function's formals with all of nixpkgs (40k
+  rows), so each call copied 320 KB.  The rows are now a series of u32 words over the set's own memory (set_words: a
+  descriptor, four words a row), which trikeshed-lower-cursors' fuseSeriesReads bisects in place: its region holds only
+  trikeshed.at, where the old one's llvm.load made it materialize.  (scratch gaps/p49/gather-check.sh lists lazy series
+  with loads that a bisect, an at or a slice reads: none is left but GroupOps' listToAttrs rows, which force in order and
+  are meant to be made once.)
+- Paid: AdjacencyLowering's two edge loops one (eachEdge); every lowered module's cursors output is byte-identical before
+  and after.  C++ 22,243 -> 22,235.
+Result (Mac, `MLNIX_DEFER=1`, minimum of 5, against 5fb6591): nixos-toplevel 15.548 -> 15.436 G (-0.72%), nixpkgs-73
+12.263 -> 12.023 G (-1.96%), outputs identical.  Every gate as at pass 54 (exact 488/488 both schedules, mlir 61/0, prims
+121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe set the same, the parse corpus IDENTICAL).
