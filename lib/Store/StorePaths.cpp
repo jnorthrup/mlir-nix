@@ -241,9 +241,11 @@ composite::Text dirOf(std::string_view p) {
   return t;
 }
 
-// jsonFloat is lowered/nixstore/JsonFloat.mlir (the shortest round-tripping digits, format_buffer's layout, one combine
-// drained once); the snprintf, a variadic call, is this callback.
+// A float as toJSON writes it is lowered/nixstore/JsonFloat.mlir (the shortest round-tripping digits, format_buffer's
+// layout, one combine drained once), called by the JSON writer (lowered/nixeval/JsonWrite.mlir); the snprintf, a variadic
+// call, is this callback.
 extern "C" int64_t nixstore_jf_sci(double d, int64_t prec, char *buf) { return snprintf(buf, 64, "%.*e", int(prec - 1), d); }
+<<<<<<< HEAD
 extern "C" int64_t nixstore_ts_jsonfloat(double, char *, char *);
 
 composite::Text jsonFloat(double d) {
@@ -278,6 +280,18 @@ composite::Text baseNameOf(std::string_view p) { composite::Text t; nixstore_tx_
 composite::Text dirOf(std::string_view p) { composite::Text t; nixstore_tx_dirname(p.data(), p.size(), &t); return t; }
 composite::Text jsonFloat(double d) { composite::Text t; nixstore_tx_jsonfloat(d, &t); return t; }
 >>>>>>> 5114b727d49412cbe0908781c2b22360541a1f7d
+||||||| fc2924b
+extern "C" int64_t nixstore_ts_jsonfloat(double, char *, char *);
+
+composite::Text jsonFloat(double d) {
+  char buf[64];
+  composite::Text out;
+  out.resize(32);
+  out.truncate(size_t(nixstore_ts_jsonfloat(d, out.begin(), buf)));
+  return out;
+}
+=======
+>>>>>>> d4c9b45f0e1006c58e54cd30b8d34ca9843dd136
 
 <<<<<<< HEAD
 composite::Text jsonFloat(double d) {

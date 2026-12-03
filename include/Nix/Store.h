@@ -446,6 +446,7 @@ struct Store {
   void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
 };
 
+<<<<<<< HEAD
 /// confix.checked's record (Confix.td): src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end; its
 /// arrays here, grown when the scan asks (nixev_json_grow, StructuredAttrs.cpp).  builtins.fromJSON and the structured attributes read JSON so.
 struct JsonRec {
@@ -476,6 +477,23 @@ struct JsonRec {
 >>>>>>> a07742c48666041206b0f0135d38605ec2fb90a1
 };
 
+||||||| fc2924b
+/// confix.checked's record (Confix.td): src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end; its
+/// arrays here, grown when the scan asks (nixev_json_grow, StructuredAttrs.cpp).  builtins.fromJSON and the structured attributes read JSON so.
+struct JsonRec {
+  uint64_t w[16] = {};
+  composite::MutableSeries<uint64_t> span, kids, stack;
+  composite::MutableSeries<uint8_t> tag;
+  composite::MutableSeries<uint32_t> kid, pend;
+  void size(uint64_t rows, uint64_t depth) {
+    span.resize(rows), kids.resize(rows), tag.resize(rows), kid.resize(rows), pend.resize(rows), stack.resize(depth);
+    w[3] = rows, w[4] = uint64_t(span.data()), w[5] = uint64_t(tag.data()), w[6] = uint64_t(kids.data()), w[7] = uint64_t(kid.data());
+    w[9] = uint64_t(stack.data()), w[11] = depth, w[12] = uint64_t(pend.data());
+  }
+};
+
+=======
+>>>>>>> d4c9b45f0e1006c58e54cd30b8d34ca9843dd136
 /// (.attrs.json, .attrs.sh) contents for a structured-attrs derivation.
 composite::Join<composite::Text, composite::Text> structuredAttrsFiles(std::string_view json,
                                                          const SortedMap<composite::Text> &outputs,
@@ -493,6 +511,7 @@ composite::Text baseNameOf(std::string_view p);
 composite::Text dirOf(std::string_view p);
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 /// JSON string escaping as done by nlohmann::json::dump().
 composite::Text jsonEscape(std::string_view s);
 /// Number formatting as done by nlohmann::json for doubles.
@@ -507,6 +526,11 @@ composite::Text jsonFloat(double d);
 composite::Text jsonFloat(double d);
 =======
 >>>>>>> 6c664de2a76f1f2073ff40f4ffcd84efbdd450ca
+||||||| fc2924b
+/// Number formatting as done by nlohmann::json for doubles.
+composite::Text jsonFloat(double d);
+=======
+>>>>>>> d4c9b45f0e1006c58e54cd30b8d34ca9843dd136
 /// Run a program, capturing stdout. Returns exit status.
 int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args,
                composite::Text *out, const composite::Text *input = nullptr,
