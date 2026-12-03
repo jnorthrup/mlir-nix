@@ -112,6 +112,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B83 | `nix shell` / `nix env shell` and `nix run` as Nix 2.35.4's: PATH, outputs, apps, arguments and the environment flags | pass 80, Kali against Nix 2.35.4 (scratch gaps/p49/shell-forms.sh, each side in its own namespace with its own /nix; 56 forms): 2/56 at b82867f — `nix shell` and `nix env` were "not a recognised command"; `nix run` ignored apps (type "app", program), its arguments, and refused -i/-k/-u/-s; an installable's `^OUTPUTS` was read as part of the attribute name; a plain flake installable built every output where Nix builds `out` (or meta.outputsToInstall); a directory without flake.nix was not searched up; an empty argument ended a child's argv (nixstore_ts_argv took an empty Text's null pointer for the end) | shell-forms.sh | **closed** (pass 80): 56/56 |
 | B84 | `import` of a store derivation gives its outputs as Nix 2.35.4's derivationToValue does (imported-drv-to-derivation.nix) | pass 81, Kali against Nix 2.35.4 (scratch gaps/p49/import-drv.sh: 13 forms on twin chroot stores, nothing built): 1/13 at a475883 — mlnix parsed the .drv's ATerm as a Nix expression ("syntax error, unexpected ','"); found by pass 80's `nix run` of an app whose program has a derivation's context | import-drv.sh, test/mlir/flake.mlir IMPORTDRV | **closed** (pass 81): 13/13 |
 | B85 | `nix nar` (pack, dump-path, cat, ls with -l -R -d --json) as Nix 2.35.4's | pass 82, Kali against Nix 2.35.4 (scratch gaps/p49/nar-forms.sh: 47 forms, no store): 0/47 at fea137e, `nix nar` was "not a recognised command"; found by listing Nix's commands against cli.nix's dispatch (pass 80's method) | nar-forms.sh, test/mlir/nix-nar.mlir | **closed** (pass 82): 47/47 |
+| B86 | `nix copy` between local stores as Nix 2.35.4's: closures references first, its lines, -o, --no-recursive, its errors; a path is registered only with its references valid | pass 83, Kali against Nix 2.35.4 (scratch gaps/p49/copy-forms.sh: 15 forms, each side with its own pair of chroot stores, the destination's valid paths and files compared): 0/15 at 77e2d30, `nix copy` was "not a recognised command"; and storeImportNar registered a path whose references were missing, and `nix-store -q -R` of an invalid path answered it as its own closure | copy-forms.sh, test/mlir/nix-copy.mlir | **closed** (pass 83): 14/15; the one left: after refusing a path, Nix leaves its restored files and a .lock unregistered in the destination's store directory, mlnix checks first and writes nothing (kept: no store query sees them) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2325,3 +2326,31 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.
 - Next by the same list: `nix copy` and `nix-copy-closure` (closures between stores; testable with two chroot stores),
   `nix registry` and `nix flake` commands that read the registry, `nix-env` (profiles, the largest).
+
+### Pass 83 (2026-12-03, from `77e2d30`): `nix copy` (B86)
+- Next by pass 82's list.  Measured with a new probe set, scratch gaps/p49/copy-forms.sh: 15 forms, each side with its
+  own pair of chroot stores (a leaf, a path referring to it, an unrelated one): copies of one path, of a closure, of
+  several, a second copy with nothing to do, --store as the source, no --from/--to, a missing path, no installable, a
+  file as installable, -o, --no-recursive into an empty store.  After each the destination's valid paths
+  (`nix-store -q -R`) and its store directory's files are compared too.  Nix copies unrelated paths on several
+  threads, so its "copying path" lines are compared sorted.  0/15 at 77e2d30.
+- Done, in cli.nix from Nix's src/nix/copy.cc and libstore's copyPaths: the paths (store paths, or installables built
+  in the source store), their closures unless --no-recursive, those the destination lacks copied references first
+  (each one's NAR dumped from the source, imported with its path info by storeImportNar), Nix's lines, -o links
+  rooted in the destination, Nix's errors (no --from/--to, a path the source lacks).
+- Found and fixed on the way, both mlnix bugs a copy exposed: storeImportNar registered a path whose references were
+  not valid (Nix's registerValidPaths refuses it: "path '...' is not valid"; substitution never hit it since it imports
+  references first), and `nix-store -q -R` of an invalid path answered the path itself as its closure (Nix's
+  queryPathInfo refuses it).
+- Kept: the one form left (14/15).  When Nix refuses a path (--no-recursive into a store without its reference), it
+  has already restored the path's files and left them, with a .lock, unregistered in the destination's store
+  directory; mlnix checks first and writes nothing.  No store query can see Nix's leftovers.
+- Measured on Kali against Nix 2.35.4: copy-forms 14/15 (from 0/15); every other probe set unchanged (nar-forms
+  47/47, import-drv 13/13, shell-forms 56/56, profile-forms 33/33, misc-forms 38/39, cli-forms 72/72, version-forms
+  10/10, hash-forms 52/53, store-forms 37/37, gc 3/3, gc-keep, build-forms 28/29, nstore-forms 40/40, drvshow-forms
+  7/7, neweval-forms 58/59).  On the Mac: the language suite exact 488/488 both schedules, mlir 66/0
+  (test/mlir/nix-copy.mlir new), prims 126/126, the gate's sets unchanged, the parse corpus IDENTICAL.
+  C++ 22,142 -> 22,142.
+- Left from the list: `nix-copy-closure` (it copies over ssh only), `nix registry`, `nix-env`, `nix develop`/
+  `print-dev-env`, `nix search`, `nix repl`, `nix config`, `nix key`, `nix edit`, `nix bundle`, `nix fmt`,
+  `nix daemon`, `nix upgrade-nix`, `nix help`.

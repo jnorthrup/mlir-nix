@@ -633,8 +633,8 @@ int cmdStore(int argc, char **argv, int start) {
       for (auto &a : args) {
         composite::Text p = toStore(a);
         if (q == "--references") for (auto info = validInfo(p); auto &r : info->references) out.insert(r);
-        else if (q == "--requisites" || q == "--referrers")
-          for (auto &r : q == "--requisites" ? store.computeFSClosure(nixstore::SortedSet::of(p), includeOutputs) : store.queryReferrers(p)) out.insert(r);
+        else if (q == "--requisites" || q == "--referrers") // a closure is of a valid path (Nix's queryPathInfo)
+          for (auto &r : q == "--requisites" ? (validInfo(p), store.computeFSClosure(nixstore::SortedSet::of(p), includeOutputs)) : store.queryReferrers(p)) out.insert(r);
         else if (q == "--deriver") {
           auto info = store.queryPathInfo(p);
           ordered.append(info && !info->deriver.empty() ? info->deriver.clone() : composite::Text("unknown-deriver"));

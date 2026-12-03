@@ -727,10 +727,10 @@ static void registerBoundary(EvalState &S) {
   S.addPrimOp("storeImportNar", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path = pathArg(st, *args[0], "path", pos), nar = pathArg(st, *args[0], "nar", pos);
     nixstore::PathInfo info;
-    info.path = path.clone();
-    info.deriver = pathArg(st, *args[0], "deriver", pos);
-    info.ca = pathArg(st, *args[0], "ca", pos);
+    info.path = path.clone(), info.deriver = pathArg(st, *args[0], "deriver", pos), info.ca = pathArg(st, *args[0], "ca", pos);
     info.references = refsOf(st, *args[0], pos);
+    for (auto &r : info.references) // registered only with its closure there (Nix's registerValidPaths)
+      if (r != path && !st.store->isValidPath(r)) throw EvalError(composite::cat("path '", r, "' is not valid"), pos);
     nixstore::Store::FetchWrites writes(*st.store);
     composite::Text real = st.store->toReal(path);
     nixstore::Hash want = nixstore::parseHash(pathArg(st, *args[0], "narHash", pos), nullptr);

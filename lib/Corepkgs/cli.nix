@@ -22,13 +22,13 @@ let
   # Nix's options by arity; any may come before the command (`nix --extra-experimental-features 'nix-command flakes'
   # eval ...`).  Experimental features are all on in mlnix, so their options are taken and ignored.
   ignored = [ "--refresh" "--no-write-lock-file" "--accept-flake-config" "--quiet" "-L" "--print-build-logs"
-    "--no-warn-dirty" "--offline" "-v" "--verbose" "--debug" ];
+    "--no-warn-dirty" "--offline" "-v" "--verbose" "--debug" "--no-check-sigs" "--substitute-on-destination" ];
   ignored1 = [ "--extra-experimental-features" "--experimental-features" "--log-format" "-j" "--max-jobs" "--cores" ];
   kept0 = [ "--raw" "--json" "--strict" "--show-trace" "--print-out-paths" "--dry-run" ];
   kept1 = [ "-o" "--out-link" "-I" "--store" "--store-dir" "--system" "--apply" ];
   kept2 = [ "--arg" "--argstr" "--option" ];
   envFlags = cmd: cmd == "run" || cmd == "shell"; # Nix's MixEnvironment: -i, -k NAME, -u NAME, -s NAME VALUE
-  arity = cmd: a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" "--priority" "--regex" "--to" "--older-than" ])
+  arity = cmd: a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" "--priority" "--regex" "--to" "--from" "--older-than" ])
     || envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" "-u" "--unset-env-var" "--unset" ] then 1
     else if elem a kept2 || envFlags cmd && elem a [ "-s" "--set-env-var" ] then 2 else 0;
   # Nix's usage error: its words, then "Try 'nix --help'", status 1 (mlnix's __usage prints them)
@@ -53,9 +53,10 @@ let
       else if elem a kept2 then parse cmd (acc // { kept = acc.kept ++ [ a (head r) (elemAt r 1) ]; }) (tail (tail r))
       else if a == "--expr" then parse cmd (acc // { expr = head r; }) (tail r)
       else if a == "-f" || a == "--file" then parse cmd (acc // { file = head r; }) (tail r)
-      else if elem a [ "--profile" "--priority" "--to" "--older-than" ] then parse cmd (acc // { ${if a == "--older-than" then "olderThan" else substring 2 9 a} = head r; }) (tail r)
+      else if elem a [ "--profile" "--priority" "--to" "--from" "--older-than" ] then parse cmd (acc // { ${if a == "--older-than" then "olderThan" else substring 2 9 a} = head r; }) (tail r)
       else if a == "--regex" then parse cmd (acc // { regex = acc.regex ++ [ (head r) ]; }) (tail r)
       else if a == "--all" then parse cmd (acc // { all = true; }) r
+      else if a == "--no-recursive" then parse cmd (acc // { noRecursive = true; }) r
       else if envFlags cmd && elem a [ "-i" "--ignore-env" "--ignore-environment" ] then parse cmd (acc // { ignoreEnv = true; }) r
       else if envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" ] then parse cmd (acc // { keep = acc.keep ++ [ (head r) ]; }) (tail r)
       else if envFlags cmd && elem a [ "-u" "--unset-env-var" "--unset" ] then
@@ -67,7 +68,7 @@ let
         else parse cmd (acc // { set = acc.set // { ${head r} = elemAt r 1; }; }) (tail (tail r)))
       else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
       else parse cmd (acc // { positional = acc.positional ++ [ a ]; }) r;
-  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; olderThan = null; regex = [ ]; all = false; ignoreEnv = false; keep = [ ]; unset = [ ]; set = { }; command = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
+  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; from = null; noRecursive = false; olderThan = null; regex = [ ]; all = false; ignoreEnv = false; keep = [ ]; unset = [ ]; set = { }; command = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
   # the command: the first argument that is neither an option nor an option's argument; the options before it go after it
   splitCommand = pre: xs:
     if xs == [ ] then usageError "no subcommand specified"
@@ -754,6 +755,56 @@ let
     seq (deepSeq built (checkEnv p))
       (procExec { prog = head cmd; args = tail cmd; env = env // { PATH = concatStringsSep ":" (walk [ ] built ++ (if (env.PATH or "") == "" then [ ] else [ env.PATH ])); }; });
 
+  # -- nix copy: Nix 2.35.4's (src/nix/copy.cc, libstore's copyPaths) between local stores --------------------------------
+  # The paths (store paths as given, installables built in the source store), unless --no-recursive their closures;
+  # those the destination lacks copied references first, each one's NAR dumped from the source and imported with its
+  # path info (storeImportNar), as Nix's lines say; -o links to the paths, rooted in the destination.
+  copyCommand = rest:
+    let
+      p = parsed "copy" rest;
+      srcOpts = if isNull p.from then storeOpts p else [ "--store" p.from ];
+      dstOpts = if isNull p.to then storeOpts p else [ "--store" p.to ];
+      evalIn = opts: e: fromJSON (runSelf ([ "eval" "--json" "--read-write-mode" ] ++ opts ++ [ "--expr" e ]));
+      json = xs: "(builtins.fromJSON ${quote (toJSON xs)})";
+      isStore = x: hasPrefix "${builtins.storeDir}/" x;
+      targets = concatMap (x: if isStore x then [ x ]
+        else builtins.sort builtins.lessThan (lines (runSelf ([ "build" "--nix-cli" "--no-out-link" "--print-out-paths" ] ++ srcOpts ++ exprArgs p [ (installable x) ]))))
+        (if p.positional == [ ] then [ "." ] else p.positional);
+      bad = filter (x: isNull x.i) (evalIn srcOpts "map (p: { inherit p; i = builtins.storeInfo p; }) ${json targets}");
+      closure = if p.noRecursive then targets else lines (runSelf ([ "store" ] ++ srcOpts ++ [ "-q" "-R" ] ++ targets));
+      infos = builtins.listToAttrs (map (x: { name = x.path; value = x; })
+        (evalIn srcOpts "map (p: builtins.storeInfo p // { path = p; real = builtins.storeReal p; }) ${json closure}"));
+      have = evalIn dstOpts "builtins.filter (p: builtins.storeInfo p != null) ${json closure}";
+      # references first (a depth-first walk in path order: Nix's order but for its threads)
+      order = foldl' (acc: x: visit acc x) { done = { }; out = [ ]; } (builtins.sort builtins.lessThan (attrNames infos));
+      visit = acc: x: if acc.done ? ${x} || !(infos ? ${x}) then acc
+        else let a = foldl' visit (acc // { done = acc.done // { ${x} = true; }; }) (builtins.sort builtins.lessThan infos.${x}.references); in a // { out = a.out ++ [ x ]; };
+      missing = filter (x: !(elem x have)) order.out;
+      # a path whose reference the destination lacks and the copy does not bring is refused there, as Nix's
+      # registerValidPaths refuses it ("is not valid"); those before it are copied
+      dangling = x: filter (r: r != x && !(elem r (have ++ missing))) infos.${x}.references;
+      bads = filter (x: dangling x != [ ]) missing;
+      # the paths up to the first refused one (its index: how many come before it), and those copied: the ones before it
+      at = if bads == [ ] then length missing else length (builtins.filter (x: x) (builtins.genList (i: builtins.all (j: elemAt missing j != head bads) (builtins.genList (j: j) (i + 1))) (length missing)));
+      upTo = genList (i: elemAt missing i) (if bads == [ ] then length missing else at + 1);
+      copied = genList (i: elemAt missing i) at;
+      tmp = head (lines (procRun { prog = "mktemp"; args = [ "-d" ]; }).stdout);
+      nar = i: x: "${tmp}/${toString i}.nar";
+      plan = genList (i: let x = elemAt copied i; f = infos.${x}; in
+        seq (procRun { prog = "sh"; args = [ "-c" "f=$1; shift; exec \"$0\" store \"$@\" > \"$f\"" self (nar i x) ] ++ srcOpts ++ [ "--dump" f.real ]; })
+          { path = x; nar = nar i x; inherit (f) narHash references; deriver = if isNull f.deriver then "" else f.deriver; ca = if isNull f.ca then "" else f.ca; })
+        (length copied);
+      link = l: genList (i: runSelf ([ "store" ] ++ dstOpts ++ [ "-r" (elemAt targets i) "--add-root" "${l}${if i == 0 then "" else "-${toString i}"}" ])) (length targets);
+      outLink = let k = p.kept; i = builtins.filter (j: elem (elemAt k j) [ "-o" "--out-link" ]) (genList (j: j) (length k)); in if i == [ ] then null else elemAt k (head i + 1);
+    in
+    if bad != [ ] then say "" "don't know how to build these paths:\n  ${(head bad).p}\nerror: path '${(head bad).p}' is required, but there is no substituter that can build it\n" 1
+    else if isNull p.from && isNull p.to then usageError "you must pass '--from' and/or '--to'"
+    else seq (if missing == [ ] then null else
+        note "copying ${toString (length missing)} paths...\n${concatStringsSep "" (map (x: "copying path '${x}' to 'local://'...\n") upTo)}"
+          (seq (evalIn dstOpts "map builtins.storeImportNar ${json plan}") (builtins.fsUnlink tmp)))
+      (if bads != [ ] then say "" "error: path '${head (dangling (head bads))}' is not valid\n" 1
+      else seq (if isNull outLink then null else seqAll (link (if hasPrefix "/" outLink then outLink else "${toString cwd}/${outLink}"))) "");
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
@@ -776,6 +827,7 @@ let
     else if cmd == "store" || cmd == "path-info" || cmd == "log" || cmd == "why-depends" then storeCommand (if cmd == "store" then rest else [ cmd ] ++ rest)
     else if cmd == "flake" then flakeCommand rest
     else if cmd == "nar" then narCommand rest
+    else if cmd == "copy" then copyCommand rest
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 
