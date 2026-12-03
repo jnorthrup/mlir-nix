@@ -805,6 +805,38 @@ let
       (if bads != [ ] then say "" "error: path '${head (dangling (head bads))}' is not valid\n" 1
       else seq (if isNull outLink then null else seqAll (link (if hasPrefix "/" outLink then outLink else "${toString cwd}/${outLink}"))) "");
 
+  # -- nix edit: Nix 2.35.4's (src/nix/edit.cc, libexpr's findPackageFilename, libcmd's editorFor) ---------------------
+  # The installable's meta.position (none, or any error reading it: "cannot find position information", Nix's message
+  # with its missing quote), split at its last ':' into a file and a line; in pure evaluation (an installable or
+  # --expr without --impure) a file outside the store is refused.  Then $EDITOR (cat when unset or empty) split at
+  # whitespace, +LINE for emacs, nano, vim and kak, run on the file, its failure in Nix's words (runProgram2's; a program
+  # not found is reported by Nix's forked child, whose message keeps its colours wherever stderr goes).
+  edit = rest:
+    let
+      p = oneInstallable (parsed "edit" rest);
+      flakeIn = isNull p.expr && isNull p.file;
+      i = installable (if p.positional == [ ] then "." else head p.positional);
+      what = if !flakeIn then head (p.positional ++ [ "" ])
+        else "${if hasPrefix "/" i.ref then "path:${i.ref}" else i.ref}#${if i.attr == "" then "packages.${builtins.currentSystem}.default" else i.attr}";
+      look = "v: if builtins.isAttrs v && v ? meta && builtins.isAttrs v.meta && v.meta ? position then toString v.meta.position else null";
+      # an installable's value here (its errors are the installable's, as shell's and run's), -f's and --expr's by eval
+      lookAt = v: if builtins.isAttrs v && v ? meta && builtins.isAttrs v.meta && v.meta ? position then builtins.unsafeDiscardStringContext (toString v.meta.position) else null;
+      pos = if flakeIn then lookAt (drvOf i)
+        else fromJSON (runSelf ([ "eval" "--json" "--read-write-mode" ] ++ p.kept ++ exprArgs p [ ] ++ [ "--apply" look ]));
+      m = match "(.*):([0-9]+)" pos;
+      file = head m; line = fromJSON (elemAt m 1);
+      editor = let e = getEnv "EDITOR"; in if e == "" then "cat" else e;
+      words = filter (w: builtins.isString w && w != "") (split "[ \t\n\r]+" editor);
+      plus = line > 0 && builtins.any (x: match ".*${x}.*" editor != null) [ "emacs" "nano" "vim" "kak" ];
+    in
+    if isNull pos then say "" "error: cannot find position information for '${what}\n" 1
+    else if isNull m then say "" "error: cannot parse 'meta.position' attribute '${pos}'\n" 1
+    else if !p.impure && isNull p.file && !(hasPrefix "${builtins.storeDir}/" file)
+    then say "" "error: access to absolute path '${file}' is forbidden in pure evaluation mode (use '--impure' to override)\n" 1
+    else procExec { prog = "sh"; args = [ "-c" ''
+      if command -v -- "$0" > /dev/null 2>&1; then "$0" "$@"; s=$?; else printf '\033[31;1merror:\033[0m executing \033[35;1m"%s"\033[0m: \033[35;1mNo such file or directory\033[0m\n' "$0" >&2; s=1; fi
+      [ $s = 0 ] || { printf 'error: program "%s" failed with exit code %s\n' "$0" $s >&2; exit 1; }'' ] ++ words ++ (if plus then [ "+${toString line}" ] else [ ]) ++ [ file ]; };
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
@@ -828,6 +860,7 @@ let
     else if cmd == "flake" then flakeCommand rest
     else if cmd == "nar" then narCommand rest
     else if cmd == "copy" then copyCommand rest
+    else if cmd == "edit" then edit rest
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 

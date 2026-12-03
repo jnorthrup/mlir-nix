@@ -2,7 +2,7 @@
 
 mlnix invoked as `nix` (a symlink: `ln -s mlnix ~/.local/bin/nix`) is a `nix` command over the evaluator.
 
-    nix build|eval|run|shell REF#ATTR[^OUTPUTS]    nix env shell    nix nar pack|cat|ls    nix copy --from|--to STORE PATHS    nix profile add|list|remove|upgrade|history|rollback|wipe-history|diff-closures
+    nix build|eval|run|shell REF#ATTR[^OUTPUTS]    nix env shell    nix nar pack|cat|ls    nix copy --from|--to STORE PATHS    nix edit INSTALLABLE    nix profile add|list|remove|upgrade|history|rollback|wipe-history|diff-closures
     nix derivation|hash|store|path-info|log|why-depends    nix flake metadata|show    nix-collect-garbage    nix-prefetch-url
 
 ## Where each part lives
@@ -52,7 +52,8 @@ and a derivation absent from every cache (pi, for one) is then built by `runBuil
     python3 scripts/run-mlir-tests.py substitute   # test/mlir/substitute.mlir, offline: a signed file:// cache; fetched with its key, refused with another's
     python3 scripts/run-mlir-tests.py flake     # test/mlir/flake.mlir, offline: path flakes, lock graph with follows, dir, installables, the nix command
 
-Compared against Nix 2.35.4 on Kali (scratch probe sets, see docs/GAPS.md): `nix copy` (copy-forms, 15 forms, B86),
+Compared against Nix 2.35.4 on Kali (scratch probe sets, see docs/GAPS.md): `nix edit` (edit-forms, 25 forms, B87),
+`nix copy` (copy-forms, 15 forms, B86),
 `nix nar` (nar-forms, 47 forms, B85),
 `import` of a .drv (import-drv, B84), `nix shell` and `nix run` (shell-forms, 56 forms, B83), `nix profile` (profile-forms, 33 forms, B82),
 the store commands (nstore-forms, B80), the legacy programs, why-depends and flake metadata/show (misc-forms, B81).

@@ -113,6 +113,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B84 | `import` of a store derivation gives its outputs as Nix 2.35.4's derivationToValue does (imported-drv-to-derivation.nix) | pass 81, Kali against Nix 2.35.4 (scratch gaps/p49/import-drv.sh: 13 forms on twin chroot stores, nothing built): 1/13 at a475883 — mlnix parsed the .drv's ATerm as a Nix expression ("syntax error, unexpected ','"); found by pass 80's `nix run` of an app whose program has a derivation's context | import-drv.sh, test/mlir/flake.mlir IMPORTDRV | **closed** (pass 81): 13/13 |
 | B85 | `nix nar` (pack, dump-path, cat, ls with -l -R -d --json) as Nix 2.35.4's | pass 82, Kali against Nix 2.35.4 (scratch gaps/p49/nar-forms.sh: 47 forms, no store): 0/47 at fea137e, `nix nar` was "not a recognised command"; found by listing Nix's commands against cli.nix's dispatch (pass 80's method) | nar-forms.sh, test/mlir/nix-nar.mlir | **closed** (pass 82): 47/47 |
 | B86 | `nix copy` between local stores as Nix 2.35.4's: closures references first, its lines, -o, --no-recursive, its errors; a path is registered only with its references valid | pass 83, Kali against Nix 2.35.4 (scratch gaps/p49/copy-forms.sh: 15 forms, each side with its own pair of chroot stores, the destination's valid paths and files compared): 0/15 at 77e2d30, `nix copy` was "not a recognised command"; and storeImportNar registered a path whose references were missing, and `nix-store -q -R` of an invalid path answered it as its own closure | copy-forms.sh, test/mlir/nix-copy.mlir | **closed** (pass 83): 14/15; the one left: after refusing a path, Nix leaves its restored files and a .lock unregistered in the destination's store directory, mlnix checks first and writes nothing (kept: no store query sees them) |
+| B87 | `nix edit` as Nix 2.35.4's: meta.position, $EDITOR (+LINE for emacs/nano/vim/kak), pure evaluation's refusal, its errors | pass 84, Kali against Nix 2.35.4 (scratch gaps/p49/edit-forms.sh: 25 forms, EDITOR a script that prints its arguments; evaluation only): 0/25 at dc9c9d9, `nix edit` was "not a recognised command" | edit-forms.sh, test/mlir/nix-edit.mlir | **closed** (pass 84): 25/25 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2354,3 +2355,19 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Left from the list: `nix-copy-closure` (it copies over ssh only), `nix registry`, `nix-env`, `nix develop`/
   `print-dev-env`, `nix search`, `nix repl`, `nix config`, `nix key`, `nix edit`, `nix bundle`, `nix fmt`,
   `nix daemon`, `nix upgrade-nix`, `nix help`.
+
+### Pass 84 (2026-12-03, from `dc9c9d9`): `nix edit` (B87)
+- Next by the list of Nix's commands: `nix edit`, an evaluation and an editor, probeable without a terminal.
+  Measured with a new probe set, scratch gaps/p49/edit-forms.sh: 25 forms (EDITOR a script that prints its
+  arguments, named so that some get +LINE: show, vim-like, emacs, nano, kak; EDITOR with arguments, empty (cat), a
+  missing editor, failing ones; positions in the flake's store copy and on disk, a directory, without a line, with a
+  bad line, none, a non-attribute; -f, --expr, the search-up, two installables).  0/25 at dc9c9d9.
+- Done, in cli.nix from Nix's src/nix/edit.cc, libexpr's findPackageFilename and libcmd's editorFor: meta.position
+  read from the installable's value ("cannot find position information for '...", Nix's message with its missing
+  quote, when there is none), split at its last ':'; in pure evaluation (an installable or --expr without --impure)
+  a file outside the store refused in Nix's words; $EDITOR (cat when unset or empty) split at whitespace, +LINE for
+  emacs, nano, vim and kak, run through sh so a failure is reported as runProgram2 does ("program \"X\" failed with
+  exit code N"; a missing program's message as Nix's forked child writes it, its colours kept wherever stderr goes).
+- Measured on Kali against Nix 2.35.4: edit-forms 25/25 (from 0/25); every other probe set unchanged.  On the Mac:
+  the language suite exact 488/488 both schedules, mlir 67/0 (test/mlir/nix-edit.mlir new), prims 126/126, the
+  gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.
