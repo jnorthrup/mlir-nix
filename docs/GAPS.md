@@ -96,6 +96,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B67 | a directory walk names each entry as Nix's CanonPath does (the root's children `/x`) | probes-p43print, `--json` probe 33 (`/.`: toJSON copies the root into the store): mlnix's error names `//.file` (the first entry of the Mac's root it cannot read); Nix's names `/dev/full` (another machine's root, so another first entry; the doubled slash is mlnix's alone) | a walk of `/` that fails on its first entry, on both sides | open (pass 49) |
 | B68 | a merge keeps the workloads' cost (README: mlnix is faster than Nix) | the D3M of 2026-12-02 measured on Kali (`MLNIX_DEFER=1`, three alternating rounds, the merged `2257008` against `a1dbd3a`): instructions +2.54% on nixos-toplevel (14.882 -> 15.260 G) and +2.00% on nixpkgs-73 (13.858 -> 14.135 G), outputs identical, not attributed to any of the 16 branches merged | instr-ab.sh of each merged branch's tip against `a1dbd3a`, then the commits of the one that costs | open (pass 49): the cost is gaps/loop's own parity passes (pass 49's table).  Pass 50 took back 0.6%: a source with no '\r' needs one memchr a line (pass 26 had made it two), and evalBool inlined into each operator (pass 11's helper cost about 20 instructions a condition) |
 | B69 | mlnix is faster than Nix (README's benchmark headline, ×0.57-0.59 of Nix's time at `ed817cba8`, 30 October) | generation 12 (`52fc03245`, pass 51, live on Kali): mlnix demand min 3.92 s on nixos-toplevel (2.53 s at `ed817cba8`) and 3.80 s on nixpkgs-73 (2.14 s), Nix 2.35.4 4.01 s and 3.78 s (4.44 and 3.71 then); eager 4.39 and 4.27 s (2.89 and 2.50).  On the Mac (`MLNIX_DEFER=1`, minimum of 3): instructions +18.0% on nixos-toplevel (14.48 -> 17.08 G) and +35.1% on nixpkgs-73 (10.71 -> 14.47 G), wall +16% and +28%, outputs identical | the two workloads' instructions (Mac) and minimum wall time (Kali) along master's history from `ed817cba8` to the tip; then the commits of each step that costs | open (pass 51).  Pass 52: located at Nov 19's hollowing series (3042c94 +15.5%/+29.5%; e192f43, the ATerm writer, +13.4%/+26.7% alone); two causes fixed, a Text filled a byte at a time and a memmove call for every small drain: -7.8%/-14.0% against master, now +12.6%/+17.4% against `ed817cba8`.  Pass 53: the parser's types made once (-1.6%).  Pass 54: Linux's wall time was mostly not instructions: the confix scan allocated and freed 33 bytes a byte of the source per band a lazy parse met (glibc mmaps and munmaps such blocks): -29.7%/-25.4% wall on Kali.  Generation 13 (`5fb6591fe`, live): demand / Nix ×0.65 and ×0.69 by the median (×0.90 and ×0.97 at generation 12, ×0.59 and ×0.53 at `ed817cba8`) |
+| B71 | the hollowed error paths read only their own buffers (TomlError.mlir, JsonError.mlir, FlakeRefOps.mlir: lowered from MLIR with no bounds checks of their own) | pass 57: one run in ~300 of probes-p36toml #37 died of SIGBUS (crash report: te_floc, a read at a region's first byte - 1).  Under Guard Malloc (each malloc at a page start, the page before it protected) every run of it died: te_take read the byte before a line that begins the text, arena[-1] (TomlError keeps its copy of the text at its arena's start), because te_at checked p < hi but not p >= 0 | the probe sets run under Guard Malloc (scratch gaps/p49/gm-sweep.sh) the same as without it; test/mlir/toml-error-guard.mlir (its own malloc puts every allocation after a PROT_NONE page) | **closed** (pass 57): te_at compares unsigned.  toml-error-guard.mlir dies of SIGBUS on the old module (3/3) and passes on the new; under Guard Malloc p36toml 544/544, p48toml 88/88, p35json 211/211, p28json 30/30, p40flake 138/138, p46query 30/30, p47enc 14/14, p47frag 17/17 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -1654,3 +1655,28 @@ Result (Mac, `MLNIX_DEFER=1`, minimum of 5, against 5fb6591): nixos-toplevel 15.
   (`ed817cba8`: 0.91 G); the workloads -0.13% and -0.31% (minimum of 5 against 0b571e8), outputs identical; the escape
   probe (gaps/p49/drv-esc.nix: every escaped byte at the start, middle and end of each field, drvPath and outPath of 16
   derivations) byte-identical.  Every gate as at pass 55, every probe set the same, the parse corpus IDENTICAL.  No C++.
+
+### Pass 57 (2026-12-03, from `ef63a11`): a read before TomlError's arena (B71, closed)
+
+- Pass 56's gate showed probes-p36toml at 543/544: #37 (toml-test's invalid/bool/mixed-case.toml) had exited 138, a
+  bus error, where every earlier run and 300 runs after gave Nix's words.  The crash report: te_floc, a read of the byte
+  just before a malloc region.  Under Guard Malloc (`MALLOC_PROTECT_BEFORE=1`, libgmalloc: every allocation at a page
+  start, the page before it protected) the same probe died every time; lldb there: `ldrb [x8, x12]` with x12 = -1 and x8
+  TomlError's arena (its copy of the text at the arena's start), then `ccmp w8, #0xa`: te_take's byte before a line that
+  begins the text, read even though its value is not used there, because te_at checked p < hi and not p >= 0.
+- te_at compares unsigned (a negative index is past the end).  test/mlir/toml-error-guard.mlir links TomlError.ll with a
+  malloc of its own that puts every allocation right after a PROT_NONE page, and calls nixev_te_error on a first-line
+  error: SIGBUS on the old module three times out of three, 0 on the new.
+- A Guard Malloc sweep of the probe sets (scratch gaps/p49/gm-sweep.sh: batch-local.sh through a wrapper that runs mlnix
+  under libgmalloc and drops its banner) on the new build: p36toml 544/544, p48toml 88/88, p35json 211/211, p28json
+  30/30, p40flake 138/138, p46query 30/30, p47enc 14/14, p47frag 17/17, no crash.
+Result: mlir 62/0 (the new test); every gate as at pass 56 (exact 488/488 both schedules, prims 121/121, fixbugs 27/27,
+confix AGREE, native-check 125/16/0, every probe set the same, the parse corpus IDENTICAL).  No C++.
+
+#### The analysis of pass 57, analysed
+- The fault was in every run's semantics and hurt one run in ~300: a read whose value is thrown away, of the byte before
+  a buffer, faults only when that buffer begins a mapping.  No gate saw it because no gate puts buffers there.  The
+  sanitizer runs of pass 48 could not have: ASan instruments the C++ harness, not the lowered module's loads, and the
+  module's arena is its own malloc.  Lesson: a lowered module is checked under an allocator that guards every buffer (Guard
+  Malloc on the Mac; the same malloc-override as the test anywhere), and a probe whose result changes between runs is a
+  finding, not noise: rerun it under the guard before calling it flaky.

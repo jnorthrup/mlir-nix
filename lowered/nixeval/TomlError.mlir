@@ -54,7 +54,8 @@ func.func private @te_ptr(%R: !llvm.ptr, %k: i64) -> !llvm.ptr {
 func.func private @te_at(%R: !llvm.ptr, %p: i64, %hi: i64) -> i64 {
   %m1 = arith.constant -1 : i64
   %z = arith.constant 0 : i64
-  %in = arith.cmpi slt, %p, %hi : i64
+  // 0 <= p < hi, unsigned: te_take reads the byte before a line that starts the text (p = -1), which is no byte (B71)
+  %in = arith.cmpi ult, %p, %hi : i64
   %r = scf.if %in -> (i64) {
     %s = func.call @te_ptr(%R, %z) : (!llvm.ptr, i64) -> !llvm.ptr
     %q = llvm.getelementptr %s[%p] : (!llvm.ptr, i64) -> !llvm.ptr, i8
