@@ -150,6 +150,7 @@ struct Hash {
   size_t size() const { return hashSize(algo); }
   composite::Text to_string(HashFormat f, bool includeAlgo) const;
   bool operator==(const Hash &o) const;
+  bool operator<(const Hash &o) const;
 };
 
 struct HashSink {
@@ -160,7 +161,7 @@ struct HashSink {
   uint64_t bytes() const { return total; }
 
   HashAlgo algo;
-  alignas(16) unsigned char impl[320]; // the algorithm's context, made in place: a sink allocates nothing (the largest, SHA-512's, is 208 bytes)
+  alignas(16) unsigned char impl[320]; // the algorithm's context, made in place: a sink allocates nothing (Hash.cpp checks each fits)
   uint64_t total = 0;
 };
 
@@ -174,6 +175,15 @@ Hash parseHash(std::string_view s, composite::Maybe<HashAlgo> algo);
 Hash parseHashAllowEmpty(std::string_view s, composite::Maybe<HashAlgo> algo,
                          composite::Text *warning);
 Hash compressHash(const Hash &h, size_t newSize);
+
+/// Base 16 and Nix's base 32 of n bytes, appended to `out` where it is built: a path or a fingerprint is one string, not a
+/// string per piece.
+void appendBase16(composite::Text &out, const uint8_t *d, size_t n);
+void appendNix32(composite::Text &out, const uint8_t *d, size_t n);
+composite::Text base64Encode(std::string_view s);
+composite::Maybe<composite::Text> base64Decode(std::string_view s);
+composite::Maybe<composite::Text> nix32Decode(std::string_view s, size_t size);
+extern const char nix32Chars[33];
 
 //===----------------------------------------------------------------------===//
 // NAR
@@ -212,6 +222,8 @@ enum class FileIngestionMethod { Flat, NixArchive, Text };
 void checkName(std::string_view name, std::string_view path = {}); // path: the store path's base name, when it is made
 composite::Text makeStorePath(std::string_view storeDir, std::string_view type,
                               const Hash &hash, std::string_view name);
+composite::Text makeType(std::string_view storeDir, std::string_view type,
+                         const SortedSet &refs, bool hasSelfRef);
 composite::Text makeTextPath(std::string_view storeDir, std::string_view name,
                              const Hash &hash, const SortedSet &refs);
 composite::Text makeFixedOutputPath(std::string_view storeDir, std::string_view name,
@@ -228,6 +240,7 @@ bool isInStore(std::string_view storeDir, std::string_view path);
 composite::Text toStorePath(std::string_view storeDir, std::string_view path);
 bool isStorePath(std::string_view storeDir, std::string_view path);
 composite::Text storePathName(std::string_view storePath);
+composite::Text storePathHashPart(std::string_view storePath);
 
 //===----------------------------------------------------------------------===//
 // Derivations
@@ -278,6 +291,7 @@ struct Derivation {
     return *this;
   }
 
+  bool isFixed() const;
   composite::Text unparse(bool maskOutputs, const DrvInputs *actualInputs = nullptr) const;
   /// SHA-256 of unparse(...): the ATerm text composed once in DrvUnparse.mlir and drained into a Text, then hashed.
   Hash hashUnparsed(bool maskOutputs, const DrvInputs *actualInputs = nullptr) const;
@@ -439,61 +453,11 @@ struct Store {
   composite::Text infoFile(std::string_view path) const;
   SortedMap<composite::Text> realise(std::string_view drvPath,
                                              SortedSet &visiting);
-<<<<<<< HEAD
-||||||| 1b96b68
   void runBuilder(std::string_view drvPath, const Derivation &drv,
                   const SortedMap<composite::Text> &outputs);
   void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
 };
 
-<<<<<<< HEAD
-/// confix.checked's record (Confix.td): src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end; its
-/// arrays here, grown when the scan asks (nixev_json_grow, StructuredAttrs.cpp).  builtins.fromJSON and the structured attributes read JSON so.
-struct JsonRec {
-  uint64_t w[16] = {};
-  composite::MutableSeries<uint64_t> span, kids, stack;
-  composite::MutableSeries<uint8_t> tag;
-  composite::MutableSeries<uint32_t> kid, pend;
-  void size(uint64_t rows, uint64_t depth) {
-    span.resize(rows), kids.resize(rows), tag.resize(rows), kid.resize(rows), pend.resize(rows), stack.resize(depth);
-    w[3] = rows, w[4] = uint64_t(span.data()), w[5] = uint64_t(tag.data()), w[6] = uint64_t(kids.data()), w[7] = uint64_t(kid.data());
-    w[9] = uint64_t(stack.data()), w[11] = depth, w[12] = uint64_t(pend.data());
-  }
-=======
-};
-
-/// confix.checked's record (Confix.td): src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end; its
-/// arrays here, grown when the scan asks (nixev_json_grow, StructuredAttrs.cpp).  builtins.fromJSON and the structured attributes read JSON so.
-struct JsonRec {
-  uint64_t w[16] = {};
-  composite::MutableSeries<uint64_t> span, kids, stack;
-  composite::MutableSeries<uint8_t> tag;
-  composite::MutableSeries<uint32_t> kid, pend;
-  void size(uint64_t rows, uint64_t depth) {
-    span.resize(rows), kids.resize(rows), tag.resize(rows), kid.resize(rows), pend.resize(rows), stack.resize(depth);
-    w[3] = rows, w[4] = uint64_t(span.data()), w[5] = uint64_t(tag.data()), w[6] = uint64_t(kids.data()), w[7] = uint64_t(kid.data());
-    w[9] = uint64_t(stack.data()), w[11] = depth, w[12] = uint64_t(pend.data());
-  }
->>>>>>> a07742c48666041206b0f0135d38605ec2fb90a1
-};
-
-||||||| fc2924b
-/// confix.checked's record (Confix.td): src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end; its
-/// arrays here, grown when the scan asks (nixev_json_grow, StructuredAttrs.cpp).  builtins.fromJSON and the structured attributes read JSON so.
-struct JsonRec {
-  uint64_t w[16] = {};
-  composite::MutableSeries<uint64_t> span, kids, stack;
-  composite::MutableSeries<uint8_t> tag;
-  composite::MutableSeries<uint32_t> kid, pend;
-  void size(uint64_t rows, uint64_t depth) {
-    span.resize(rows), kids.resize(rows), tag.resize(rows), kid.resize(rows), pend.resize(rows), stack.resize(depth);
-    w[3] = rows, w[4] = uint64_t(span.data()), w[5] = uint64_t(tag.data()), w[6] = uint64_t(kids.data()), w[7] = uint64_t(kid.data());
-    w[9] = uint64_t(stack.data()), w[11] = depth, w[12] = uint64_t(pend.data());
-  }
-};
-
-=======
->>>>>>> d4c9b45f0e1006c58e54cd30b8d34ca9843dd136
 /// (.attrs.json, .attrs.sh) contents for a structured-attrs derivation.
 composite::Join<composite::Text, composite::Text> structuredAttrsFiles(std::string_view json,
                                                          const SortedMap<composite::Text> &outputs,
@@ -517,28 +481,8 @@ void createDirs(std::string_view path);
 void deletePathRecursive(std::string_view path);
 composite::Text baseNameOf(std::string_view p);
 composite::Text dirOf(std::string_view p);
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-/// JSON string escaping as done by nlohmann::json::dump().
-composite::Text jsonEscape(std::string_view s);
 /// Number formatting as done by nlohmann::json for doubles.
 composite::Text jsonFloat(double d);
-||||||| 1b96b68
-/// Number formatting as done by nlohmann::json for doubles.
-composite::Text jsonFloat(double d);
-=======
->>>>>>> 645b55784b67da5285fee44d676c3459e163c7e8
-||||||| 190836c
-/// Number formatting as done by nlohmann::json for doubles.
-composite::Text jsonFloat(double d);
-=======
->>>>>>> 6c664de2a76f1f2073ff40f4ffcd84efbdd450ca
-||||||| fc2924b
-/// Number formatting as done by nlohmann::json for doubles.
-composite::Text jsonFloat(double d);
-=======
->>>>>>> d4c9b45f0e1006c58e54cd30b8d34ca9843dd136
 /// Run a program, capturing stdout. Returns exit status.
 int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args,
                composite::Text *out, const composite::Text *input = nullptr,

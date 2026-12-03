@@ -171,8 +171,7 @@ struct PieceContexts {
 
 struct PrimOp;
 
-/// JSON being written: one run of bytes (a MutableSeries), no stream and no string a value.  A value's text is the lowered
-/// writer's (lowered/nixeval/JsonWrite.mlir, through EvalState::printValueAsJSON): it lands here at its exact size.
+/// JSON being written: one growing run of bytes (a MutableSeries), strings escaped into it a run at a time, no stream and no string a value.
 struct JsonOut {
   composite::MutableSeries<char> bytes;
   void put(std::string_view s) { bytes.appendAll(s.data(), uint32_t(s.size())); }

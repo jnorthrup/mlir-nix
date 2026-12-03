@@ -8,7 +8,6 @@
 //     numbers of one to 25 digits at several offsets, the number that ends the text,
 //   - random documents (nesting, whitespace, escapes, surrogate pairs, integers at every boundary of 64 bits, floats, duplicate keys) and
 //     random mutations of them (a byte deleted, inserted, replaced, a cut),
-<<<<<<< HEAD
 //   - the .json files under the directories given on the command line.
 // The library is the oracle for the numbers (strtoll, strtoull, strtod), as in numbers-check.cc; the index the scan fills is also held to
 // its own laws (rows in the order they open, every row but the first inside one row after which it comes, a child inside its parent, an
@@ -19,32 +18,9 @@
 // evaluator's layout (type u8 @0, payload @8), and EvalState::mkList is defined here under the evaluator's mangled name.  The text is read
 // from a buffer whose end is the end of a page followed by an unmapped one, so that a read past its end is a fault (the lowered object is not
 // instrumented by AddressSanitizer).  A document nested a million deep must not need the stack.
-// Build after `ninja -C build` (which lowers JsonRead.mlir), with undefined behaviour fatal, e.g.
-//   c++ -std=c++20 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined scripts/confix-check.cc build/lib/lowered/JsonRead.o -o build/confix-check
-||||||| fc2924b
-//   - the .json files under the directories given on the command line.
-// The library is the oracle for the numbers (strtoll, strtoull, strtod), as in numbers-check.cc; the index the scan leaves in the record is
-// also held to its own laws (rows in the order they open, every row but the first the child of one row after which it comes, a child inside
-// its parent, an object's children in pairs whose first is a string, each row's span holding what its tag says).  The values are made by
-// the lowered entry itself (nixev_json_read) through the callbacks below, which stand in for the evaluator's arena: a Value here has the
-// evaluator's layout (type u8 @0, payload @8), and EvalState::mkList is defined here under the evaluator's mangled name.  The text is read
-// from a buffer whose end is the end of a page followed by an unmapped one, so that a read past its end is a fault (the lowered object is not
-// instrumented by AddressSanitizer).  A document nested a million deep must not need the stack.
-// Build after `ninja -C build` (which lowers JsonRead.mlir), with undefined behaviour fatal, e.g.
-//   c++ -std=c++20 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined scripts/confix-check.cc build/lib/lowered/JsonRead.o -o build/confix-check
-=======
-//   - the .json files under the directories given on the command line,
-//   - and builtins.toJSON's float (JsonFloat.mlir) against nlohmann's dump (floats(), below).
-// The index the scan leaves in the record is also held to its own laws (rows in the order they open, every row but the first the child of
-// one row after which it comes, a child inside its parent, an object's children in pairs whose first is a string, each row's span holding
-// what its tag says).  The values are made by the lowered entry itself (nixev_json_read) through the callbacks below, which stand in for the
-// evaluator's arena: a Value here has the evaluator's layout (type u8 @0, payload @8), and EvalState::mkList is defined here under the
-// evaluator's mangled name.  The text is read from a buffer whose end is the end of a page followed by an unmapped one, so that a read past
-// its end is a fault (the lowered objects are not instrumented by AddressSanitizer).  A document nested a million deep must not need the stack.
 // Build after `ninja -C build` (which lowers JsonRead.mlir, JsonError.mlir and JsonFloat.mlir), with undefined behaviour fatal, e.g.
 //   c++ -std=c++20 -O2 -g -I/opt/homebrew/include -fsanitize=address,undefined -fno-sanitize-recover=undefined scripts/confix-check.cc \
 //     build/lib/lowered/JsonRead.o build/lib/lowered/JsonError.o build/lib/lowered/JsonFloat.o -o build/confix-check
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 // and run it with optional counts: confix-check [random documents (200000)] [max length of a string (6)] [max tokens (5)] [dir...]
 // or with --emit DIR N to write N random documents and mutations of them to DIR, for a run of two evaluators over the same texts.
 
@@ -213,22 +189,8 @@ extern "C" {
 int32_t confix_scan_checked(uint64_t *rec, MEMREF, MEMREF, MEMREF, MEMREF, MEMREF); // the record (src, n, at, end), the count, a box a column
 int32_t nixev_json_read(uint64_t *rec, EvalState *st, Value *root);
 uint64_t nixev_json_decode(const char *s, uint64_t from, uint64_t to, char *into, int64_t shown);
-<<<<<<< HEAD
-const char *nixev_json_what(int64_t fault, uint64_t *len);
-||||||| fc2924b
-const char *nixev_json_what(int64_t fault, uint64_t *len);
-void nixev_json_grow(Rec *r, int64_t stack) {
-  r->grows++;
-  stack ? r->size(r->w[3], 2 * r->w[11]) : r->size(2 * r->w[3], r->w[11]);
-}
-=======
 uint64_t nixev_json_error(const char *src, uint64_t n, char *into, uint64_t cap);
 int64_t nixstore_ts_jsonfloat(double d, char *into); // JsonFloat.mlir: toJSON's float
-void nixev_json_grow(Rec *r, int64_t stack) {
-  r->grows++;
-  stack ? r->size(r->w[3], 2 * r->w[11]) : r->size(2 * r->w[3], r->w[11]);
-}
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 Value *nixev_json_value(EvalState *st) { return &st->values.emplace_back(); }
 void nixev_json_string(EvalState *st, Value *v, const char *p, uint64_t n) {
   st->strings.emplace_back(p, n);
@@ -330,21 +292,13 @@ static const char *fenced(const string &text) {
   std::memcpy(at, text.data(), text.size());
   return at;
 }
-<<<<<<< HEAD
 static int32_t scan(const char *s, uint64_t size, Index &ix) {
   uint64_t r[4] = {uint64_t(s), size};
   return confix_scan_checked(r, CELLS(&ix.n), CELLS(&ix.open.dir), CELLS(&ix.close.dir), CELLS(&ix.tag.dir), CELLS(&ix.up.dir));
 }
-static string newRead(const string &text) {
-||||||| fc2924b
-static long long grown = 0;
-static string newRead(const string &text) {
-=======
-static long long grown = 0;
 // As the bridge (Formats.cpp parseJSON) reads: a UTF-8 BOM skipped, the words of a syntax fault JsonError.mlir's over the whole text.
 static string newRead(const string &whole) {
   const string text = whole.starts_with("\xEF\xBB\xBF") ? whole.substr(3) : whole;
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
   uint32_t size = uint32_t(text.size());
   const char *s = fenced(text);
   uint64_t r[4] = {uint64_t(s), size};
@@ -604,16 +558,10 @@ int main(int argc, char **argv) {
   int nfiles = 0;
   for (int i = 4; i < argc; i++) files(argv[i], nfiles);
   if (nfiles) std::printf("%d files\n", nfiles);
-<<<<<<< HEAD
-  // A document nested a million deep: the open containers are rows of the index, and the values are made in one walk, not on the machine's stack.
-||||||| fc2924b
-  // A document nested a million deep: the scan keeps its own stack and the values are made in one walk, not on the machine's stack.
-=======
   before = cases;
   floats(10L * randoms);
   std::printf("%lld cases of toJSON's float (random doubles, and m e k for m to 999, k from -330 to 310)\n", cases - before);
-  // A document nested a million deep: the scan keeps its own stack and the values are made in one walk, not on the machine's stack.
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
+  // A document nested a million deep: the open containers are rows of the index, and the values are made in one walk, not on the machine's stack.
   {
     string deep = string(1000000, '[') + "1" + string(1000000, ']');
     uint64_t r[4] = {uint64_t(deep.data()), deep.size()};

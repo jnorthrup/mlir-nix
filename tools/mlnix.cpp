@@ -612,7 +612,7 @@ int cmdStore(int argc, char **argv, int start) {
       for (auto &a : args) {
         composite::Text p = toStore(a);
         if (queryRefs) {
-          for (auto &r : validInfo(p)->references) out.insert(r);
+          for (auto info = validInfo(p); auto &r : info->references) out.insert(r);
         } else if (queryReqs) {
           auto c = store.computeFSClosure(nixstore::SortedSet::of(p), includeOutputs);
           out.insert(c.begin(), c.end());

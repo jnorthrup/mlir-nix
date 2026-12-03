@@ -207,11 +207,6 @@ func.func private @js_hex4(%src: !llvm.ptr, %n: i64, %p: i64) -> (i1, i32, i64) 
   return %rok, %rv, %rp : i1, i32, i64
 }
 
-<<<<<<< HEAD
-// a string from the quote at `from`: (0, past its closing quote), or (fault, the offset the reading had got to)
-||||||| fc2924b
-// a string from the quote at `from`, as a row: (0, past its closing quote), or (fault, the offset the reading had got to)
-=======
 // a UTF-8 sequence at p whose lead byte is 0x80 or above: its length when nlohmann's scan_string takes it (C2-DF one
 // byte 80-BF; E0 A0-BF; E1-EC, EE, EF 80-BF; ED 80-9F; then 80-BF; F0 90-BF; F1-F3 80-BF; F4 80-8F; then two 80-BF),
 // else 0 (an ill-formed byte, or the text's end).  Not inlined: its constants would be set up on every string's entry.
@@ -288,7 +283,6 @@ func.func private @js_utf8_len(%src: !llvm.ptr, %n: i64, %p: i64) -> i64 attribu
 }
 
 // a string from the quote at `from`, as a row: (0, past its closing quote), or (fault, the offset the reading had got to)
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 func.func private @js_string(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i64) -> (i32, i64) {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
@@ -550,15 +544,6 @@ func.func private @js_number(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
   %z64 = arith.constant 0 : i64
   %evalw = arith.cmpi eq, %storew, %z64 : i64
   %isuns = arith.andi %anyuns, %evalw : i1
-<<<<<<< HEAD
-  %f = scf.if %isuns -> (i32) {
-    func.call @js_wr(%rec, %kat, %from) : (!llvm.ptr, i64, i64) -> ()
-    func.call @js_wr(%rec, %kend, %p3) : (!llvm.ptr, i64, i64) -> ()
-||||||| fc2924b
-  %f = scf.if %isuns -> (i32) {
-    func.call @js_wr(%rec, %c14, %from) : (!llvm.ptr, i64, i64) -> ()
-    func.call @js_wr(%rec, %c15, %p3) : (!llvm.ptr, i64, i64) -> ()
-=======
   // a Double strtod makes infinite is nlohmann's out_of_range.406, the fault Overflow; only an exponent or more than 300
   // digits can make one
   %isd0 = arith.cmpi eq, %kind, %k1 : i32
@@ -580,9 +565,8 @@ func.func private @js_number(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
   %fault0 = arith.ori %isuns, %inf : i1
   %fault = arith.ori %fault0, %bad : i1
   %f = scf.if %fault -> (i32) {
-    func.call @js_wr(%rec, %c14, %from) : (!llvm.ptr, i64, i64) -> ()
-    func.call @js_wr(%rec, %c15, %p3) : (!llvm.ptr, i64, i64) -> ()
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
+    func.call @js_wr(%rec, %kat, %from) : (!llvm.ptr, i64, i64) -> ()
+    func.call @js_wr(%rec, %kend, %p3) : (!llvm.ptr, i64, i64) -> ()
     %u = arith.constant 14 : i32
     %o = arith.constant 16 : i32
     %m = arith.constant 17 : i32

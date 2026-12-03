@@ -27,7 +27,7 @@ memref.global "private" constant @jc_esc_len : memref<256xi8> = dense<"0x0606060
 func.func private @nixev_json_row(!llvm.ptr, i64, !llvm.ptr)
 func.func private @nixev_json_base(!llvm.ptr) -> !llvm.ptr
 func.func private @nixev_ts_int(i64, !llvm.ptr, i64) -> i64
-func.func private @nixstore_ts_jsonfloat(f64, !llvm.ptr, !llvm.ptr) -> i64
+func.func private @nixstore_ts_jsonfloat(f64, !llvm.ptr) -> i64
 
 // the descriptor of n bytes at p (a struct, not a memref: returning it allocates nothing and clones nothing)
 func.func private @jc_desc8(%p: !llvm.ptr, %n: i64) -> !d {
@@ -61,7 +61,6 @@ func.func @nixev_ts_json_comp(%ctx: !llvm.ptr, %kind: i32, %n: i64, %recs: !llvm
   %c5_64 = arith.constant 5 : i64
   %c6_64 = arith.constant 6 : i64
   %c21_64 = arith.constant 21 : i64
-  %c32_64 = arith.constant 32 : i64
   %c64_64 = arith.constant 64 : i64
   %k0 = arith.constant 0 : i32
   %k2 = arith.constant 2 : i32
@@ -78,9 +77,8 @@ func.func @nixev_ts_json_comp(%ctx: !llvm.ptr, %kind: i32, %n: i64, %recs: !llvm
   %etab = trikeshed.text %eg : memref<1536xi8> -> !text
   %lg = memref.get_global @jc_esc_len : memref<256xi8>
   %elens = trikeshed.text %lg : memref<256xi8> -> !text
-  // the scratch of an int's digits or a float's text (32) and of snprintf (64), hoisted: an alloca in a loop grows the stack
-  %sout = llvm.alloca %c32_64 x i8 : (i64) -> !llvm.ptr
-  %sbuf = llvm.alloca %c64_64 x i8 : (i64) -> !llvm.ptr
+  // Scratch for the int or float text, hoisted so an alloca does not grow the stack in the row loop.
+  %sout = llvm.alloca %c64_64 x i8 : (i64) -> !llvm.ptr
   %all, %co = trikeshed.combineAll %ni : !text, !coords {
   ^bb0(%j: index):
     %j64 = arith.index_cast %j : index to i64
@@ -122,7 +120,7 @@ func.func @nixev_ts_json_comp(%ctx: !llvm.ptr, %kind: i32, %n: i64, %recs: !llvm
     } else {
       %dF = scf.if %isFloat -> (i64) {
         %fx = arith.bitcast %payload : i64 to f64
-        %fl = func.call @nixstore_ts_jsonfloat(%fx, %sout, %sbuf) : (f64, !llvm.ptr, !llvm.ptr) -> i64
+        %fl = func.call @nixstore_ts_jsonfloat(%fx, %sout) : (f64, !llvm.ptr) -> i64
         scf.yield %fl : i64
       } else {
         scf.yield %c0_64 : i64

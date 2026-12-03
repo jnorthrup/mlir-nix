@@ -1,30 +1,19 @@
 // confix.checked: builtins.fromJSON's scan (the reader's checks, nlohmann's faults at its offsets, Long vs Double), the body
 // of the op in lowered/nixeval/JsonRead.mlir (compiled at build time, linked into NixEval).  The record is Confix.td's:
-<<<<<<< HEAD
 // src, n, at, end; the rows are the caller's lane, a row (open, close, tag, up), filled by the scan.  The cases below are
 // what the reader before it (include/Composite/Confix.h) gave for these texts:
-||||||| fc2924b
-// src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end.  The cases below are what
-// the reader before it (include/Composite/Confix.h) gave for these texts:
-=======
-// src, n, rows, rowCap, span, tag, kids, kid, nkid, stack, sp, stackCap, pend, npend, at, end.  The cases below:
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 //   [1,"a",{"b":null}]     fault 0, 6 rows
 //   {"a" 1}                fault 4 (':' expected) at 5
 //   9223372036854775808    fault 14 (Unsigned) from 0 to 19
 //   [1,                    fault 1 (end of input) at 3
 //   "\ud800x"              fault 12 (a high surrogate alone) at 7
-<<<<<<< HEAD
+//   01                     fault 17 (a number nlohmann refuses: a leading 0 followed by a digit) from 0
+//   "\udc00"               fault 12 (a low surrogate alone) at 7
+//   "\xC0"                 fault 18 (an ill-formed UTF-8 byte) at 2
 // and the six rows of the first, worked by hand (the array's close 17 and the object's 16 are the ones trikeshed.anchor
 // mints when their closers are read):
 //   open   0  1  3  7  8 12   sum 31        tag  6 2 4 5 4 0   sum 21
 //   close 17  1  5 16 10 15   sum 64        up  -1 0 0 0 3 3   sum  5
-||||||| fc2924b
-=======
-//   01                     fault 17 (a number nlohmann refuses: a leading 0 followed by a digit) from 0
-//   "\udc00"               fault 12 (a low surrogate alone) at 7
-//   "\xC0"                 fault 18 (an ill-formed UTF-8 byte) at 2
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 // The callbacks of the reification beside it in the module are stubs: only the scan runs here.
 //
 // RUN: mlnix-opt %s | mlnix-opt | FileCheck %s --check-prefix=ROUND
@@ -182,7 +171,6 @@ func.func @main() -> i32 {
   %five = arith.constant 5 : i64
   %three = arith.constant 3 : i64
   %seven = arith.constant 7 : i64
-<<<<<<< HEAD
   %yes = arith.constant 1 : i1
   %no = arith.constant 0 : i1
   %a = func.call @check(%t1, %n1, %k0, %rows, %six, %yes) : (!llvm.ptr, i64, i32, i64, i64, i1) -> i32
@@ -190,18 +178,6 @@ func.func @main() -> i32 {
   %c = func.call @check(%t3, %n3, %k14, %end, %n3, %no) : (!llvm.ptr, i64, i32, i64, i64, i1) -> i32
   %d = func.call @check(%t4, %n4, %k1, %at, %three, %no) : (!llvm.ptr, i64, i32, i64, i64, i1) -> i32
   %e = func.call @check(%t5, %n5, %k12, %at, %seven, %no) : (!llvm.ptr, i64, i32, i64, i64, i1) -> i32
-||||||| fc2924b
-  %a = func.call @check(%t1, %n1, %k0, %rows, %six) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %b = func.call @check(%t2, %n2, %k4, %at, %five) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %c = func.call @check(%t3, %n3, %k14, %end, %n3) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %d = func.call @check(%t4, %n4, %k1, %at, %three) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %e = func.call @check(%t5, %n5, %k12, %at, %seven) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-=======
-  %a = func.call @check(%t1, %n1, %k0, %rows, %six) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %b = func.call @check(%t2, %n2, %k4, %at, %five) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %c = func.call @check(%t3, %n3, %k14, %end, %n3) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %d = func.call @check(%t4, %n4, %k1, %at, %three) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %e = func.call @check(%t5, %n5, %k12, %at, %seven) : (!llvm.ptr, i64, i32, i64, i64) -> i32
   %t6 = llvm.mlir.addressof @t6 : !llvm.ptr
   %t7 = llvm.mlir.addressof @t7 : !llvm.ptr
   %t8 = llvm.mlir.addressof @t8 : !llvm.ptr
@@ -210,10 +186,9 @@ func.func @main() -> i32 {
   %zero = arith.constant 0 : i64
   %k17 = arith.constant 17 : i32
   %k18 = arith.constant 18 : i32
-  %f = func.call @check(%t6, %two, %k17, %at, %zero) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %g = func.call @check(%t7, %eight, %k12, %at, %seven) : (!llvm.ptr, i64, i32, i64, i64) -> i32
-  %h = func.call @check(%t8, %three, %k18, %at, %two) : (!llvm.ptr, i64, i32, i64, i64) -> i32
->>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
+  %f = func.call @check(%t6, %two, %k17, %at, %zero, %no) : (!llvm.ptr, i64, i32, i64, i64, i1) -> i32
+  %g = func.call @check(%t7, %eight, %k12, %at, %seven, %no) : (!llvm.ptr, i64, i32, i64, i64, i1) -> i32
+  %h = func.call @check(%t8, %three, %k18, %at, %two, %no) : (!llvm.ptr, i64, i32, i64, i64, i1) -> i32
   %s1 = arith.addi %a, %b : i32
   %s2 = arith.addi %s1, %c : i32
   %s3 = arith.addi %s2, %d : i32
