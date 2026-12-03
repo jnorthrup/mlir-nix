@@ -23,10 +23,7 @@
 namespace mlir::sumo {
 
 namespace {
-bool i32Series(Type t) {
-  auto s = dyn_cast<composite::SeriesType>(t);
-  return s && s.getElement().isSignlessInteger(32);
-}
+using composite::isSeriesOf;
 /// a cursor of this schema (any schema when empty) whose columns are i32, or this many columns of any type when width > 0
 bool cursorOf(Type t, StringRef schema, size_t width, bool allI32) {
   auto c = dyn_cast<composite::CursorType>(t);
@@ -44,7 +41,7 @@ LogicalResult RelationOp::verify() {
     return emitOpError("reads the facts as kif.facts gives them: !trikeshed.cursor<\"KifFact\", [i32, i32]>");
   if (!cursorOf(getTerms().getType(), "KifTerm", 3, false))
     return emitOpError("reads the terms as kif.terms gives them: !trikeshed.cursor<\"KifTerm\", [i8, tp, tp]>");
-  if (!i32Series(getKids().getType())) return emitOpError("reads the kids as a !trikeshed.series<i32>");
+  if (!isSeriesOf(getKids().getType(), 32)) return emitOpError("reads the kids as a !trikeshed.series<i32>");
   if (!cursorOf(getRows().getType(), "", 0, true))
     return emitOpError("gives a cursor of one i32 column per argument (term rows)");
   return success();

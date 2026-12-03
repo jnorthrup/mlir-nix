@@ -422,7 +422,7 @@ struct Parser {
     Value result;
     eagerAt = cur().offset;
     if (go->scoped) { // scope: <expr>, with the scope's names bound lexically
-      auto lam = nd::LambdaOp::create(b, noLoc(), nd::fnType(b.getContext()), mlir::ArrayAttr(), mlir::DenseBoolArrayAttr(), false,
+      auto lam = nd::LambdaOp::create(b, noLoc(), fnTy(), mlir::ArrayAttr(), mlir::DenseBoolArrayAttr(), false,
                                       b.getStringAttr("scope"), mlir::StringAttr(), mlir::DenseI64ArrayAttr(),
                                       mlir::ValueRange{}, mlir::IntegerAttr(), 0);
       mlir::Block *lb = new mlir::Block();
@@ -583,11 +583,14 @@ struct Parser {
   // Ops (Gen)
   //===--------------------------------------------------------------------===//
 
-  mlir::Type valTy() { return nd::ValueType::get(b.getContext()); }
+  mlir::Type valT, listT, attrsT, strT, fnT; // the types ops are made with, each uniqued once a parse (a get() is a hashed lookup)
+  mlir::Type valTy() { return valT ? valT : valT = nd::ValueType::get(b.getContext()); }
   /// A list (PRELOAD.md: Series<!nix.value>).
-  mlir::Type listTy() { return composite::SeriesType::get(b.getContext(), valTy()); }
+  mlir::Type listTy() { return listT ? listT : listT = composite::SeriesType::get(b.getContext(), valTy()); }
   /// An attribute set: its rows in name order (Series2<symbol, value>).
-  mlir::Type attrsTy() { return composite::Series2Type::get(b.getContext(), b.getIntegerType(32), valTy()); }
+  mlir::Type attrsTy() { return attrsT ? attrsT : attrsT = composite::Series2Type::get(b.getContext(), b.getIntegerType(32), valTy()); }
+  mlir::Type strTy() { return strT ? strT : strT = nd::stringType(b.getContext()); }
+  mlir::Type fnTy() { return fnT ? fnT : fnT = nd::fnType(b.getContext()); }
   mlir::Location noLoc() { return mlir::UnknownLoc::get(b.getContext()); }
   /// The position word of `p` (Nix/Pos.h): what an op carries in its `pos` property.
   int64_t at(Pos p) {
@@ -634,7 +637,7 @@ struct Parser {
                                                   : nd::BuiltinOp::create(b, noLoc(), valTy(), Name::persist(name)).getResult();
     return builtinCache[name] = v;
   }
-  Value str(Name n) { return nd::StringOp::create(b, noLoc(), nd::stringType(b.getContext()), n); }
+  Value str(Name n) { return nd::StringOp::create(b, noLoc(), strTy(), n); }
   /// `base.key` with a literal key.
   Value selectLiteral(Pos p, Value base, Name key, Value def = Value()) {
     Name path[1] = {key};
@@ -872,7 +875,7 @@ struct Parser {
     auto vs = llvm::to_vector(parts |α| [&](Node &x) { return val(x); });
     auto ps = llvm::to_vector(parts |α| [&](Node &x) { return at(x.pos); }); // each part's place for its errors (part_pos)
     if (forceString) // an interpolation: always a string
-      return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), nd::stringType(b.getContext()), vs, ps, at(p)));
+      return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), strTy(), vs, ps, at(p)));
     return mk(K_EXPR, p, nd::ConcatStringsOp::create(b, noLoc(), valTy(), vs, ps, at(p)));
   }
   Node intLit(int64_t v, Pos p) {
@@ -1631,7 +1634,7 @@ struct Parser {
       hasDef.push_back(f.hasDef);
       locs.push_back(at(f.pos));
     }
-    return nd::LambdaOp::create(b, noLoc(), nd::fnType(b.getContext()), h.formals ? b.getArrayAttr(names) : mlir::ArrayAttr(),
+    return nd::LambdaOp::create(b, noLoc(), fnTy(), h.formals ? b.getArrayAttr(names) : mlir::ArrayAttr(),
                                 h.formals ? b.getDenseBoolArrayAttr(hasDef) : mlir::DenseBoolArrayAttr(), h.ellipsis,
                                 h.arg.isNull() ? mlir::StringAttr() : b.getStringAttr(h.arg.str()), mlir::StringAttr(),
                                 h.formals ? b.getDenseI64ArrayAttr(locs) : mlir::DenseI64ArrayAttr(), caps, bodyIndex,

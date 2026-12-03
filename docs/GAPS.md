@@ -1583,3 +1583,20 @@ Result (Mac, against master `b63d8ca`, `MLNIX_DEFER=1`, minimum of 5): nixos-top
 it is now +12.6% and +17.4% (+18.0% and +35.1% before): B69 stays open.  The benchmark: 6.24 -> 2.15 G.  Every gate as at
 pass 49: exact 488/488 on both schedules, mlir 61/0, prims 121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0,
 every probe set the same; the nixpkgs parse corpus IDENTICAL (1.43 -> 1.35 s).
+Kali (pass 53's measure, scripts kali-ab.sh: perf's user-space instructions, `MLNIX_DEFER=1`, 5 alternating runs; the
+minimum and the median agree within 0.1% there): 52fc032 -> 7bffb49 nixos-toplevel 15.069 -> 13.737 G (-8.84%),
+nixpkgs-73 14.053 -> 11.866 G (-15.56%), outputs identical; wall minimum 3,920 -> 3,812 ms and 3,729 -> 3,648 ms.  The
+gate of 7bffb49 there: lang 488/488 exact both schedules, mlir 60/0, prims 121/121, difftest 74/74 (Nix) and 73/74 (Lix).
+
+### Pass 53 (2026-12-03, from `7bffb49`): the parser's types made once a parse (B69, part)
+
+- A sample of nixpkgs-73 at 7bffb49 put ~150 of ~2,700 main-thread samples in MLIR's parametric storage uniquer (a
+  hashed, locked lookup): the parser asked `nd::stringType(ctx)` (four uniqued types: i8, a series of it, a series of
+  that, their join) for every string literal and interpolation, `nd::fnType` for every lambda, and the list and
+  attribute-set types for every list and set.  At `ed817cba8` every op made a !nix.value, a singleton.  The Parser now
+  keeps each type once a parse (valTy, listTy, attrsTy, strTy, fnTy, made at first use).
+- Paid: TrikeShedDialect.cpp's two `nodes` lambdas and SumoDialect.cpp's i32Series are isSeriesOf(t, 32) (pass 52's
+  TrikeShed.h).  C++ 22,260 -> 22,252.
+Result (Mac, `MLNIX_DEFER=1`, minimum of 5 against 7bffb49): nixos-toplevel 15.938 -> 15.676 G (-1.64%), nixpkgs-73 12.570
+-> 12.364 G (-1.64%), outputs identical.  Every gate as at pass 52 (exact 488/488 both schedules, mlir 61/0, prims
+121/121, fixbugs 27/27, confix AGREE, native-check 125/16/0, every probe set the same, the parse corpus IDENTICAL).
