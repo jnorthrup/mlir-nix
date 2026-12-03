@@ -1814,7 +1814,7 @@ AGREE, native-check 125/16/0, every probe set the same, the parse corpus IDENTIC
   ...)"): a different path, its own row when taken.
 - Paid: Confix's index and columns lowerings take CursorLowering's forEach (now in CursorLowering.h; every lowered
   module's cursors output byte-identical), and mlnix-opt and the C surface register one dialect set (ToolDialects.h).
-  C++ 22,216 -> 22,200.
+  C++ 22,216 -> 22,200 as recorded; wrong: 22,216 -> 22,218 (a new header left out of the count; see pass 65's erratum).
 Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27/27, confix AGREE, native-check
 125/16/0, p15 51/52, every other probe set the same, the parse corpus IDENTICAL.
 
@@ -1859,3 +1859,23 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   800 MB each and had filled Kali's /tmp (a 7.8 GB tmpfs) mid-run, so that later sets read "same 0, differ 0".
 - Paid: the compare's tail tightened (C++ 22,218 -> 22,217 for the whole pass, the new path and the moveBlock address
   helper it shares with block moves included).
+
+### Pass 65 (2026-12-03, from `9560f47`): an erratum to pass 62, and the cluster kernel's C++ taken out
+
+- Erratum.  Pass 62 recorded "C++ 22,216 -> 22,200" (its commit message too).  That was measured with
+  include/NixDialect/ToolDialects.h untracked, and scripts/cxx-lines.py counts tracked files only: the header's 18 lines
+  were left out.  Measured per commit with `cxx-lines.py --rev`: 68e2026 22,217; 125deb9 (pass 61) 22,216; 69f16d4
+  (pass 62) 22,218; e968705 22,218; 9560f47 (pass 64) 22,217.  So pass 62 broke the ratchet (+2), and pass 64 did not
+  bring the tree back under pass 61's.  Why it was missed: the ratchet was read before `git add` of a new file, and no
+  `--rev` check ran on the commit itself.  The rule from here: measure the ratchet on the commit (`--rev HEAD` after
+  committing, or with every new file added first).
+- The pay.  lib/Composite/ClusterRuntime.cpp (13 lines) was the only C++ of the TrikeShedRuntime library: a shim from two
+  memref descriptors to composite::clusterOrder, whose fill-then-drain was already ClusterOps.mlir's mmx_order.  Its
+  C interface (`_mlir_ciface_trikeshed_cluster_order`) is now the end of ClusterOps.mlir: the descriptors' sizes and
+  strides checked as before (at most 23 keys, equal lengths, unit strides, else false and nothing written), every key
+  read into a (key, index) row before mmx_order drains, each row's index written by an llvm.func emit.  TrikeShedRuntime
+  is the lowered object alone (LINKER_LANGUAGE C); docs/BTRFS-COMPRESSOR.md says so.
+- Verified: test/mlir/cluster-order.mlir's EXEC line (the 8- and 23-key permutations against their expected orders, the
+  empty run, keys and order the same buffer, 24 keys refused with the output untouched, unequal lengths refused) prints
+  0 on the Mac and passes on Kali (mlir 63/0 there, 7 RUN lines skipped).  C++ 22,217 -> 22,204 (`--base HEAD`, every
+  file tracked), so 22,216 -> 22,204 since pass 61.

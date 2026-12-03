@@ -45,8 +45,10 @@ add_mlir_dialect_library(MLIRTrikeShed
   LINK_LIBS PUBLIC MLIRIR MLIRSideEffectInterfaces MLIRFuncDialect MLIRMemRefDialect MLIRPass
                    MLIRArithDialect MLIRSCFDialect MLIRSCFTransforms MLIRFuncTransforms MLIRTransformUtils MLIRLLVMDialect)
 
-add_library(TrikeShedRuntime SHARED Composite/ClusterRuntime.cpp)
-set_target_properties(TrikeShedRuntime PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
+# trikeshed.cluster_order's kernel, a shared library mlir-runner loads (test/mlir/cluster-order.mlir): ClusterOps.mlir's
+# C interface of trikeshed_cluster_order and the cluster it drives, its position-independent object alone (below).
+add_library(TrikeShedRuntime SHARED)
+set_target_properties(TrikeShedRuntime PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib LINKER_LANGUAGE C)
 
 add_library(NixStore STATIC Store/Hash.cpp Store/StorePaths.cpp Store/LocalStore.cpp Store/StructuredAttrs.cpp Store/Prefetch.cpp Store/Ed25519.cpp)
 target_link_libraries(NixStore PUBLIC LLVMSupport)

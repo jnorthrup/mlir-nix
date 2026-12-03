@@ -101,8 +101,10 @@ The current code orders synthetic records between those boundaries:
 ## Native cluster path
 
 The operation now has a consumer. `trikeshed-lower-clusters` replaces it with
-a call to the shared kernel in `lib/Composite/ClusterRuntime.cpp`. That kernel
-reads keys through a Series view and calls `composite::clusterOrder`. The
+a call to `trikeshed_cluster_order`, whose C interface is the end of
+`lowered/composite/ClusterOps.mlir`: it reads the keys into (key, index) rows
+and runs the cluster's fill-then-drain (`mmx_order`), writing each drained
+row's index (the library `TrikeShedRuntime` is that object alone, no C++). The
 cluster holds signed keys and original row indices. Equal keys keep their
 input order. The kernel fills before it drains, so input and output may alias.
 
