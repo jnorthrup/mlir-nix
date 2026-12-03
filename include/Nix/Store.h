@@ -474,6 +474,7 @@ void deletePathRecursive(std::string_view path);
 composite::Text baseNameOf(std::string_view p);
 composite::Text dirOf(std::string_view p);
 <<<<<<< HEAD
+<<<<<<< HEAD
 /// JSON string escaping as done by nlohmann::json::dump().
 composite::Text jsonEscape(std::string_view s);
 /// Number formatting as done by nlohmann::json for doubles.
@@ -483,6 +484,11 @@ composite::Text jsonFloat(double d);
 composite::Text jsonFloat(double d);
 =======
 >>>>>>> 645b55784b67da5285fee44d676c3459e163c7e8
+||||||| 190836c
+/// Number formatting as done by nlohmann::json for doubles.
+composite::Text jsonFloat(double d);
+=======
+>>>>>>> 6c664de2a76f1f2073ff40f4ffcd84efbdd450ca
 /// Run a program, capturing stdout. Returns exit status.
 int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args,
                composite::Text *out, const composite::Text *input = nullptr,
