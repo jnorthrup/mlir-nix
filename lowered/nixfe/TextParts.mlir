@@ -526,3 +526,109 @@ func.func @nixfe_ts_path_text(%kind: i64, %home: !llvm.ptr, %hn: i64, %base: !ll
   }
   return %w : i64
 }
+
+// ---- the cursed `or` warning (Nix's ExprCall::warnIfCursedOr) ----
+//   nixfe_ts_cursed(src, from, to, name, nn, line, col, out, cap) -> its length: "at NAME:LINE:COL: This expression
+//     uses `or` ...:\n    (TEXT)\nGive feedback at ...", TEXT the expression's bytes [from, to) with its lines joined by
+//     '\n' (getSnippetUpTo: a CR before an LF dropped, a lone CR an LF); at most cap bytes of it written (drainText's protocol).
+// "at " 0, ":" 3, ": This ... meaning:\n    (" 4..181, ")\nGive feedback ..." 181..239
+llvm.mlir.global internal constant @tp_cursed("at :: This expression uses `or` as an identifier in a way that will change in a future Nix release.\0AWrap this entire expression in parentheses to preserve its current meaning:\0A    ()\0AGive feedback at https://github.com/NixOS/nix/pull/11121") {addr_space = 0 : i32}
+
+// byte b at out[w] when w < cap: w + 1
+func.func private @tp_putb(%out: !llvm.ptr, %cap: i64, %w: i64, %b: i8) -> i64 {
+  %c1 = arith.constant 1 : i64
+  %room = arith.cmpi ult, %w, %cap : i64
+  scf.if %room {
+    %q = llvm.getelementptr %out[%w] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    llvm.store %b, %q : i8, !llvm.ptr
+  }
+  %w1 = arith.addi %w, %c1 : i64
+  return %w1 : i64
+}
+// bytes [from, to) of p at out[w0...] (with lines, a CR before an LF dropped and a lone CR an LF): the next w
+func.func private @tp_puts(%out: !llvm.ptr, %cap: i64, %w0: i64, %p: !llvm.ptr, %from: i64, %to: i64, %lines: i1) -> i64 {
+  %c1 = arith.constant 1 : i64
+  %cr = arith.constant 13 : i8
+  %lf = arith.constant 10 : i8
+  %no = arith.constant false
+  %r:2 = scf.while (%i = %from, %w = %w0) : (i64, i64) -> (i64, i64) {
+    %more = arith.cmpi ult, %i, %to : i64
+    scf.condition(%more) %i, %w : i64, i64
+  } do {
+  ^bb0(%i1: i64, %w1: i64):
+    %q = llvm.getelementptr %p[%i1] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %b = llvm.load %q : !llvm.ptr -> i8
+    %i2 = arith.addi %i1, %c1 : i64
+    %iscr0 = arith.cmpi eq, %b, %cr : i8
+    %iscr = arith.andi %iscr0, %lines : i1
+    %in = arith.cmpi ult, %i2, %to : i64
+    %chk = arith.andi %iscr, %in : i1
+    %crlf = scf.if %chk -> (i1) {
+      %q2 = llvm.getelementptr %p[%i2] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+      %b2 = llvm.load %q2 : !llvm.ptr -> i8
+      %l = arith.cmpi eq, %b2, %lf : i8
+      scf.yield %l : i1
+    } else {
+      scf.yield %no : i1
+    }
+    %wb = arith.select %iscr, %lf, %b : i8
+    %w2 = scf.if %crlf -> (i64) {
+      scf.yield %w1 : i64
+    } else {
+      %w3 = func.call @tp_putb(%out, %cap, %w1, %wb) : (!llvm.ptr, i64, i64, i8) -> i64
+      scf.yield %w3 : i64
+    }
+    scf.yield %i2, %w2 : i64, i64
+  }
+  return %r#1 : i64
+}
+// v's decimal digits at out[w0...]: the next w
+func.func private @tp_putu(%out: !llvm.ptr, %cap: i64, %w0: i64, %v: i64) -> i64 {
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %c10 = arith.constant 10 : i64
+  %c48 = arith.constant 48 : i64
+  %top = scf.while (%x = %c1) : (i64) -> i64 {
+    %x10 = arith.muli %x, %c10 : i64
+    %le = arith.cmpi ule, %x10, %v : i64
+    scf.condition(%le) %x : i64
+  } do {
+  ^bb0(%x1: i64):
+    %x2 = arith.muli %x1, %c10 : i64
+    scf.yield %x2 : i64
+  }
+  %r:2 = scf.while (%pw = %top, %w = %w0) : (i64, i64) -> (i64, i64) {
+    %more = arith.cmpi ugt, %pw, %c0 : i64
+    scf.condition(%more) %pw, %w : i64, i64
+  } do {
+  ^bb0(%pw1: i64, %w1: i64):
+    %q = arith.divui %v, %pw1 : i64
+    %d = arith.remui %q, %c10 : i64
+    %ch = arith.addi %d, %c48 : i64
+    %b = arith.trunci %ch : i64 to i8
+    %w2 = func.call @tp_putb(%out, %cap, %w1, %b) : (!llvm.ptr, i64, i64, i8) -> i64
+    %pw2 = arith.divui %pw1, %c10 : i64
+    scf.yield %pw2, %w2 : i64, i64
+  }
+  return %r#1 : i64
+}
+func.func @nixfe_ts_cursed(%src: !llvm.ptr, %from: i64, %to: i64, %name: !llvm.ptr, %nn: i64, %line: i64, %col: i64, %out: !llvm.ptr, %cap: i64) -> i64 {
+  %c0 = arith.constant 0 : i64
+  %c3 = arith.constant 3 : i64
+  %c4 = arith.constant 4 : i64
+  %c181 = arith.constant 181 : i64
+  %c239 = arith.constant 239 : i64
+  %yes = arith.constant true
+  %no = arith.constant false
+  %m = llvm.mlir.addressof @tp_cursed : !llvm.ptr
+  %w1 = func.call @tp_puts(%out, %cap, %c0, %m, %c0, %c3, %no) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, i64, i1) -> i64
+  %w2 = func.call @tp_puts(%out, %cap, %w1, %name, %c0, %nn, %no) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, i64, i1) -> i64
+  %w3 = func.call @tp_puts(%out, %cap, %w2, %m, %c3, %c4, %no) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, i64, i1) -> i64
+  %w4 = func.call @tp_putu(%out, %cap, %w3, %line) : (!llvm.ptr, i64, i64, i64) -> i64
+  %w5 = func.call @tp_puts(%out, %cap, %w4, %m, %c3, %c4, %no) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, i64, i1) -> i64
+  %w6 = func.call @tp_putu(%out, %cap, %w5, %col) : (!llvm.ptr, i64, i64, i64) -> i64
+  %w7 = func.call @tp_puts(%out, %cap, %w6, %m, %c4, %c181, %no) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, i64, i1) -> i64
+  %w8 = func.call @tp_puts(%out, %cap, %w7, %src, %from, %to, %yes) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, i64, i1) -> i64
+  %w9 = func.call @tp_puts(%out, %cap, %w8, %m, %c181, %c239, %no) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, i64, i1) -> i64
+  return %w9 : i64
+}

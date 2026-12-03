@@ -112,13 +112,16 @@ func.func private @tt_made(%tt: !llvm.ptr, %slot: !llvm.ptr) -> !llvm.ptr {
   return %r : !llvm.ptr
 }
 
-// setKey: the key parts from `from` name v in table tbl, the tables on the way made or entered (a leaf or an array
-// there cannot be redefined: 29); the last part must be new (30)
+// setKey: the key parts from `from` name v in table tbl, the tables on the way made (marked made by a dotted key:
+// defined 2) or entered -- only a table a dotted key made (toml11 4: a dotted key cannot reopen a table a [header]
+// defined or implied, nor a leaf or an array there: 29); the last part must be new (30).  A [header] naming a table a
+// dotted key made is refused by tt_header (defined is not 0: 31).
 func.func private @tt_setkey(%tt: !llvm.ptr, %tbl: !llvm.ptr, %from: i64, %v: !llvm.ptr) {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
   %c2 = arith.constant 2 : i64
   %c6 = arith.constant 6 : i64
+  %c8 = arith.constant 8 : i64
   %c16 = arith.constant 16 : i64
   %e29 = arith.constant 29 : i64
   %e30 = arith.constant 30 : i64
@@ -137,11 +140,19 @@ func.func private @tt_setkey(%tt: !llvm.ptr, %tbl: !llvm.ptr, %from: i64, %v: !l
     } else {
       %kind = llvm.load %old : !llvm.ptr -> i64
       %notTable = arith.cmpi ne, %kind, %c0 : i64
-      scf.if %notTable {
+      %odp = llvm.getelementptr %old[%c8] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+      %odef = llvm.load %odp : !llvm.ptr -> i64
+      %notDotted = arith.cmpi ne, %odef, %c2 : i64
+      %bad = arith.ori %notTable, %notDotted : i1
+      scf.if %bad {
         func.call @tt_fail(%tt, %e29, %i64) : (!llvm.ptr, i64, i64) -> ()
       }
     }
     %n = func.call @tt_made(%tt, %slot) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+    scf.if %fresh {
+      %ndp = llvm.getelementptr %n[%c8] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+      llvm.store %c2, %ndp : i64, !llvm.ptr
+    }
     scf.yield %n : !llvm.ptr
   }
   %slot = func.call @tt_child(%tt, %cur, %last) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr

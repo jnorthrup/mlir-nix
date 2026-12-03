@@ -173,7 +173,8 @@ func.func @mlnix_base64_decode(%p: !llvm.ptr, %n: i64, %out: !llvm.ptr, %outlen:
     scf.yield %k2, %acc2, %bits2, %w2, %ok2, %stop2 : index, i64, i64, index, i1, i1
   }
   %w64 = arith.index_cast %w : index to i64
-  llvm.store %w64, %outlen : i64, !llvm.ptr
+  %wout = arith.select %ok, %w64, %c0_64 : i64 // an invalid digest decodes to nothing (Nix's parseLowLevel reports 0)
+  llvm.store %wout, %outlen : i64, !llvm.ptr
   %r = arith.extui %ok : i1 to i32
   return %r : i32
 }

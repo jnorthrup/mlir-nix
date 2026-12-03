@@ -209,7 +209,7 @@ void startPrehash();
 enum class FileIngestionMethod { Flat, NixArchive, Text };
 
 /// Throws Error with upstream's message on invalid names.
-void checkName(std::string_view name);
+void checkName(std::string_view name, std::string_view path = {}); // path: the store path's base name, when it is made
 composite::Text makeStorePath(std::string_view storeDir, std::string_view type,
                               const Hash &hash, std::string_view name);
 composite::Text makeTextPath(std::string_view storeDir, std::string_view name,
@@ -503,8 +503,16 @@ composite::Text rewritePlaceholders(std::string_view s, const SortedMap<composit
 
 /// Helpers.
 composite::Text readFile(std::string_view path);
+/// A file's bytes a buffer at a time (readFile's and hashFile's one reader), with Nix's words for a missing file.
+void readChunks(std::string_view path, Sink each);
 void writeFile(std::string_view path, std::string_view data, mode_t mode = 0644);
 bool pathExists(std::string_view path);
+/// The names in a directory, without "." and "..", in readdir's order; `ok` false (when given) when it cannot be opened.
+composite::MutableSeries<composite::Text> dirNames(std::string_view path, bool *ok = nullptr);
+/// A path's type by lstat: 'r', 'd', 's', 'u' (anything else), 0 when it does not exist; and Nix's name of it
+/// ("regular", "directory", "symlink", "unknown"; empty for 0).
+char typeOf(std::string_view path);
+std::string_view typeName(char t);
 void createDirs(std::string_view path);
 void deletePathRecursive(std::string_view path);
 composite::Text baseNameOf(std::string_view p);

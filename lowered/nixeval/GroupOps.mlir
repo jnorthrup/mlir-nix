@@ -421,8 +421,9 @@ func.func @nixev_ts_removeAttrs(%st: !llvm.ptr, %in: !llvm.ptr, %list: !llvm.ptr
   return
 }
 
-// __mapAttrs: a new set of the input's size whose rows are the input's names and positions, each value the
-// `f name value` thunk (the callback, in row order), drained two words a row.  The bridge forced the set.
+// __mapAttrs: a new set of the input's size whose rows are the input's names, each value the `f name value` thunk (the
+// callback, in row order), drained two words a row.  The rows keep no position (Nix's attrs.alloc(i.name) gives none,
+// so an error under one prints "while evaluating the attribute 'x'" with no `at`).  The bridge forced the set.
 func.func @nixev_ts_mapAttrs(%st: !llvm.ptr, %f: !llvm.ptr, %in: !llvm.ptr, %v: !llvm.ptr) {
   %n = func.call @gr_set_size(%in) : (!llvm.ptr) -> i64
   %out = func.call @_ZN5nixev9EvalState13allocBindingsEm(%st, %n) : (!llvm.ptr, i64) -> !llvm.ptr
@@ -448,7 +449,8 @@ func.func @nixev_ts_mapAttrs(%st: !llvm.ptr, %f: !llvm.ptr, %in: !llvm.ptr, %v: 
       %cb = llvm.ptrtoint %cell : !llvm.ptr to i64
       scf.yield %cb : i64
     } else {
-      scf.yield %w : i64
+      %nameOnly = arith.andi %w, %lo : i64
+      scf.yield %nameOnly : i64
     }
     trikeshed.yield %word : i64
   }

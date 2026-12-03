@@ -612,7 +612,7 @@ class Native(module: List<Op>) {
                 if (lv is VKList) {
                     val k = (kv as? VInt ?: refuse("elemAt's index is ${kind(kv)}, not an integer")).k
                         ?: refuse("elemAt's index is computed at run time over a list of cells")
-                    if (k < 0 || k >= lv.cells.size) return failNow("error: list index $k is out of bounds", s)
+                    if (k < 0 || k >= lv.cells.size) return failNow("error: 'builtins.elemAt' called with index $k on a list of size ${lv.cells.size}", s)
                     return force(lv.cells[k.toInt()], s)
                 }
                 val l = list(lv, "elemAt's list"); val k = int(kv, "elemAt's index", s)
@@ -621,7 +621,7 @@ class Native(module: List<Op>) {
                 s.line("$n64 = arith.index_cast $i : index to i64")
                 val lo = ssa(); val hi = ssa(); val bad = ssa()
                 s.line("$lo = arith.cmpi slt, $k, $z : i64"); s.line("$hi = arith.cmpi sge, $k, $n64 : i64"); s.line("$bad = arith.ori $lo, $hi : i1")
-                fail(bad, "error: list index %ld is out of bounds", k, k, s)
+                fail(bad, "error: 'builtins.elemAt' called with index %ld on a list of size %ld", k, n64, s)
                 val at = ssa(); val r = ssa()
                 s.line("$at = arith.index_cast $k : i64 to index")
                 s.line("$r = trikeshed.at $l[$at] : !trikeshed.series<i64>, index -> i64")

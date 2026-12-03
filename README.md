@@ -283,8 +283,12 @@ frames at their return. The research counters it carried until 18 November, with
     python3 scripts/difftest.py                  # the same expressions through mlnix and reference Nix (container "nixref", or --native)
     python3 scripts/truffle-lang-tests.py        # the language tests on the Graal arm
     python3 scripts/truffle-release-check.py .   # the Graal arm with son.release on and off: the same outputs, nothing kept outside it
+    python3 scripts/native-check.py              # test/native through the LLVM arm (needs nix-truffle): the same as mlnix, or refused
+    python3 scripts/fixbugs-check.py             # test/fixbugs: the 2026-11-25 fixes, each against Nix's answer (2.28.4)
+    python3 scripts/confix-corpus.py build/bin/mlnix-parse test/confix  # the Confix scan and the lexer agree on test/confix
     make -C utils/mlnixci check NIXPKGS_LIB=...  # mlnixci's compiled query against the counted one, then its end-to-end test
 
+The `scripts/*-check.cc` programs check the Composite headers' laws one by one (each says at its top how it is built).
 Set `MLNIX_DEFER=1` to run the evaluator's tests on the demand schedule. `scripts/ab.py` times two builds against each other,
 interleaved, and compares the hash of their output.
 

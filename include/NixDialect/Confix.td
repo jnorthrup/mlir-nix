@@ -191,9 +191,13 @@ def Confix_BandsOp : Confix_Op<"bands"> {
 //
 // The fault, 0 for none: 1 the text ended where a value was expected, 2 an invalid
 // literal, 3 a key expected, 4 ':' expected, 5 '}' expected, 6 ']' expected, 7 trailing content, 8 a string without its
-// closing quote, 9 a control character in a string, 10 a backslash at the end, 11 \u without four hex digits, 12 a high
-// surrogate not followed by \u, 13 a backslash before a character that is not an escape, 14 Unsigned (an integer from
-// 2^63 to 2^64 - 1), 15 Nul (a string with \u0000).  No recursion: a document nested as deep as it is long is scanned.
+// closing quote, 9 a control character in a string, 10 a backslash at the end, 11 \u without four hex digits, 12 a
+// surrogate not in a pair (a high one not followed by \u and a low one, or a low one alone), 13 a backslash before a
+// character that is not an escape, 14 Unsigned (an integer from 2^63 to 2^64 - 1), 15 Nul (a string with \u0000), 16
+// Overflow (a float strtod makes infinite: nlohmann's out_of_range.406), 17 a number nlohmann's scan_number refuses (no
+// digit after '-' or '.', none in an exponent, a leading 0 followed by a digit), 18 an ill-formed UTF-8 byte in a string.
+// The words of 1-13, 17 and 18 are nlohmann's, made on the error path by lowered/nixeval/JsonError.mlir from the text
+// alone.  No recursion: a document nested as deep as it is long is scanned.
 
 def Confix_CheckedOp : Confix_Op<"checked"> {
   let summary = "scan a JSON text, checking it as builtins.fromJSON does, into the rows of its index";

@@ -261,10 +261,22 @@ mlnix_lower_trikeshed(NixStore lowered/nixstore/NarFraming.mlir NarFraming)
 # The hash-name parser (parseHash with parseRest's prefixes, type checks, length dispatch and digests) and compressHash
 # (the XOR fold): lowered/nixstore/HashParse.mlir.  Its nix32 and base64 digests call Decoders.mlir's entries by symbol.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/HashParse.mlir HashParse)
+<<<<<<< HEAD
 # nixstore::jsonFloat (StorePaths.cpp's body is gone; it keeps the snprintf callback, StorePathMake.mlir sizes the Text): the
 # shortest round-tripping "%.*e" digits (strtod called here) cut by where/alpha/fold, nlohmann's format_buffer cases as
 # the extents of one combine of slices (sign, literals, zeros, digits, the exponent's digits) drained once.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/JsonFloat.mlir JsonFloat)
+||||||| fc2924b
+# nixstore::jsonFloat (StorePaths.cpp's body is gone; the bridge keeps the snprintf callback and sizes the Text): the
+# shortest round-tripping "%.*e" digits (strtod called here) cut by where/alpha/fold, nlohmann's format_buffer cases as
+# the extents of one combine of slices (sign, literals, zeros, digits, the exponent's digits) drained once.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/JsonFloat.mlir JsonFloat)
+=======
+# nixstore::jsonFloat (StorePaths.cpp's body is gone; the bridge sizes the Text): nlohmann's dump of a double, grisu2's
+# digits (its boundaries, cached powers, the rounded diyfp product, digit generation and rounding) and format_buffer's
+# cases as the extents of one combine of slices (sign, literals, zeros, digits, the exponent's digits) drained once.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/JsonFloat.mlir JsonFloat --lift-cf-to-scf --convert-ub-to-llvm)
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 # The store-path name algebra of StorePaths.cpp (makeStorePath's fingerprint `type:algo:hex:storeDir:name` and path
 # `storeDir/nix32-name`, a type `type[:ref]*[:self]`, runProgram's argv pointer fill).  Each is ONE lazy combine of the
 # pieces drained once into a pre-sized buffer (fill-drain); the hex/nix32 digits are the Encoders algebra inlined as a
@@ -517,6 +529,8 @@ mlnix_lower_trikeshed(NixEval lowered/nixeval/JsonWrite.mlir JsonWrite)
 # decoding, the numbers' reading and the walk that makes the Values are here, an object's members put in key order by
 # trikeshed.sorted / slice / compare unsigned (stable: the last of equal keys kept).
 mlnix_lower_trikeshed(NixEval lowered/nixeval/JsonRead.mlir JsonRead --lift-cf-to-scf --convert-ub-to-llvm)
+# fromJSON's error words, nlohmann's: its lexer and parser read the faulted text again from its start (the error path).
+mlnix_lower_trikeshed(NixEval lowered/nixeval/JsonError.mlir JsonError --lift-cf-to-scf --convert-ub-to-llvm)
 # The value printer's fixed bytes: EvalState::printValue's literals/separators and the TracePrinter's words, the
 # integer digits and the elision counts (Eval.cpp's out.put/putInt/elided emission is gone; the bridges reserve room
 # and adopt the drained bytes).  The words are trikeshed.slice / text / at / drain over a constant table, the digits a
@@ -542,6 +556,9 @@ mlnix_lower_trikeshed(NixEval lowered/nixeval/XmlOps.mlir XmlOps)
 mlnix_lower_trikeshed(NixEval lowered/nixeval/XmlWalk.mlir XmlWalk)
 # fromTOML's array close: the open array's elems drained once into the list's cells.
 mlnix_lower_trikeshed(NixEval lowered/nixeval/FmtCompOps.mlir FmtCompOps)
+# Nix's Suggestions for "Did you mean ...?" (EvalState::didYouMean): the Levenshtein distances, the five nearest within
+# two edits in Nix's order, and their line, sized then written.
+mlnix_lower_trikeshed(NixEval lowered/nixeval/Suggest.mlir Suggest)
 # builtins.fromTOML's scan (lib/Eval/Formats.cpp's TomlParser lexing/syntax is gone; the bridge builds the tables from
 # its events in order and keeps the duplicate/redefinition checks).  A cf state machine over the input bytes with an
 # explicit nesting stack, lifted to scf first; the messages are one trikeshed combine drained once.
@@ -549,6 +566,9 @@ mlnix_lower_trikeshed(NixEval lowered/nixeval/TomlScan.mlir TomlScan --lift-cf-t
 # fromTOML's tables (TomlTables.mlir: the scan's events in order build the document's sets and lists, the dotted keys,
 # headers, array-of-tables and duplicate checks; Formats.cpp's TomlNode storage, symbols, values and throws are the callbacks).
 mlnix_lower_trikeshed(NixEval lowered/nixeval/TomlTables.mlir TomlTables)
+# fromTOML's error words (TomlError.mlir: toml11 4.4.0's grammar, parser and format_error, re-reading a text the scan
+# refused, on the error path alone).
+mlnix_lower_trikeshed(NixEval lowered/nixeval/TomlError.mlir TomlError --lift-cf-to-scf --convert-ub-to-llvm)
 # The higher-order list primops __concatLists / __concatMap / __filter / __any / __all / __elem (their C++ loops are
 # gone).  concatLists/concatMap are trikeshed.combineAll of the inner lists' cells, filter a trikeshed.where; any/all/elem
 # short-circuit in an scf.while.  Each Nix function application calls back into the evaluator.

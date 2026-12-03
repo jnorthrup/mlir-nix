@@ -249,6 +249,7 @@ struct PrimOp {
   composite::Text name;
   unsigned arity;
   PrimFn fn;
+  composite::Text shown[2]; // showType's words for it and for its partial application (ShowType.mlir reads them: nixev_primop_shown)
   void call(EvalState &st, Value **args, Value &out, PosPtr pos) const { fn(st, args, out, pos); }
 };
 
@@ -323,7 +324,7 @@ struct Node {
   NodeKind kind;
   How how;
   Promotion promo;
-  uint8_t flags = 0;        // Select: kDefault; Attrs: kDynamic; ConcatStrings: kForceString (made by nix.interpolate)
+  uint8_t flags = 0;        // Select: kDefault; Attrs: kDynamic; ConcatStrings: kForceString (made by nix.interpolate); Update: kOverrides
   unsigned idx;             // kNoSlot: the value has no frame cell (it is evaluated in place, made by its one use, or fixed)
   uint32_t nOperands = 0;
   uint32_t nDyn = 0;        // Select and HasAttr: the dynamic keys after the base; Attrs: the static values, first
@@ -338,7 +339,7 @@ struct Node {
     RegionInfo *body;              // Lambda: its body's region, once called (EvalState::bodyOfNode)
   };
   EvalFn eval = nullptr;    // what evaluating the op is
-  static constexpr uint8_t kDefault = 1, kDynamic = 1, kForceString = 1;
+  static constexpr uint8_t kDefault = 1, kDynamic = 1, kForceString = 1, kOverrides = 1; // kOverrides: a rec set's `__overrides` (nix.overrides)
   bool inPlace() const { return promo == Promotion::InPlace; }
   auto args() const { return cp::series(operands, nOperands); }
   /// The op's position; a block argument's is its lambda's (where it was made).
@@ -353,13 +354,15 @@ static_assert(sizeof(Node) == 64, "a node is one cache line");
 struct Trace {
   PosPtr pos;
   composite::Text msg;
+  bool always = false; // shown past the cut without --show-trace: addErrorContext's (Nix's TracePrint::Always)
 };
 
 struct EvalError : std::exception {
   composite::Text msg;
   PosPtr pos = nullptr;
   composite::MutableSeries<Trace> traces;
-  EvalError(composite::Text m, PosPtr p = nullptr) : msg(std::move(m)), pos(p) {}
+  composite::Text hint; // a line after the error's position: Nix's "Did you mean ...?" (EvalState::didYouMean)
+  EvalError(composite::Text m, PosPtr p = nullptr, composite::Text h = {}) : msg(composite::mv(m)), pos(p), hint(composite::mv(h)) {}
   /// A message that is a view of bytes: copied.
   template <class V> requires(composite::ByteView<V> && !composite::same<V, composite::Text>) EvalError(const V &m, PosPtr p = nullptr) : msg(m), pos(p) {}
   const char *what() const noexcept override { return msg.c_str(); }
@@ -378,6 +381,7 @@ struct Abort : EvalError { using EvalError::EvalError; };
 struct TypeError : EvalError { using EvalError::EvalError; };
 struct InfiniteRecursionError : EvalError { using EvalError::EvalError; };
 struct StackOverflowError : EvalError { using EvalError::EvalError; };
+struct UsageError : EvalError { using EvalError::EvalError; }; // Nix's UsageError: the command adds "Try '... --help'"
 
 //===----------------------------------------------------------------------===//
 // Settings
@@ -505,11 +509,13 @@ struct EvalState {
   void mkAttrs(Value &v, Bindings *b) { v.type = VType::Attrs; v.attrs = b; }
   void mkApp(Value &v, Value *f, Value *x) { v.type = VType::App; v.app.left = f; v.app.right = x; }
   Value *mkAppValue(Value *f, Value *x) { Value *v = allocValue(); mkApp(*v, f, x); return v; }
-  /// `f name x`, applied when forced (VType::AttrApp).
-  Value *mkAttrAppValue(Value *f, Symbol name, Value *x) {
+  /// `f name x`, applied when forced (VType::AttrApp).  `forced`: f was forced by its builtin (zipAttrsWith's, where Nix's
+  /// mapAttrs leaves its own a thunk), so the cell has f's position (determinePos); the high bit of aux, kForcedFn.
+  static constexpr uint32_t kForcedFn = 0x80000000u;
+  Value *mkAttrAppValue(Value *f, Symbol name, Value *x, bool forced = false) {
     Value *v = allocValue();
     v->type = VType::AttrApp;
-    v->aux = name;
+    v->aux = name | (forced ? kForcedFn : 0);
     v->app.left = f;
     v->app.right = x;
     return v;
@@ -587,6 +593,13 @@ struct EvalState {
   void fail(Value &v);
   [[noreturn]] void rethrowFailed(const Value &v);
   void forceValueDeep(Value &v);
+  PosPtr determinePos(const Value &v, PosPtr pos) const { // Nix's Value::determinePos, of what mlnix keeps (a set keeps none;
+    // an AttrApp is Nix's App of an App: f's position when its builtin forced f, else the inner App's, which is none)
+    return v.type == VType::Lambda ? v.thunk.node->pos()
+         : v.type == VType::App || (v.type == VType::AttrApp && v.aux & kForcedFn) ? determinePos(*v.app.left, pos) : pos;
+  }
+  /// forceValue, and as Nix's forces do, the context `c` (when given) on any error the forcing throws.
+  void forceIn(Value &v, PosPtr pos, std::string_view c);
   int64_t forceInt(Value &v, PosPtr pos, std::string_view errorCtx = "");
   double forceFloat(Value &v, PosPtr pos, std::string_view errorCtx = "");
   bool forceBool(Value &v, PosPtr pos, std::string_view errorCtx = "");
@@ -597,10 +610,14 @@ struct EvalState {
   std::string_view forceString(Value &v, NixStringContext &ctx, PosPtr pos = nullptr,
                                std::string_view errorCtx = "");
   std::string_view forceStringNoCtx(Value &v, PosPtr pos = nullptr, std::string_view errorCtx = "");
-  /// Force/check a selection base and return its existing, unforced field cell.
-  /// Dynamic-key validation precedes this operation; the caller forces the result.
-  Value *selectField(Value &base, Symbol key, PosPtr pos);
-  Value *selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess); // with the row guess of the select (Bindings::getGuess)
+  /// Force/check a selection base and return its row for `key` (the row guess of the select: Bindings::getGuess), or null
+  /// when `must` is false and it is not a set or lacks the key; the caller forces the row's value.
+  const Attr *selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess, bool must = true);
+  /// Nix's "Did you mean ...?" for `q` among n names (symbols `stride` bytes apart: a set's rows, a lambda's formals),
+  /// Suggestions::bestMatches(...).trim() as one line; empty when none is within 2 edits.
+  composite::Text didYouMean(llvm::StringRef q, const void *syms, size_t stride, size_t n);
+  /// Nix's getAttr: the row, or "attribute 'x' missing" with the context as its frame and no position.
+  const Attr *getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx);
   void copyContext(const Value &v, NixStringContext &ctx);
 
   // -- Calls -----------------------------------------------------------------
@@ -628,6 +645,9 @@ struct EvalState {
 
   // -- Comparison ------------------------------------------------------------
   bool eqValues(Value &a, Value &b, PosPtr pos);
+  /// An `assert a == b` that failed (`text` its condition as Nix shows it), explained as Nix's assertEqValues does:
+  /// throws the AssertionError of the first difference with the walk's steps, or returns when it finds none.
+  void explainEq(Node *eq, Frame *env, llvm::StringRef text, PosPtr pos);
   bool lessThan(Value &a, Value &b, PosPtr pos);
 
   // -- Types ----------------------------------------------------------------
@@ -636,7 +656,7 @@ struct EvalState {
 
   // -- Errors -----------------------------------------------------------------
   [[noreturn]] void throwTypeError(const char *expected, Value &v, PosPtr pos, std::string_view ctx = "");
-  void warn(std::string_view msg);
+  void warn(std::string_view msg, std::string_view what = "warning: "); // builtins.warn's: "evaluation warning: "
   composite::Text showPos(PosPtr pos) const;
 
   // -- Printing ---------------------------------------------------------------
@@ -662,8 +682,11 @@ struct EvalState {
   Value *evalMLIRFile(std::string_view path, std::string_view sym);
 
   composite::Text resolveExprPath(std::string_view path);
-  composite::Text findFile(Value &searchPath, std::string_view name, PosPtr pos);
+  composite::Text findFile(Value &searchPath, Value &name, PosPtr pos);
   composite::Text realisePath(std::string_view path, PosPtr pos);
+  /// Nix's EvalState::realisePath for a builtin's path argument: coerced "while realising the context of a path", its
+  /// context realised, any error of that framed "while realising the context of path '...'"; the logical path.
+  composite::Text realisedPath(Value &v, PosPtr pos);
   /// Ensure the store paths in `ctx` are realised (import-from-derivation).
   void realiseContext(const NixStringContext &ctx, PosPtr pos);
 
@@ -683,8 +706,6 @@ struct EvalState {
   void callPrimOp(const PrimOp &op, Value **args, Value &out, PosPtr pos);
   /// MLNIX_CHECK_KINDS=1: `out`, made by `op`, has the kind op's result type fixes (an internal error otherwise).
   void checkResultKind(mlir::Operation *op, const Value &out);
-  /// The frame a primop's error gets: "while calling the 'name' builtin" (not for throw, abort and addErrorContext).
-  void tracePrimOp(const PrimOp &op, EvalError &e, PosPtr pos);
   const PrimOp *primOpByKey(llvm::StringRef key);
   /// The primop an IRDL-defined continent op stands for (cached per op name).
   const PrimOp *primFor(mlir::Operation *op);
@@ -752,7 +773,7 @@ struct EvalState {
   StrSymEntry strSymCache[kStrSymCache];
   /// Symbol of one select/has_attr path component: literal (a name) or the
   /// next computed key (operand), forced to a string.
-  Symbol pathSymbol(const nixfe::Name &comp, Node *const *dyn, unsigned &nextDyn, Frame *env, PosPtr pos);
+  Symbol pathSymbol(const nixfe::Name &comp, Node *const *dyn, unsigned &nextDyn, Frame *env, PosPtr pos, llvm::ArrayRef<int64_t> dynAt);
   Value *lookup(Frame *f, Node *v) { return lookupImpl(f, v, false); }
   /// The same for a consumer that forces the cell next: one it makes is evaluated now, not a thunk (a cell already there is as it is).
   Value *lookupForced(Frame *f, Node *v) { return lookupImpl(f, v, true); }
@@ -785,6 +806,7 @@ struct EvalState {
   Frame *newFrameSlow(RegionInfo *ri, Frame *up);
 
   unsigned callDepth = 0;
+  unsigned callLimit = 0; // a call past it takes the checked path: settings.maxCallDepth, or 0 under --show-trace (callLambdaIn)
   unsigned tryLevel = 0;
   // By path, in crit-bit tries (Composite/Patricia.h): the keys share long prefixes, and are copied into the arena once, when new.
   composite::Patricia<const char *> srcToStore; // a source path's store path, an arena string: the context element of every copy
@@ -959,11 +981,14 @@ struct EvalState {
 /// Render an error the way Nix does ("error: ..." with source excerpt).
 composite::Text formatError(EvalState *state, const EvalError &e);
 composite::Text formatParseError(const nixfe::ParseError &e, const char *kind = "error");
+std::string_view dataFile(std::string_view f); // a position's file as Nix gives it in data: a corepkg's is /X
+/// A source's text: one of lib/Corepkgs' (embedded, by its /__corepkgs__/NAME path), else the file's.
+composite::Text readSource(std::string_view path);
+/// A path with its symlinks followed to the final target; a missing one throws when it must exist, else stays as it is.
+composite::Text followLinks(composite::Text path, bool mustExist);
 
 /// Register all builtins (Builtins.cpp).
 void registerBuiltins(EvalState &state);
-/// Parse JSON into a value (FromJSON in Builtins.cpp).
-void parseJSON(EvalState &state, std::string_view json, Value &v);
 
 /// Run `fn` on a thread with a large stack (deep recursion in the evaluator); the thread is joined before this returns.
 int runWithLargeStack(composite::Fn<int()> fn);

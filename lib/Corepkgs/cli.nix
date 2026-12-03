@@ -4,7 +4,7 @@
 # store paths (fsMkdir, fsSymlink, fsWrite, fsRename) with a manifest.json in Nix's format.  Embedded as <nix/cli.nix>.
 #
 #   nix build|eval|run REF#ATTR    nix profile add|list|remove REF#ATTR    nix derivation|hash|store ...
-{ args }:
+{ args, cwd ? /. }:
 let
   inherit (builtins)
     attrNames attrValues concatMap concatStringsSep deepSeq elem elemAt filter foldl' fromJSON genList getEnv
@@ -47,7 +47,12 @@ let
   parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; profile = null; noSubstitute = false; positional = [ ]; } xs;
 
   # -- installables -----------------------------------------------------------------------------------------------
-  installable = s: let m = match "([^#]*)#?(.*)" s; in { ref = if head m == "" then "." else head m; attr = elemAt m 1; original = s; };
+  # REF#ATTR; REF as Nix's parseFlakeRefWithFragment reads it with the working directory as its base: a flake id
+  # (`nixpkgs`, `nixpkgs/ref`) or a URL with a scheme as written, anything else a path from there (canonical: `..`)
+  refOf = r:
+    if match "[a-zA-Z][a-zA-Z0-9_-]*(/[a-zA-Z0-9@][a-zA-Z0-9_./@+-]*)?|[a-zA-Z][a-zA-Z0-9+.-]*:.*" r != null then r
+    else toString (if hasPrefix "/" r then /. + r else cwd + "/${r}");
+  installable = s: let m = match "([^#]*)#?(.*)" s; in { ref = refOf (if head m == "" then "." else head m); attr = elemAt m 1; original = s; };
   drvOf = i: (import <nix/installable.nix>) ({ inherit (i) ref; } // (if i.attr == "" then { } else { inherit (i) attr; }));
   exprOf = i: "((import <nix/installable.nix>) { ref = ${quote i.ref}; ${if i.attr == "" then "" else "attr = ${quote i.attr};"} })";
   installablesOf = p: if p.positional == [ ] then [ (installable ".") ] else map installable p.positional;

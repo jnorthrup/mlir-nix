@@ -166,9 +166,10 @@ def Nix_BuiltinOp : Nix_Op<"builtin", [NoMemoryEffect]> {
 def Nix_WithVarOp : Nix_Op<"with_var", [NoMemoryEffect]> {
   let summary = "dynamically scoped variable lookup through `with` scopes";
   let description = [{
-    Looks `name` up in each scope operand in order (innermost `with` first).
+    Looks `name` up in each scope operand in order (innermost `with` first).  `with_pos` is each scope's `with`
+    keyword (Nix's ExprWith::pos), where the scope's error is framed.
   }];
-  let arguments = !con((ins Nix_NameProp:$name, Variadic<NixAny>:$scopes), NixPos);
+  let arguments = !con((ins Nix_NameProp:$name, Variadic<NixAny>:$scopes, Nix_I64sProp:$with_pos), NixPos);
   let results = (outs NixVal:$result);
   let assemblyFormat = "$name (`in` custom<NixValues>($scopes, type($scopes))^)? attr-dict";
 }
@@ -188,7 +189,9 @@ def Nix_AttrsOp : Nix_Op<"attrs", [AttrSizedOperandSegments]> {
   let description = [{
     `names[i]` is bound to `values[i]`.  Dynamic attributes (`${e} = v;`) pair
     `dyn_names[j]` with `dyn_values[j]`; they are inserted in order at
-    evaluation time and a `null` name drops the attribute.
+    evaluation time and a `null` name drops the attribute.  `positions` holds
+    each name's position, then each dynamic attribute's (Nix's DynamicAttrDef
+    pos: where its attribute path begins).
   }];
   let arguments = !con((ins Nix_NamesProp:$names, Variadic<NixAny>:$values,
                        Variadic<NixAny>:$dyn_names, Variadic<NixAny>:$dyn_values,
@@ -215,7 +218,7 @@ def Nix_SelectOp : Nix_Op<"select", [NoMemoryEffect, AttrSizedOperandSegments, N
         %v = nix.select %set ["pkgs", %k, "version"] or %default
   }];
   let arguments = !con((ins NixAny:$base, Variadic<NixAny>:$dyn_keys,
-                       Optional<NixAny>:$default_value, Nix_NamesProp:$path), NixPos);
+                       Optional<NixAny>:$default_value, Nix_NamesProp:$path, Nix_I64sProp:$dyn_pos), NixPos);
   let results = (outs NixVal:$result);
   let assemblyFormat =
       "custom<NixValue>($base, type($base)) custom<AttrPath>($path, $dyn_keys, type($dyn_keys)) (`or` custom<NixValue>($default_value, type($default_value))^)? attr-dict";
@@ -224,8 +227,8 @@ def Nix_SelectOp : Nix_Op<"select", [NoMemoryEffect, AttrSizedOperandSegments, N
 
 def Nix_HasAttrOp : Nix_Op<"has_attr", [NoMemoryEffect, NixModes<[0], []>]> {
   let summary = "attribute path test `e ? a.b`";
-  let description = [{ `path`/`dyn_keys` as in `nix.select`. }];
-  let arguments = !con((ins NixAny:$base, Variadic<NixAny>:$dyn_keys, Nix_NamesProp:$path), NixPos);
+  let description = [{ `path`/`dyn_keys` as in `nix.select`; `dyn_pos` each computed key's position (Nix's getPos of it). }];
+  let arguments = !con((ins NixAny:$base, Variadic<NixAny>:$dyn_keys, Nix_NamesProp:$path, Nix_I64sProp:$dyn_pos), NixPos);
   let results = (outs NixVal:$result);
   let assemblyFormat = "custom<NixValue>($base, type($base)) custom<AttrPath>($path, $dyn_keys, type($dyn_keys)) attr-dict";
   let hasVerifier = 1;
@@ -271,6 +274,8 @@ class Nix_FreshBinOp<string mnemonic> : Nix_BinOp<mnemonic, [NixModes<[0, 1], []
   let results = (outs NixFreshVal:$result);
 }
 def Nix_UpdateOp  : Nix_FreshBinOp<"update"> {
+  // each operand's place for the frame Nix puts on its error (Expr::getPos: a variable's use, none for a literal)
+  let arguments = !con((ins NixAny:$lhs, NixAny:$rhs, Nix_PosProp:$lhs_pos, Nix_PosProp:$rhs_pos), NixPos);
   let results = (outs NixFreshAttrs:$result);
 }
 def Nix_ConcatListsOp : Nix_FreshBinOp<"concat_lists"> {
@@ -285,7 +290,11 @@ def Nix_NotOp : Nix_Op<"not", [NoMemoryEffect, NixModes<[0], []>]> {
 
 def Nix_ConcatStringsOp : Nix_Op<"concat_strings", [NoMemoryEffect]> {
   let summary = "`+`: an integer, a float, a path or a string, by its operands";
-  let arguments = !con((ins Variadic<NixAny>:$parts), NixPos);
+  let description = [{
+    `part_pos` holds each part's position as Nix's parser records it (the first token of `+`'s operand), for the
+    part's errors ("while evaluating a path segment", "cannot add ...", an integer overflow); none when absent.
+  }];
+  let arguments = !con((ins Variadic<NixAny>:$parts, Nix_I64sProp:$part_pos), NixPos);
   let results = (outs NixVal:$result);
   let assemblyFormat = "custom<NixValues>($parts, type($parts)) attr-dict";
   let hasFolder = 1;
@@ -293,7 +302,8 @@ def Nix_ConcatStringsOp : Nix_Op<"concat_strings", [NoMemoryEffect]> {
 
 def Nix_InterpolateOp : Nix_Op<"interpolate", [NoMemoryEffect]> {
   let summary = "string interpolation `\"a${e}b\"`: always a string (each part coerced to one)";
-  let arguments = !con((ins Variadic<NixAny>:$parts), NixPos);
+  let description = [{ `part_pos`: each part's position as Nix records it (an antiquotation's `${`), as concat_strings'. }];
+  let arguments = !con((ins Variadic<NixAny>:$parts, Nix_I64sProp:$part_pos), NixPos);
   let results = (outs NixString:$result);
   let assemblyFormat = "custom<NixValues>($parts, type($parts)) attr-dict";
   let hasFolder = 1;

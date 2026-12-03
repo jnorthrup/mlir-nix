@@ -40,6 +40,9 @@ inline composite::Text executablePath() {
   return composite::Text();
 }
 
+/// The working directory (what getcwd answers), or "/" when it cannot say.
+inline composite::Text cwd() { char buf[4096]; return composite::Text(getcwd(buf, sizeof buf) ? buf : "/"); }
+
 /// Nanoseconds on the monotonic clock (what std::chrono::steady_clock was read for): only differences mean anything.
 inline uint64_t monotonicNs() {
   timespec t;

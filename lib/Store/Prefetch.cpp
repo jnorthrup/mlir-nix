@@ -85,13 +85,9 @@ bool kept(composite::Text line) {
 extern "C" int64_t nixstore_pf_line(int64_t kind, const char *pre, int64_t pn, int64_t slash, const char *p, int64_t pl, int64_t row,
                                     char *into, int64_t room);
 composite::Text line(char kind, const char *path, int64_t row) {
-  char cwd[PATH_MAX];
-  bool rel = path[0] != '/' && getcwd(cwd, sizeof cwd);
-  int64_t pn = rel ? int64_t(strlen(cwd)) : 0, pl = int64_t(strlen(path));
-  composite::Text t;
-  t.resize(size_t(nixstore_pf_line(uint8_t(kind), cwd, pn, rel, path, pl, row, nullptr, 0))); // the size; nothing is written
-  nixstore_pf_line(uint8_t(kind), cwd, pn, rel, path, pl, row, &t[0], int64_t(t.size()));
-  return t;
+  composite::Text cwd = path[0] != '/' ? nixsys::cwd() : composite::Text();
+  int64_t pl = int64_t(strlen(path));
+  return composite::drainText([&](char *p, int64_t n) { return nixstore_pf_line(uint8_t(kind), cwd.data(), int64_t(cwd.size()), !cwd.empty(), path, pl, row, p, n); });
 }
 
 extern "C" int64_t nixstore_pf_join(const composite::Text *cells, int64_t n, char *into, int64_t room);
@@ -99,11 +95,8 @@ void save() {
   if (!trace) return;
   if (FILE *f = fopen(trace->file.c_str(), "w")) {
     static_assert(sizeof(composite::Text) == 16, "a line crosses as its bytes' pointer and count");
-    int64_t n = nixstore_pf_join(trace->order.p, trace->order.size(), nullptr, 0);
-    char *all = static_cast<char *>(::operator new(size_t(n) + 1));
-    nixstore_pf_join(trace->order.p, trace->order.size(), all, n);
-    fwrite(all, 1, size_t(n), f);
-    ::operator delete(all);
+    composite::Text all = composite::drainText([&](char *p, int64_t n) { return nixstore_pf_join(trace->order.p, trace->order.size(), p, n); });
+    fwrite(all.data(), 1, all.size(), f);
     fclose(f);
   }
 }
@@ -212,8 +205,9 @@ composite::Text autoSpec(int argc, char **argv) {
     int64_t n;
   };
   composite::MutableSeries<Window> named; // what names the list: the working directory, the arguments
-  char cwd[PATH_MAX], name[32];
-  if (getcwd(cwd, sizeof cwd)) named.append({cwd, int64_t(strlen(cwd))});
+  composite::Text cwd = nixsys::cwd();
+  char name[32];
+  named.append({cwd.data(), int64_t(cwd.size())});
   for (int i = 1; i < argc; i++) named.append({argv[i], int64_t(strlen(argv[i]))});
   const char *state = getenv("MLNIX_STATE_DIR"), *home = getenv("HOME");
   composite::Text dir = state ? composite::Text(state) : composite::cat(home ? home : "/tmp", "/.cache/mlnix");

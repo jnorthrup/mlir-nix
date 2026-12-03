@@ -55,7 +55,8 @@ struct Token {
 
 composite::Text tokName(const Token &t) {
   if (t.t != T_CHAR) return composite::Text(stringifyTok(t.t));
-  if ((unsigned char)t.ch >= 0x80) return composite::Text("invalid token");
+  // a character the grammar does not use (parser.y's '!' '"' ... '}') is bison's undefined token
+  if (std::string_view("!\"()*+,-./:;<=>?@[]{}").find(t.ch) == std::string_view::npos) return composite::Text("invalid token");
   return composite::cat("'", t.ch, "'");
 }
 
@@ -153,12 +154,12 @@ struct Lexer : public lex::Rules {
         t.offset = uint32_t(src.size());
         return t;
       }
-      if (st == 2) lexError(rec.errCode, rec.errOff);
+      if (st == 2) lexError(rec.errCode, rec.errOff, Tok(rec.tok), rec.span);
       Token t;
       t.t = Tok(rec.tok);
       t.ch = char(rec.ch);
       t.hasIndent = rec.hasIndent != 0;
-      t.offset = uint32_t(rec.offset);
+      t.offset = uint32_t(lastOffset = rec.offset);
       t.pos = Pos{uint32_t(rec.posLine), uint32_t(rec.posCol)};
       if (t.t == T_FLOAT) __builtin_memcpy(&t.f, &rec.value, 8);
       else if (t.t == T_INT) t.i = int64_t(rec.value);
@@ -188,11 +189,15 @@ struct Lexer : public lex::Rules {
     }
     return Pos{line, uint32_t(off - lineStart + 1)};
   }
-  /// The offset of the first newline at or after `from`; the size of the input when there is none.
+  /// The offset of the end of the line `from` is on: its '\n', or a '\r' that no '\n' follows, as Nix's LinesIterator ends
+  /// lines ("\r\n" ends one, at its '\n'); the size of the input when there is none.
   size_t newlineFrom(size_t from) const {
     if (from >= src.size()) return src.size();
-    const void *q = memchr(src.data() + from, '\n', src.size() - from);
-    return q ? static_cast<size_t>(static_cast<const char *>(q) - src.data()) : src.size();
+    const char *b = src.data() + from, *e = src.data() + src.size();
+    auto *q = static_cast<const char *>(memchr(b, '\n', size_t(e - b)));
+    if (!q) q = e;
+    auto *r = static_cast<const char *>(memchr(b, '\r', size_t(q - b))); // the first '\r' of the line: "\r\n" only as q's
+    return size_t((r && (q == e || r + 1 != q) ? r : q) - src.data());
   }
 
   [[noreturn]] void error(std::string_view msg, size_t off) { throw ParseError(msg, posAt(off), origin); }
@@ -211,7 +216,7 @@ struct Lexer : public lex::Rules {
   }
   /// The state stack (S_INITIAL..S_INPATH_SLASH), grown by the bridge when the lowered machine reports room (status 3).
   composite::MutableSeries<uint8_t> stack;
-  size_t p = 0;
+  size_t p = 0, lastOffset = 0; // lastOffset: the last token's start (Nix's location at the end of the input)
   uint32_t line = 1;
   size_t lineStart = 0;          // the offset where `line` starts
   size_t nextNl = newlineFrom(0); // the first newline at or after lineStart
@@ -226,12 +231,16 @@ struct Lexer : public lex::Rules {
     s.truncate(uint32_t(w));
     return s;
   }
-  /// The lex errors the lowered machine reports by code; the wording and the position stay here.
-  [[noreturn]] void lexError(uint64_t code, size_t off) {
+  /// The lex errors the lowered machine reports by code; the wording and the position stay here.  A NUL (3) is Nix's
+  /// forceNoNullByte over the piece (`span`): a string's unescaped, an indented string's as written, each NUL as U+2400.
+  [[noreturn]] void lexError(uint64_t code, size_t off, Tok tok, uint64_t span) {
+    composite::Text s;
     switch (code) {
-    case 1: error("path has a trailing slash", off);
+    case 1: error("path has a trailing slash", off < src.size() ? off : lastOffset);
     case 2: error("lexer error in indented string", off);
-    case 3: error("input string contains NUL byte", off);
+    case 3:
+      s = tok == T_STR ? unescapeInto(span >> 32, uint32_t(span)) : composite::Text(src.substr(span >> 32, uint32_t(span) - (span >> 32)));
+      error(nullByteMessage(s), off);
     case 4: error(composite::cat("invalid integer '", src.substr(off, p - off), "'"), off);
     case 5: error(composite::cat("invalid float '", src.substr(off, p - off), "'"), off);
     default:
@@ -296,6 +305,7 @@ struct Node {
   Value v;              // Gen: a set's and a string's are made when they are first used
   Name text;            // K_STR: the literal's text
   Pos pos;
+  Pos nix{~0u, 0};      // Nix's Expr::getPos() where it is not `pos`: a list's is its first element's, or none (~0u: pos)
   uint32_t set = 0;     // K_SET: the set
   uint32_t shownAt = 0; // Show: its text, a row of the parse's `texts`
   Kind k = K_EXPR;
@@ -314,6 +324,7 @@ struct Scope {
   Scope *parent = nullptr;
   bool isWith = false;
   Value with;
+  int64_t withAt = 0;   // a with: its keyword's position word
   Free *free = nullptr; // Skip: the edge of a lambda: a name looked up through it is free in the lambda
   ::join::TwInt rows;   // its bindings
 };
@@ -369,9 +380,18 @@ extern "C" int64_t nixfe_ts_strparts(void *ctx);
 extern "C" int64_t nixfe_ts_strip(const uint64_t *recs, uint64_t n, char *out, uint64_t cap, uint64_t *wins);
 extern "C" int64_t nixfe_ts_path_kind(uint64_t home, const char *lit, uint64_t n);
 extern "C" int64_t nixfe_ts_path_msg(int64_t kind, const char *lit, uint64_t n, char *into, uint64_t cap);
+extern "C" int64_t nixfe_ts_cursed(const char *src, uint64_t from, uint64_t to, const char *name, uint64_t nn, uint64_t line, uint64_t col, char *out, int64_t cap);
 extern "C" int64_t nixfe_ts_path_text(int64_t kind, const char *home, uint64_t hn, const char *base, uint64_t bn,
                                       const char *lit, uint64_t n, char *into, uint64_t cap);
 extern "C" int64_t nixfe_ts_partloop(void *ctx);
+
+/// Nix's ExprLambda::setName: a binding's name goes to its lambda and down the chain of curried lambdas its body is, so
+/// `f = a: b: ...` calls both 'f'.  A body not built yet (deferred) takes it from its lambda when it is minted.
+static void nameCurried(nd::LambdaOp lam, mlir::StringAttr name) {
+  for (; lam; lam = lam.getBody().empty() || lam.getBody().front().empty() || !mlir::isa<nd::ReturnOp>(lam.getBody().front().back())
+                        ? nd::LambdaOp() : lam.getBody().front().back().getOperand(0).getDefiningOp<nd::LambdaOp>())
+    lam.setNameAttr(name);
+}
 
 struct Parser {
   Parser(Mode m, Origin *o, const ParseOptions &po, confix::Bands *bands,
@@ -456,6 +476,7 @@ struct Parser {
     Hdr h;
     Node body = lambdaBody(h, lam.getArgument());
     nd::ReturnOp::create(b, noLoc(), val(body));
+    if (auto name = lam.getNameAttr()) nameCurried(val(body).getDefiningOp<nd::LambdaOp>(), name);
     done();
   }
 
@@ -500,8 +521,8 @@ struct Parser {
   Set *mergeInto = nullptr;
   Ctx *valueCtx = nullptr;
 
-  /// The lookahead: the next `count` tokens, in a ring.  The deepest look is peek(3) (looksLikeFormals), so four slots hold
-  /// it; a slot is written only when it is filled, so a reference from cur() or peek() lives until four more tokens are taken.
+  /// The lookahead: the next `count` tokens, in a ring.  The deepest look is peek(2) (looksLikeFormals, `x @ {`), which four
+  /// slots hold; a slot is written only when it is filled, so a reference from cur() or peek() lives until four more tokens are taken.
   static constexpr size_t kLook = 4;
   Token ring[kLook];
   uint32_t head = 0, count = 0;
@@ -539,24 +560,20 @@ struct Parser {
     return t;
   }
 
-  [[noreturn]] void unexpected(std::string_view expecting = {}) {
+  [[noreturn]] void unexpected(std::string_view expecting = {}, Pos at = Pos{}) {
     composite::Text msg = composite::cat("syntax error, unexpected ", tokName(cur()));
     if (!expecting.empty()) msg.put(", expecting ").put(expecting);
-    throw ParseError(msg, cur().pos, origin);
+    throw ParseError(msg, at.valid() ? at : cur().pos, origin);
   }
   [[noreturn]] void error(std::string_view msg, Pos p) { throw ParseError(msg, p, origin); }
   void expectChar(char c, std::string_view expecting = {}) {
-    if (!atChar(c)) {
-      if (expecting.empty()) unexpected(composite::cat("'", c, "'"));
-      unexpected(expecting);
-    }
+    if (!atChar(c)) unexpected(expecting.empty() ? std::string_view(composite::cat("'", c, "'")) : expecting);
     take();
   }
   void expect(Tok t, std::string_view what) {
     if (cur().t != t) unexpected(what);
     take();
   }
-  composite::Text fmtPos(Pos p) { return composite::cat(origin->name, ':', p.line, ':', p.col); }
   void done() {
     if (orphans) error("internal error: a set was given names ahead that no binding gave it", Pos{});
     if (undefinedErr) throw *undefinedErr;
@@ -578,28 +595,26 @@ struct Parser {
     if (!origin->fileId) origin->fileId = FileTable::get().add(origin->name);
     return static_cast<int64_t>(PackedPos::pack(origin->fileId, p.line, p.col));
   }
-  /// A few consumers report errors at the position of an *operand* (a `with` scope, a computed attribute name, a part of
-  /// an interpolation): a literal operand gets its position back.
-  Value positioned(Value v, Pos p) {
-    if (mlir::Operation *d = v.getDefiningOp())
-      if (mlir::isa<nd::StringOp, nd::IntOp, nd::FloatOp, nd::PathOp, nd::ListOp>(d) && nd::getPos(d) == 0)
-        nd::setPos(d, static_cast<uint64_t>(at(p)));
-    return v;
-  }
   Value placeholder() {
     return mlir::UnrealizedConversionCastOp::create(b, noLoc(), mlir::TypeRange{valTy()}, mlir::ValueRange{}).getResult(0);
   }
-  /// Replace the placeholders of a binding group by their final values.  A member that is an alias of another
-  /// (`let a = b; b = a;`) gets an identity node, so that a cycle is a real SSA cycle.
+  /// Replace the placeholders of a binding group by their final values, as Nix's ExprVar::maybeThunk binds a member that
+  /// is a sibling's variable: a sibling defined before it (the order of Nix's symbols, approximated by the source) is
+  /// shared; one defined after it, or itself, gets an identity node at the reference (a thunk of the variable), so that a
+  /// cycle is a real SSA cycle and a black hole is met where Nix meets it.  poses: where each member is defined; refs: its value.
   llvm::SmallVector<Value> finalizeGroup(llvm::ArrayRef<Value> phs, llvm::ArrayRef<Value> values, llvm::ArrayRef<Pos> poses,
-                                         llvm::ArrayRef<llvm::SmallVectorImpl<Value> *> remap = {}) {
-    llvm::SmallVector<Value> finals;
-    for (auto [v, p] : composite::joins(values, poses))
-      finals.push_back(v.getDefiningOp<mlir::UnrealizedConversionCastOp>() ? identity(v, p) : v);
+                                         llvm::ArrayRef<Pos> refs, llvm::ArrayRef<llvm::SmallVectorImpl<Value> *> remap = {}) {
+    auto before = [&](size_t a, size_t b) { return poses[a] < poses[b]; };
+    auto bySource = llvm::to_vector(llvm::seq<size_t>(0, values.size()));
+    composite::sortRows(bySource.data(), bySource.size(), before);
+    llvm::SmallVector<Value> finals(values.size());
+    for (size_t i : bySource) {
+      size_t j = llvm::find(phs, values[i]) - phs.begin();
+      finals[i] = j < phs.size() && before(j, i) ? finals[j] : values[i].getDefiningOp<mlir::UnrealizedConversionCastOp>() ? identity(values[i], refs[i]) : values[i];
+    }
     for (auto *vec : remap) // other lists that may hold placeholders, before the placeholders are erased
       for (Value &v : *vec)
-        for (size_t i = 0; i < phs.size(); i++)
-          if (v == phs[i]) v = finals[i];
+        if (size_t i = llvm::find(phs, v) - phs.begin(); i < phs.size()) v = finals[i];
     for (auto [ph, fin] : composite::joins(phs, finals)) {
       ph.replaceAllUsesWith(fin);
       ph.getDefiningOp()->erase();
@@ -607,31 +622,23 @@ struct Parser {
     return finals;
   }
   Value identity(Value v, Pos p) { return nd::ApplyOp::create(b, noLoc(), valTy(), v, mlir::ValueRange{}, at(p)); }
-  Value builtin(llvm::StringRef name) {
-    auto it = builtinCache.find(name);
-    if (it != builtinCache.end()) return it->second;
-    mlir::OpBuilder::InsertionGuard g(b);
-    b.setInsertionPointToStart(topBlock);
-    Value v = nd::BuiltinOp::create(b, noLoc(), valTy(), Name::persist(name));
-    return builtinCache[name] = v;
-  }
-  /// A reference to the base environment.  `true`, `false` and `null` are constants (ConstantLike: they fold, and can be
-  /// operands of folded primops); everything else is a `nix.builtin`.
+  /// A reference to the base environment, made once a name at the top.  `true`, `false` and `null` are constants
+  /// (ConstantLike: they fold, and can be operands of folded primops); everything else is a `nix.builtin`.
   Value baseRef(llvm::StringRef name) {
-    if (name != "true" && name != "false" && name != "null") return builtin(name);
     auto it = builtinCache.find(name);
     if (it != builtinCache.end()) return it->second;
     mlir::OpBuilder::InsertionGuard g(b);
     b.setInsertionPointToStart(topBlock);
     Value v = name == "null" ? nd::NullOp::create(b, noLoc(), valTy()).getResult()
-                             : nd::BoolOp::create(b, noLoc(), valTy(), b.getBoolAttr(name == "true")).getResult();
+              : name == "true" || name == "false" ? nd::BoolOp::create(b, noLoc(), valTy(), b.getBoolAttr(name == "true")).getResult()
+                                                  : nd::BuiltinOp::create(b, noLoc(), valTy(), Name::persist(name)).getResult();
     return builtinCache[name] = v;
   }
   Value str(Name n) { return nd::StringOp::create(b, noLoc(), nd::stringType(b.getContext()), n); }
   /// `base.key` with a literal key.
   Value selectLiteral(Pos p, Value base, Name key, Value def = Value()) {
     Name path[1] = {key};
-    return nd::SelectOp::create(b, noLoc(), valTy(), base, mlir::ValueRange{}, def, path, at(p));
+    return nd::SelectOp::create(b, noLoc(), valTy(), base, mlir::ValueRange{}, def, path, llvm::ArrayRef<int64_t>{}, at(p));
   }
   /// Where `name` resolves without a `with`: a lexical binding, else the base environment.  Null when only a `with`, or
   /// nothing, can supply it.
@@ -729,10 +736,11 @@ struct Parser {
     llvm::StringRef name = n.str();
     uint32_t h = hashOf(n);
     llvm::SmallVector<Value, 2> withs;
+    llvm::SmallVector<int64_t, 2> withAt;
     unsigned nw = 0;
     for (Scope *c = sc; c; c = c->parent) {
       if (c->isWith) {
-        withs.push_back(c->with);
+        withs.push_back(c->with), withAt.push_back(c->withAt);
         nw++;
         continue;
       }
@@ -745,7 +753,7 @@ struct Parser {
       undefined(n, p);
       return mk(K_VAR, p, baseRef("null"));
     }
-    return mk(K_VAR, p, nd::WithVarOp::create(b, noLoc(), valTy(), n, withs, at(p)));
+    return mk(K_VAR, p, nd::WithVarOp::create(b, noLoc(), valTy(), n, withs, withAt, at(p)));
   }
   static void note(Free &f, const Name &n, uint32_t h, Pos p, bool strict) {
     uint32_t k = ~0u;
@@ -806,12 +814,13 @@ struct Parser {
     Value base = val(e);
     llvm::SmallVector<Name> comps;
     llvm::SmallVector<Value> dyn;
+    llvm::SmallVector<int64_t> dynAt; // each computed key's place (Nix's getPos of it), for its error
     for (Comp &c : path) {
       comps.push_back(c.name);
-      if (c.computed()) dyn.push_back(val(c.expr));
+      if (c.computed()) dyn.push_back(val(c.expr)), dynAt.push_back(at(c.expr.pos));
     }
     Value dv = def ? val(*def) : Value();
-    return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, dyn, dv, comps, at(p)));
+    return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, dyn, dv, comps, dynAt, at(p)));
   }
   Node hasAttr(Pos p, Node &e, Path &path) {
     if (mode == Mode::Show) {
@@ -823,17 +832,20 @@ struct Parser {
     Value base = val(e);
     llvm::SmallVector<Name> comps;
     llvm::SmallVector<Value> dyn;
+    llvm::SmallVector<int64_t> dynAt;
     for (Comp &c : path) {
       comps.push_back(c.name);
-      if (c.computed()) dyn.push_back(val(c.expr));
+      if (c.computed()) dyn.push_back(val(c.expr)), dynAt.push_back(at(c.expr.pos));
     }
-    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, dyn, comps, at(p)));
+    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, dyn, comps, dynAt, at(p)));
   }
   Node not_(Pos p, Node e) {
     if (mode == Mode::Show) return text(composite::cat("(! ", txt(e), ")"), K_EXPR, p);
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     return mk(K_EXPR, p, nd::NotOp::create(b, noLoc(), valTy(), val(e), at(p)));
   }
+  /// Nix's Expr::getPos() of an operand, as far as a node tells it: a literal has none, a list its first element's.
+  static Pos nixPos(const Node &e) { return e.nix.line != ~0u ? e.nix : e.k == K_STR || (e.k == K_EXPR && e.v && isa<nd::IntOp, nd::FloatOp, nd::PathOp>(e.v.getDefiningOp())) ? Pos{} : e.pos; }
   enum Bin { B_EQ, B_NEQ, B_AND, B_OR, B_IMPL, B_UPDATE, B_CONCAT };
   Node bin(Bin k, Pos p, Node &l, Node &r) {
     static const char *const ops[] = {"==", "!=", "&&", "||", "->", "//", "++"};
@@ -848,7 +860,7 @@ struct Parser {
     case B_AND: v = nd::AndOp::create(b, noLoc(), valTy(), a, c, w); break;
     case B_OR: v = nd::OrOp::create(b, noLoc(), valTy(), a, c, w); break;
     case B_IMPL: v = nd::ImplOp::create(b, noLoc(), valTy(), a, c, w); break;
-    case B_UPDATE: v = nd::UpdateOp::create(b, noLoc(), attrsTy(), a, c, w); break;
+    case B_UPDATE: v = nd::UpdateOp::create(b, noLoc(), attrsTy(), a, c, at(nixPos(l)), at(nixPos(r)), w); break;
     case B_CONCAT: v = nd::ConcatListsOp::create(b, noLoc(), listTy(), a, c, w); break;
     }
     return mk(K_EXPR, p, v);
@@ -861,10 +873,11 @@ struct Parser {
       return text(composite::mv(s), K_EXPR, p);
     }
     if (mode == Mode::Skip) return mk(K_EXPR, p);
-    auto vs = llvm::to_vector(parts |α| [&](Node &x) { return positioned(val(x), x.pos); });
+    auto vs = llvm::to_vector(parts |α| [&](Node &x) { return val(x); });
+    auto ps = llvm::to_vector(parts |α| [&](Node &x) { return at(x.pos); }); // each part's place for its errors (part_pos)
     if (forceString) // an interpolation: always a string
-      return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), nd::stringType(b.getContext()), vs, at(p)));
-    return mk(K_EXPR, p, nd::ConcatStringsOp::create(b, noLoc(), valTy(), vs, at(p)));
+      return mk(K_EXPR, p, nd::InterpolateOp::create(b, noLoc(), nd::stringType(b.getContext()), vs, ps, at(p)));
+    return mk(K_EXPR, p, nd::ConcatStringsOp::create(b, noLoc(), valTy(), vs, ps, at(p)));
   }
   Node intLit(int64_t v, Pos p) {
     if (mode == Mode::Show) return text(composite::str(v), K_EXPR, p);
@@ -1149,7 +1162,7 @@ struct Parser {
     }
   }
   [[noreturn]] void dupAttr(llvm::ArrayRef<Comp> path, Pos pos, Pos prev) {
-    error(composite::cat("attribute '", showPath(path), "' already defined at ", fmtPos(prev)), pos);
+    error(composite::cat("attribute '", showPath(path), "' already defined at ", origin->name, ':', prev.line, ':', prev.col), pos);
   }
   /// Where the value of `path = ...;` in set si is parsed, and the set a literal there merges with (NixOS/nix#9020: a
   /// binding that lands in a `rec` set is parsed in its scope).  A path goes through the sets that will be one when
@@ -1221,7 +1234,7 @@ struct Parser {
     }
     if (d.val.k == K_LAMBDA && mode == Mode::Gen)
       if (auto lam = d.val.v.getDefiningOp<nd::LambdaOp>(); lam && !lam.getNameAttr())
-        lam.setNameAttr(b.getStringAttr(d.name.str()));
+        nameCurried(lam, b.getStringAttr(d.name.str()));
     appendDef(sets[si], std::move(d));
   }
   /// The value of a group member's placeholder (Gen); a name it was given ahead that nothing bound is an orphan.
@@ -1246,7 +1259,8 @@ struct Parser {
       values.push_back(val(d.val));
     }
     for (Dyn &d : s.dyns) {
-      dynNames.push_back(positioned(val(d.name), d.name.pos));
+      dynNames.push_back(val(d.name));
+      positions.push_back(at(d.pos)); // after the names': where its attribute path begins (Nix's DynamicAttrDef pos)
       dynValues.push_back(val(d.val));
     }
     Value r;
@@ -1254,11 +1268,11 @@ struct Parser {
       r = nd::AttrsOp::create(b, noLoc(), attrsTy(), names, values, dynNames, dynValues, positions, at(s.pos));
     } else {
       llvm::SmallVector<Value> phv;
-      llvm::SmallVector<Pos> poses;
+      llvm::SmallVector<Pos> poses, refs;
       int ov = -1;
       for (size_t i = 0; i < s.defs.size(); i++) {
         phv.push_back(member(*s.scope, s.defs[i].name));
-        poses.push_back(s.defs[i].pos);
+        poses.push_back(s.defs[i].pos), refs.push_back(s.defs[i].val.pos);
         if (s.defs[i].name.str() == "__overrides") ov = int(i);
       }
       orphansOf(*s.scope, s);
@@ -1266,9 +1280,10 @@ struct Parser {
       if (ov >= 0)
         for (size_t i = 0; i < s.defs.size(); i++)
           if (int(i) != ov) values[i] = selectLiteral(s.defs[i].pos, values[ov], names[i], values[i]);
-      auto finals = finalizeGroup(phv, values, poses, {&dynNames, &dynValues});
+      auto finals = finalizeGroup(phv, values, poses, refs, {&dynNames, &dynValues});
       r = nd::AttrsOp::create(b, noLoc(), attrsTy(), names, finals, dynNames, dynValues, positions, at(s.pos));
-      if (ov >= 0) r = nd::UpdateOp::create(b, noLoc(), attrsTy(), r, finals[ov], at(s.pos));
+      if (ov >= 0) // its frame is the attribute's, not `//`'s (nix.overrides: the evaluator's Node::kOverrides)
+        (r = nd::UpdateOp::create(b, noLoc(), attrsTy(), r, finals[ov], 0, 0, at(s.pos))).getDefiningOp()->setAttr("nix.overrides", b.getUnitAttr());
     }
     release(si);
     return r;
@@ -1327,7 +1342,7 @@ struct Parser {
             unexpected();
           }
           if (Def *prev = findDef(sets[si], name))
-            error(composite::cat("attribute '", ident(name), "' already defined at ", fmtPos(prev->pos)), apos);
+            error(composite::cat("attribute '", ident(name), "' already defined at ", origin->name, ':', prev->pos.line, ':', prev->pos.col), apos);
           Def d;
           d.name = name;
           d.pos = apos;
@@ -1351,7 +1366,7 @@ struct Parser {
       if (cur().t == T_ID || cur().t == T_OR_KW || atChar('"') || cur().t == T_DOLLAR_CURLY) {
         Pos apos = cur().pos;
         Path path = parseAttrPath(si);
-        expectChar('=');
+        expectChar('=', "'.' or '='"); // bison's list for the state after an attrpath (Nix 2.35.4's parser.y)
         c.path.clear();
         for (Comp &x : path) {
           if (x.computed()) break;
@@ -1407,7 +1422,7 @@ struct Parser {
       si = newSet(pos, sc, sc);
     }
     parseBinds(si, band, up, open);
-    expectChar('}');
+    expectChar('}', rec ? "'inherit' or '}'" : "'inherit'"); // bison's, after its default reduction to `binds`
     return setNode(si, pos);
   }
 
@@ -1418,19 +1433,10 @@ struct Parser {
   // expr: expr_function
   Node parseExpr() { return parseFunction(); }
 
-  bool looksLikeFormals() {
-    // Called with cur() == '{'.
-    const Token &a = peek(1);
-    if (a.t == T_ELLIPSIS) return true;
-    if (isChar(a, '}')) {
-      const Token &b2 = peek(2);
-      return isChar(b2, ':') || isChar(b2, '@');
-    }
-    if (a.t == T_ID) {
-      const Token &b2 = peek(2);
-      return isChar(b2, ',') || isChar(b2, '?') || (isChar(b2, '}') && (isChar(peek(3), ':') || isChar(peek(3), '@')));
-    }
-    return false;
+  bool looksLikeFormals() { // at '{': `{ ...`, `{ } :`, `{ } @`, `{ x ,`, `{ x ?`, `{ x }` (never a set: bison wants ':' or '@' next)
+    const Token &a = peek(1), &b2 = peek(2);
+    if (isChar(a, '}')) return isChar(b2, ':') || isChar(b2, '@');
+    return a.t == T_ELLIPSIS || (a.t == T_ID && (isChar(b2, ',') || isChar(b2, '?') || isChar(b2, '}')));
   }
 
   Node parseFunction() {
@@ -1458,7 +1464,7 @@ struct Parser {
       Scope ns;
       ns.parent = sc;
       ns.isWith = true;
-      if (mode == Mode::Gen) ns.with = positioned(val(a), a.pos);
+      if (mode == Mode::Gen) ns.with = val(a), ns.withAt = at(pos); // a scope's error is framed at the keyword
       Scope *s0 = sc;
       sc = &ns;
       Node body = parseFunction();
@@ -1475,7 +1481,7 @@ struct Parser {
       uint32_t si = newSet(pos, &ns, sc);
       sets[si].scope = &ns;
       parseBinds(si, band, nullptr, open);
-      if (cur().t != T_IN) unexpected("'in'");
+      if (cur().t != T_IN) unexpected("'in' or 'inherit'");
       take();
       if (!sets[si].dyns.empty()) error("dynamic attributes not allowed in let", pos);
       composite::Text head;
@@ -1485,15 +1491,15 @@ struct Parser {
         Set &s = sets[si];
         order(s);
         llvm::SmallVector<Value> phv, values;
-        llvm::SmallVector<Pos> poses;
+        llvm::SmallVector<Pos> poses, refs;
         for (Def &d : s.defs) {
           phv.push_back(member(ns, d.name));
           if (mode == Mode::Gen) values.push_back(val(d.val));
-          poses.push_back(d.pos);
+          poses.push_back(d.pos), refs.push_back(d.val.pos);
         }
         orphansOf(ns, s);
         if (mode == Mode::Gen) {
-          auto finals = finalizeGroup(phv, values, poses);
+          auto finals = finalizeGroup(phv, values, poses, refs);
           for (size_t i = 0; i < s.defs.size(); i++) bindTo(ns, s.defs[i].name, finals[i]);
         }
         release(si);
@@ -1510,9 +1516,7 @@ struct Parser {
 
   /// The text `--parse` prints for the expression at `off` (the message of a failed assertion), parsed again.
   composite::Text shown(uint32_t off, Pos pos) {
-    ParseOptions quiet;
-    quiet.pipeOperators = opts.pipeOperators;
-    quiet.home = opts.home;
+    ParseOptions quiet{.pipeOperators = opts.pipeOperators, .home = opts.home}; // nothing linted again
     Parser p(Mode::Show, origin, quiet, nullptr);
     p.jump(off, pos);
     Node e = p.parseExpr();
@@ -1680,7 +1684,7 @@ struct Parser {
         expectChar('}');
         break;
       }
-      if (cur().t != T_ID) unexpected();
+      if (cur().t != T_ID) unexpected("identifier or '...' or '}'");
       Formal f;
       f.pos = cur().pos;
       f.name = nameOf(take());
@@ -1692,7 +1696,7 @@ struct Parser {
       h.fs.push_back(std::move(f));
       if (atChar(',')) { take(); continue; }
       if (atChar('}')) { take(); break; }
-      unexpected();
+      unexpected("'}' or ','");
     }
     sc = s0;
     if (h.arg.isNull() && atChar('@')) {
@@ -1703,7 +1707,7 @@ struct Parser {
     validate(h, pos);
     if (mode == Mode::Gen) { // the formals' ops, ordered by name, then their placeholders replaced
       auto fvs = llvm::to_vector(h.fs |α| [&](Formal &f) -> Value {
-        return nd::FormalOp::create(b, noLoc(), valTy(), arg, f.name, f.hasDef ? val(f.def) : Value(), at(f.pos)); });
+        return nd::FormalOp::create(b, noLoc(), valTy(), arg, f.name, f.hasDef ? val(f.def) : Value(), at(f.hasDef && f.def.k == K_VAR ? f.def.pos : f.pos)); });
       for (size_t i = 0; i < h.fs.size(); i++) {
         Value ph = member(ns, h.fs[i].name);
         ph.replaceAllUsesWith(fvs[i]);
@@ -1713,22 +1717,18 @@ struct Parser {
     }
     if (mode != Mode::Show && ns.rows.second() != h.fs.size() + !h.arg.isNull())
       error("internal error: the heads of a formals list are not its formals", pos);
-    expectChar(':');
+    expectChar(':', h.arg.isNull() ? "':' or '@'" : "':'");
   }
 
   void validate(Hdr &h, Pos pos) {
     auto &fs = h.fs;
     composite::sortRows(fs.data(), fs.size(), [](const Formal &a, const Formal &b) { return composite::lessChars(a.name.chars(), b.name.chars()); });
-    const Formal *dup = nullptr;
+    const Formal *dup = nullptr; // of the names given twice, the one met first
     for (size_t i = 0; i + 1 < fs.size(); i++)
-      if (fs[i].name == fs[i + 1].name) {
-        const Formal *d = &fs[i + 1];
-        if (!dup || d->pos.line < dup->pos.line || (d->pos.line == dup->pos.line && d->pos.col < dup->pos.col)) dup = d;
-      }
+      if (fs[i].name == fs[i + 1].name && (!dup || fs[i + 1].pos < dup->pos)) dup = &fs[i + 1];
     if (dup) error(composite::cat("duplicate formal function argument '", dup->name.str(), "'"), dup->pos);
-    if (!h.arg.isNull())
-      for (auto &f : fs)
-        if (f.name == h.arg) error(composite::cat("duplicate formal function argument '", h.arg.str(), "'"), pos);
+    for (auto &f : fs)
+      if (!h.arg.isNull() && f.name == h.arg) error(composite::cat("duplicate formal function argument '", h.arg.str(), "'"), pos);
   }
 
   //===--------------------------------------------------------------------===//
@@ -1758,18 +1758,14 @@ struct Parser {
       if (cur().t == T_PIPE_FROM) unexpected();
       return lhs;
     }
-    if (cur().t == T_PIPE_FROM) {
-      Pos p = take().pos;
-      Node rhs = parseIfPipeFromRhs();
-      return call(p, lhs, llvm::MutableArrayRef<Node>(rhs));
-    }
-    return lhs;
+    return pipeFrom(composite::mv(lhs));
   }
-  Node parseIfPipeFromRhs() {
-    Node lhs = parseOp(0);
+  /// The rest of a `<|` chain after `lhs` (right-associative: `f <| g <| x` is `f (g x)`); a `|>` after an operand of it is
+  /// an error, as Nix's grammar has no production for the mix.
+  Node pipeFrom(Node lhs) {
     if (cur().t == T_PIPE_FROM) {
       Pos p = take().pos;
-      Node rhs = parseIfPipeFromRhs();
+      Node rhs = pipeFrom(parseOp(0));
       return call(p, lhs, llvm::MutableArrayRef<Node>(rhs));
     }
     if (cur().t == T_PIPE_INTO) unexpected();
@@ -1808,9 +1804,10 @@ struct Parser {
     return nullptr;
   }
 
-  Node lowerBin(const BinOp &d, Pos p, Node &l, Node &r) {
-    if (d.bin == kConcat) {
+  Node lowerBin(const BinOp &d, Pos p, Node &l, Node &r, Pos lpos, Pos rpos) {
+    if (d.bin == kConcat) { // Nix records each operand of `+` at its first token
       Node parts[2] = {std::move(l), std::move(r)};
+      parts[0].pos = lpos, parts[1].pos = rpos;
       return concat(p, false, parts);
     }
     if (d.bin != kCall) return bin(Bin(d.bin), p, l, r);
@@ -1830,7 +1827,8 @@ struct Parser {
     Pos pos = cur().pos;
     if (atChar('!')) {
       take();
-      lhs = not_(pos, parseOp(P_NOT));
+      Node e = parseOp(P_NOT);
+      lhs = not_(nixPos(e), std::move(e)); // Nix's ExprOpNot is at its operand's getPos() (moving a Node leaves its trivial fields)
     } else if (atChar('-')) {
       take();
       Node zero = intLit(0, Pos{});
@@ -1848,8 +1846,9 @@ struct Parser {
         Path path = parseAttrPath();
         lhs = hasAttr(opPos, lhs, path);
       } else {
+        Pos rpos = cur().pos;
         Node rhs = parseOp(d->right ? d->prec : d->prec + 1);
-        lhs = lowerBin(*d, opPos, lhs, rhs);
+        lhs = lowerBin(*d, opPos, lhs, rhs, pos, rpos);
       }
       lastNonAssoc = d->non ? d->prec : -1;
     }
@@ -1873,28 +1872,34 @@ struct Parser {
     Node f = parseSelect();
     if (!startsSelect()) return f;
     llvm::SmallVector<Node, 4> args;
-    while (startsSelect()) args.push_back(parseSelect());
+    while (startsSelect()) args.push_back(parseSelect(true));
     // Upstream's makeCall: an argument after a call is another argument of that call, so `(f a) b` is `f a b`.
     if (f.k == K_CALL) return extend(std::move(f), args);
     return call(pos, f, args);
   }
 
-  Node parseSelect() {
+  // `arg`: an application's argument, a list's element or a select's default, where a cursed or warns as Nix's
+  // warnIfCursedOr does (an application's head is none: resetCursedOr), a plain warning (no origin) TextParts.mlir words
+  Node parseSelect(bool arg = false) {
     Pos pos = cur().pos;
+    uint32_t from = cur().offset;
     Node e = parseSimple();
     if (atChar('.')) {
       take();
       Path path = parseAttrPath();
       if (cur().t == T_OR_KW) {
         take();
-        Node def = parseSelect();
+        Node def = parseSelect(true);
         return select(pos, e, path, &def);
       }
       return select(pos, e, path, nullptr);
     }
-    if (cur().t == T_OR_KW) { // "cursed or": `f or` is `f` applied to the variable `or`
-      Pos op = take().pos;
-      Node orv = var(Name::of("or"), op);
+    if (cur().t == T_OR_KW) { // "cursed or": `f or` is `f` applied to the variable `or`, which Nix places where `f` begins
+      Token ot = take();
+      if (arg && opts.onWarning)
+        opts.onWarning(ParseError(composite::drainText([&](char *p, int64_t n) { return nixfe_ts_cursed(lx.src.data(), from, ot.offset + 2,
+                                    origin->name.data(), origin->name.size(), pos.line, pos.col, p, n); }), Pos{}, nullptr));
+      Node orv = var(Name::of("or"), pos);
       return call(pos, e, llvm::MutableArrayRef<Node>(orv));
     }
     return e;
@@ -1945,6 +1950,7 @@ struct Parser {
     llvm::SmallVector<Node, 4> parts;
     Name single;
     composite::MutableSeries<composite::Join<Token, Node>> ind; // an indented string's parts: its IND_STR token, or the '${' and the expression
+    Pos at[2];                                                  // a path's: its first token's position, its last text's
   };
   Node parseStringParts(Pos pos) {
     StrParts c{this, 0};
@@ -1963,8 +1969,8 @@ struct Parser {
       if (mode == Mode::Skip) return mk(K_EXPR, pos);
       if (origin->path.empty()) return mk(K_EXPR, pos, baseRef("null"));
       llvm::SmallVector<Name> names{Name::persist("column"), Name::persist("file"), Name::persist("line")};
-      llvm::SmallVector<Value> vals{nd::IntOp::create(b, noLoc(), valTy(), b.getI64IntegerAttr(pos.col)),
-                                    str(Name::persist(origin->path)),
+      llvm::SmallVector<Value> vals{nd::IntOp::create(b, noLoc(), valTy(), b.getI64IntegerAttr(pos.col)), // a corepkg's file is /X
+                                    str(Name::persist(origin->path.starts_with("/__corepkgs__/") ? origin->path.substr(13) : origin->path)),
                                     nd::IntOp::create(b, noLoc(), valTy(), b.getI64IntegerAttr(pos.line))};
       return mk(K_EXPR, pos, nd::AttrsOp::create(b, noLoc(), attrsTy(), names, vals, mlir::ValueRange{}, mlir::ValueRange{},
                                                  llvm::ArrayRef<int64_t>{}, at(pos)));
@@ -1991,6 +1997,7 @@ struct Parser {
       Node start = makePath(pt);
       if (cur().t == T_PATH_END) { take(); return start; }
       StrParts c{this, 2};
+      c.at[0] = c.at[1] = pt.pos;
       c.parts.push_back(std::move(start));
       nixfe_ts_partloop(&c);
       return concat(pos, false, c.parts);
@@ -2042,7 +2049,7 @@ struct Parser {
         llvm::SmallVector<Node, 8> elems;
         while (!atChar(']')) {
           if (!startsSelect()) unexpected();
-          elems.push_back(parseSelect());
+          elems.push_back(parseSelect(true));
         }
         take();
         if (mode == Mode::Show) {
@@ -2052,8 +2059,8 @@ struct Parser {
           return text(composite::mv(s), K_EXPR, pos);
         }
         if (mode == Mode::Skip) return mk(K_EXPR, pos);
-        auto vs = llvm::to_vector(elems |α| [&](Node &e) { return val(e); });
-        return mk(K_EXPR, pos, nd::ListOp::create(b, noLoc(), listTy(), vs));
+        Node l = mk(K_EXPR, pos, nd::ListOp::create(b, noLoc(), listTy(), llvm::to_vector(elems |α| [&](Node &e) { return val(e); })));
+        return l.nix = elems.empty() ? Pos{} : nixPos(elems[0]), l; // ExprList::getPos
       }
       unexpected();
     default:
@@ -2074,16 +2081,12 @@ struct Parser {
     std::string_view lit = lx.text(t); // a slice of the input; the messages below copy it, and are built only when linting
     int64_t kind = nixfe_ts_path_kind(t.t == T_HPATH, lit.data(), lit.size()); // 1 home, 2 absolute, 3 short, 0 none
     Lint lint = kind == 3 ? opts.lintShortPaths : opts.lintAbsolutePaths;
-    if (kind && lint != Lint::Ignore) {
-      composite::Text msg;
-      msg.resize(2 * lit.size() + 128);
-      msg.truncate(uint32_t(nixfe_ts_path_msg(kind, lit.data(), lit.size(), msg.begin(), msg.size())));
-      diagnose(lint, kind == 3 ? "lint-short-path-literals" : "lint-absolute-path-literals", composite::mv(msg), t.pos);
-    }
+    if (kind && lint != Lint::Ignore)
+      diagnose(lint, kind == 3 ? "lint-short-path-literals" : "lint-absolute-path-literals",
+               composite::written(2 * lit.size() + 128, [&](char *p, size_t n) { return nixfe_ts_path_msg(kind, lit.data(), lit.size(), p, n); }), t.pos);
     static thread_local composite::Text path; // the literal's canonical text, written here and copied once (into the arena, or a node)
-    path.resize(opts.home.size() + origin->baseDir.size() + lit.size() + 2);
-    path.truncate(uint32_t(nixfe_ts_path_text(kind, opts.home.data(), opts.home.size(), origin->baseDir.data(), origin->baseDir.size(),
-                                              lit.data(), lit.size(), path.begin(), path.size())));
+    composite::writeAt(path, 0, opts.home.size() + origin->baseDir.size() + lit.size() + 2, [&](char *p, size_t n) {
+      return nixfe_ts_path_text(kind, opts.home.data(), opts.home.size(), origin->baseDir.data(), origin->baseDir.size(), lit.data(), lit.size(), p, n); });
     Pos pos = kind == 1 ? Pos{} : t.pos;
     if (mode == Mode::Show) return text(path.clone(), K_EXPR, pos);
     return mk(K_EXPR, pos, mode == Mode::Gen ? Value(nd::PathOp::create(b, noLoc(), composite::SeriesType::get(b.getContext(), b.getIntegerType(8)), Name::persist(llvm::StringRef(path.data(), path.size())))) : Value());
@@ -2102,8 +2105,7 @@ struct Parser {
       total += s.size();
     }
     llvm::SmallVector<uint64_t, 16> wins(2 * es.size());
-    piece.resize(total);
-    piece.truncate(uint32_t(nixfe_ts_strip(recs.data(), es.size(), piece.begin(), total, wins.data())));
+    composite::writeAt(piece, 0, total, [&](char *p, size_t n) { return nixfe_ts_strip(recs.data(), es.size(), p, n, wins.data()); });
     llvm::SmallVector<Node, 4> es2;
     size_t k = 0;
     for (auto &[t, e] : es) {
@@ -2124,9 +2126,11 @@ extern "C" int64_t nixfe_sp_peek(void *c) { // 0 the text token (T_IND_STR in an
   return t.t == (sp(c).mode == 1 ? T_IND_STR : T_STR) ? 0 : t.t == T_DOLLAR_CURLY ? 1 : Parser::isChar(t, '"') ? 2 : 3;
 }
 extern "C" void nixfe_sp_str(void *c, int64_t push) {
+  // a path's second text with no '${' before it (`./a//b//c`): bison's string_parts_interpolated wants one there
+  if (sp(c).mode == 2 && sp(c).parts.size() == 2 && !sp(c).parts[1].pos.valid()) sp(c).p->unexpected("'${'");
   Token t = sp(c).p->take();
   if (sp(c).mode == 1) return void(sp(c).ind.append(composite::Join<Token, Node>{t, Node{}}));
-  sp(c).single = sp(c).p->nameOf(t);
+  sp(c).single = sp(c).p->nameOf(t), sp(c).at[1] = t.pos;
   if (push) sp(c).parts.push_back(sp(c).p->strLit(sp(c).single, Pos{}));
 }
 extern "C" void nixfe_sp_push(void *c) { sp(c).parts.push_back(sp(c).p->strLit(sp(c).single, Pos{})); }
@@ -2134,14 +2138,17 @@ extern "C" void nixfe_sp_expr(void *c) {
   Token open = sp(c).p->take();
   Node e = sp(c).p->parseExpr();
   sp(c).p->expectChar('}');
+  e.pos = open.pos; // Nix records an antiquotation at its `${`
   if (sp(c).mode == 1) sp(c).ind.append(composite::Join<Token, Node>{open, std::move(e)});
   else sp(c).parts.push_back(std::move(e));
 }
 extern "C" void nixfe_sp_close(void *c) {
   Parser &p = *sp(c).p;
   if (sp(c).mode == 0 && !p.atChar('"')) p.unexpected("'\"'");
-  if (sp(c).mode == 1 && p.cur().t != T_IND_STRING_CLOSE) p.unexpected("end of an indented string");
-  if (sp(c).mode == 2 && p.cur().t != T_PATH_END) p.unexpected();
+  // bison's lists for an indented string's parts, and for a path whose parts are one text and no '${' (`./a//b`), whose
+  // PATH_END Nix's lexer places where it stashed: at the text before a character, at the path at the end
+  if (sp(c).mode == 1 && p.cur().t != T_IND_STRING_CLOSE) p.unexpected("indented string or '${' or end of an indented string");
+  if (sp(c).mode == 2 && (p.cur().t != T_PATH_END || (sp(c).parts.size() == 2 && !sp(c).parts[1].pos.valid()))) p.unexpected("'${'", sp(c).at[p.cur().offset < p.lx.src.size()]);
   if (sp(c).mode) p.take();
 }
 
@@ -2193,6 +2200,23 @@ void skim(Origin *origin, const ParseOptions &po) {
   confix::Bands &bands = scratchBands();
   bands.clear(origin->text->view());
   Parser(Mode::Skip, origin, po, &bands).top();
+}
+
+composite::MutableSeries<composite::Text> shownNames(Origin *origin, Pos pos, const ParseOptions &po) {
+  composite::MutableSeries<composite::Text> names;
+  ParseOptions quiet{.pipeOperators = po.pipeOperators, .home = po.home}; // nothing linted again
+  Parser p(Mode::Show, origin, quiet, nullptr);
+  size_t at = 0, n = origin->text->view().size();
+  for (uint32_t l = 1; l < pos.line && at < n; l++) at = p.lx.newlineFrom(at) + 1; // the line ends posAt counts
+  if (at + pos.col > n) return names;
+  p.jump(uint32_t(at + pos.col - 1), pos);
+  try {
+    p.parseSimple();
+    for (Comp &c : p.atChar('.') ? (p.take(), p.parseAttrPath()) : Path())
+      if (c.computed()) names.append(composite::Text(p.txt(c.expr)));
+  } catch (ParseError &) {
+  }
+  return names;
 }
 
 // lexBands' layering is lowered/nixfe/BandLayers.mlir's: the tokens go in as a word each (kind | ch << 8 | offset << 16),

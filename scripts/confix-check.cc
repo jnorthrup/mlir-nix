@@ -1,12 +1,14 @@
-// builtins.fromJSON's reader (lowered/nixeval/JsonRead.mlir: the confix dialect's confix.checked scan and the reification of its rows)
-// against the reader it replaced, which is copied here as the oracle (lib/Eval/Formats.cpp before the port to an index, then
-// include/Composite/Confix.h, now gone): the same document gives the same value, and the same fault at the same offset with the same
-// words, on
+// builtins.fromJSON's reader (lowered/nixeval/JsonRead.mlir: the confix dialect's confix.checked scan and the reification of its rows, and
+// JsonError.mlir's words for a fault) against Nix 2.35.4's own reader as the oracle: nlohmann::json's sax_parse (Homebrew's 3.12, which
+// words all 30 of the gaps probes as Nix does) with the handler of Nix's src/libexpr/json-to-value.cc (an unsigned integer above INT64_MAX, and
+// a NUL in a string or a key, are its own errors; of equal keys the last is kept).  The same document gives the same value, or the same error
+// in the same words, on
 //   - every string of 12 bytes up to length 6, and every sequence of up to 5 tokens (a word, a number, a string, an escape, a delimiter),
 //   - every escape \uXXXX (both cases of the digits) and every low half after a high surrogate, every byte (and every two) where it can matter,
 //     numbers of one to 25 digits at several offsets, the number that ends the text,
 //   - random documents (nesting, whitespace, escapes, surrogate pairs, integers at every boundary of 64 bits, floats, duplicate keys) and
 //     random mutations of them (a byte deleted, inserted, replaced, a cut),
+<<<<<<< HEAD
 //   - the .json files under the directories given on the command line.
 // The library is the oracle for the numbers (strtoll, strtoull, strtod), as in numbers-check.cc; the index the scan fills is also held to
 // its own laws (rows in the order they open, every row but the first inside one row after which it comes, a child inside its parent, an
@@ -19,6 +21,30 @@
 // instrumented by AddressSanitizer).  A document nested a million deep must not need the stack.
 // Build after `ninja -C build` (which lowers JsonRead.mlir), with undefined behaviour fatal, e.g.
 //   c++ -std=c++20 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined scripts/confix-check.cc build/lib/lowered/JsonRead.o -o build/confix-check
+||||||| fc2924b
+//   - the .json files under the directories given on the command line.
+// The library is the oracle for the numbers (strtoll, strtoull, strtod), as in numbers-check.cc; the index the scan leaves in the record is
+// also held to its own laws (rows in the order they open, every row but the first the child of one row after which it comes, a child inside
+// its parent, an object's children in pairs whose first is a string, each row's span holding what its tag says).  The values are made by
+// the lowered entry itself (nixev_json_read) through the callbacks below, which stand in for the evaluator's arena: a Value here has the
+// evaluator's layout (type u8 @0, payload @8), and EvalState::mkList is defined here under the evaluator's mangled name.  The text is read
+// from a buffer whose end is the end of a page followed by an unmapped one, so that a read past its end is a fault (the lowered object is not
+// instrumented by AddressSanitizer).  A document nested a million deep must not need the stack.
+// Build after `ninja -C build` (which lowers JsonRead.mlir), with undefined behaviour fatal, e.g.
+//   c++ -std=c++20 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined scripts/confix-check.cc build/lib/lowered/JsonRead.o -o build/confix-check
+=======
+//   - the .json files under the directories given on the command line,
+//   - and builtins.toJSON's float (JsonFloat.mlir) against nlohmann's dump (floats(), below).
+// The index the scan leaves in the record is also held to its own laws (rows in the order they open, every row but the first the child of
+// one row after which it comes, a child inside its parent, an object's children in pairs whose first is a string, each row's span holding
+// what its tag says).  The values are made by the lowered entry itself (nixev_json_read) through the callbacks below, which stand in for the
+// evaluator's arena: a Value here has the evaluator's layout (type u8 @0, payload @8), and EvalState::mkList is defined here under the
+// evaluator's mangled name.  The text is read from a buffer whose end is the end of a page followed by an unmapped one, so that a read past
+// its end is a fault (the lowered objects are not instrumented by AddressSanitizer).  A document nested a million deep must not need the stack.
+// Build after `ninja -C build` (which lowers JsonRead.mlir, JsonError.mlir and JsonFloat.mlir), with undefined behaviour fatal, e.g.
+//   c++ -std=c++20 -O2 -g -I/opt/homebrew/include -fsanitize=address,undefined -fno-sanitize-recover=undefined scripts/confix-check.cc \
+//     build/lib/lowered/JsonRead.o build/lib/lowered/JsonError.o build/lib/lowered/JsonFloat.o -o build/confix-check
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 // and run it with optional counts: confix-check [random documents (200000)] [max length of a string (6)] [max tokens (5)] [dir...]
 // or with --emit DIR N to write N random documents and mutations of them to DIR, for a run of two evaluators over the same texts.
 
@@ -37,6 +63,8 @@
 #include <unistd.h>
 #include <csignal>
 #include <deque>
+#include <map>
+#include <nlohmann/json.hpp>
 #include <vector>
 
 using std::string;
@@ -50,7 +78,7 @@ static void report(const string &input, const string &want, const string &got, c
     if (c >= 0x20 && c < 0x7f && c != '\\') shown += char(c);
     else { std::snprintf(b, sizeof b, "\\x%02x", c); shown += b; }
   }
-  std::printf("MISMATCH (%s) on [%s]\n  old: %s\n  new: %s\n", what, shown.c_str(), want.c_str(), got.c_str());
+  std::printf("MISMATCH (%s) on [%s]\n  nix:   %s\n  mlnix: %s\n", what, shown.c_str(), want.c_str(), got.c_str());
 }
 
 static string quote(const string &s) {
@@ -74,171 +102,53 @@ static string shownNul(const string &decoded) {
 }
 
 //===----------------------------------------------------------------------===//
-// The oracle: the reader that was in Formats.cpp, with a dump for the values it made
+// The oracle: nlohmann's sax_parse with Nix's JSONSax, its values dumped as dump() below writes the new reader's
 //===----------------------------------------------------------------------===//
 
 struct Fail { string msg; };
-struct Old {
-  std::string_view s;
-  size_t p = 0;
-  [[noreturn]] void fail(const char *what) { throw Fail{"col " + std::to_string(p + 1) + ": " + what}; }
-  void ws() { while (p < s.size() && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r')) p++; }
-  static void utf8(string &out, uint32_t cp) {
-    if (cp < 0x80) out += char(cp);
-    else if (cp < 0x800) { out += char(0xC0 | (cp >> 6)); out += char(0x80 | (cp & 0x3F)); }
-    else if (cp < 0x10000) { out += char(0xE0 | (cp >> 12)); out += char(0x80 | ((cp >> 6) & 0x3F)); out += char(0x80 | (cp & 0x3F)); }
-    else { out += char(0xF0 | (cp >> 18)); out += char(0x80 | ((cp >> 12) & 0x3F)); out += char(0x80 | ((cp >> 6) & 0x3F)); out += char(0x80 | (cp & 0x3F)); }
+static void noNul(const std::string &s) { if (s.find('\0') != string::npos) throw Fail{"nul " + shownNul(s)}; }
+struct Sax : nlohmann::json_sax<nlohmann::json> {
+  struct Open { bool object; std::map<std::string, std::string> members; std::vector<std::string> elems; std::string key; };
+  std::vector<Open> open;
+  std::string root;
+  bool put(std::string v) {
+    if (open.empty()) root = std::move(v);
+    else if (open.back().object) open.back().members.insert_or_assign(open.back().key, std::move(v)); // the last of equal keys
+    else open.back().elems.push_back(std::move(v));
+    return true;
   }
-  uint32_t hex4() {
-    if (p + 4 > s.size()) fail("invalid string: '\\u' must be followed by 4 hex digits");
-    uint32_t v = 0;
-    for (int i = 0; i < 4; i++) {
-      char c = s[p++];
-      v <<= 4;
-      if (c >= '0' && c <= '9') v |= c - '0';
-      else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
-      else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
-      else fail("invalid string: '\\u' must be followed by 4 hex digits");
-    }
-    return v;
+  bool null() override { return put("null"); }
+  bool boolean(bool b) override { return put(b ? "true" : "false"); }
+  bool number_integer(number_integer_t v) override { return put("i" + std::to_string(v)); }
+  bool number_unsigned(number_unsigned_t v) override {
+    if (v > uint64_t(INT64_MAX)) throw Fail{"unsigned " + std::to_string(v)};
+    return put("i" + std::to_string(int64_t(v)));
   }
-  string stringRaw() {
-    p++;
-    string out;
-    while (true) {
-      if (p >= s.size()) fail("invalid string: missing closing quote");
-      char c = s[p++];
-      if (c == '"') break;
-      if ((unsigned char)c < 0x20) fail("invalid string: control character must be escaped");
-      if (c != '\\') { out += c; continue; }
-      if (p >= s.size()) fail("invalid string");
-      char e = s[p++];
-      switch (e) {
-      case '"': out += '"'; break;
-      case '\\': out += '\\'; break;
-      case '/': out += '/'; break;
-      case 'b': out += '\b'; break;
-      case 'f': out += '\f'; break;
-      case 'n': out += '\n'; break;
-      case 'r': out += '\r'; break;
-      case 't': out += '\t'; break;
-      case 'u': {
-        uint32_t cp = hex4();
-        if (cp >= 0xD800 && cp <= 0xDBFF) {
-          if (p + 2 <= s.size() && s[p] == '\\' && s[p + 1] == 'u') {
-            p += 2;
-            uint32_t lo = hex4();
-            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-          } else fail("invalid string: surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF");
-        }
-        utf8(out, cp);
-        break;
-      }
-      default: fail("invalid string: forbidden character after backslash");
-      }
-    }
-    return out;
+  bool number_float(number_float_t v, const string_t &) override { return put(number(v)); }
+  bool string(string_t &s) override { noNul(s); return put(quote(s)); }
+  bool binary(binary_t &) override { return false; }
+  bool start_object(std::size_t) override { open.push_back({true}); return true; }
+  bool key(string_t &k) override { noNul(k); open.back().key = k; return true; }
+  bool end_object() override {
+    std::string r = "{";
+    for (auto &[k, v] : open.back().members) r += (r.size() > 1 ? "," : "") + quote(k) + ":" + v;
+    open.pop_back();
+    return put(r + "}");
   }
-  string str() {
-    string r = stringRaw();
-    if (r.find('\0') != string::npos) throw Fail{"nul " + shownNul(r)};
-    return r;
+  bool start_array(std::size_t) override { open.push_back({false}); return true; }
+  bool end_array() override {
+    std::string r = "[";
+    for (auto &e : open.back().elems) r += (r.size() > 1 ? "," : "") + e;
+    open.pop_back();
+    return put(r + "]");
   }
-  static string object(std::vector<std::pair<string, string>> kv) {
-    std::stable_sort(kv.begin(), kv.end(), [](auto &a, auto &b) { return a.first < b.first; });
-    string r = "{";
-    bool first = true;
-    for (size_t i = 0; i < kv.size(); i++) {
-      if (i + 1 < kv.size() && kv[i].first == kv[i + 1].first) continue; // of equal keys the last in the text wins
-      if (!first) r += ",";
-      first = false;
-      r += quote(kv[i].first) + ":" + kv[i].second;
-    }
-    return r + "}";
-  }
-  string value() {
-    ws();
-    if (p >= s.size()) fail("unexpected end of input; expected '[', '{', or a literal");
-    char c = s[p];
-    if (c == '{') {
-      p++;
-      std::vector<std::pair<string, string>> kv;
-      ws();
-      if (p < s.size() && s[p] == '}') { p++; return "{}"; }
-      while (true) {
-        ws();
-        if (p >= s.size() || s[p] != '"') fail("invalid literal; expected string literal");
-        string k = str();
-        ws();
-        if (p >= s.size() || s[p] != ':') fail("syntax error; expected ':'");
-        p++;
-        string e = value();
-        kv.emplace_back(k, e);
-        ws();
-        if (p < s.size() && s[p] == ',') { p++; continue; }
-        if (p < s.size() && s[p] == '}') { p++; break; }
-        fail("syntax error; expected '}'");
-      }
-      return object(kv);
-    }
-    if (c == '[') {
-      p++;
-      string r = "[";
-      ws();
-      if (p < s.size() && s[p] == ']') { p++; return "[]"; }
-      bool first = true;
-      while (true) {
-        string e = value();
-        r += (first ? "" : ",") + e;
-        first = false;
-        ws();
-        if (p < s.size() && s[p] == ',') { p++; continue; }
-        if (p < s.size() && s[p] == ']') { p++; break; }
-        fail("syntax error; expected ']'");
-      }
-      return r + "]";
-    }
-    if (c == '"') return quote(str());
-    if (s.substr(p, 4) == "true") { p += 4; return "true"; }
-    if (s.substr(p, 5) == "false") { p += 5; return "false"; }
-    if (s.substr(p, 4) == "null") { p += 4; return "null"; }
-    if (c == '-' || (c >= '0' && c <= '9')) {
-      size_t start = p;
-      if (s[p] == '-') p++;
-      bool isFloat = false;
-      while (p < s.size() && s[p] >= '0' && s[p] <= '9') p++;
-      if (p < s.size() && s[p] == '.') { isFloat = true; p++; while (p < s.size() && s[p] >= '0' && s[p] <= '9') p++; }
-      if (p < s.size() && (s[p] == 'e' || s[p] == 'E')) {
-        isFloat = true;
-        p++;
-        if (p < s.size() && (s[p] == '+' || s[p] == '-')) p++;
-        while (p < s.size() && s[p] >= '0' && s[p] <= '9') p++;
-      }
-      string num(s.substr(start, p - start));
-      if (!isFloat) {
-        errno = 0;
-        if (num[0] == '-') {
-          long long v = std::strtoll(num.c_str(), nullptr, 10);
-          if (errno == ERANGE) return number(std::strtod(num.c_str(), nullptr));
-          return "i" + std::to_string(v);
-        }
-        unsigned long long v = std::strtoull(num.c_str(), nullptr, 10);
-        if (errno == ERANGE) return number(std::strtod(num.c_str(), nullptr));
-        if (v > (unsigned long long)INT64_MAX) throw Fail{"unsigned " + num};
-        return "i" + std::to_string((long long)v);
-      }
-      return number(std::strtod(num.c_str(), nullptr));
-    }
-    fail("invalid literal");
-  }
+  bool parse_error(std::size_t, const std::string &, const nlohmann::detail::exception &e) override { throw Fail{e.what()}; }
 };
-static string oldRead(const string &text) {
+static string nixRead(const string &text) {
   try {
-    Old o{text};
-    string r = o.value();
-    o.ws();
-    if (o.p != text.size()) o.fail("syntax error while parsing value - unexpected trailing content; expected end of input");
-    return r;
+    Sax sax;
+    nlohmann::json::sax_parse(text, &sax);
+    return sax.root;
   } catch (Fail &f) { return "ERROR " + f.msg; }
 }
 
@@ -303,7 +213,22 @@ extern "C" {
 int32_t confix_scan_checked(uint64_t *rec, MEMREF, MEMREF, MEMREF, MEMREF, MEMREF); // the record (src, n, at, end), the count, a box a column
 int32_t nixev_json_read(uint64_t *rec, EvalState *st, Value *root);
 uint64_t nixev_json_decode(const char *s, uint64_t from, uint64_t to, char *into, int64_t shown);
+<<<<<<< HEAD
 const char *nixev_json_what(int64_t fault, uint64_t *len);
+||||||| fc2924b
+const char *nixev_json_what(int64_t fault, uint64_t *len);
+void nixev_json_grow(Rec *r, int64_t stack) {
+  r->grows++;
+  stack ? r->size(r->w[3], 2 * r->w[11]) : r->size(2 * r->w[3], r->w[11]);
+}
+=======
+uint64_t nixev_json_error(const char *src, uint64_t n, char *into, uint64_t cap);
+int64_t nixstore_ts_jsonfloat(double d, char *into); // JsonFloat.mlir: toJSON's float
+void nixev_json_grow(Rec *r, int64_t stack) {
+  r->grows++;
+  stack ? r->size(r->w[3], 2 * r->w[11]) : r->size(2 * r->w[3], r->w[11]);
+}
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 Value *nixev_json_value(EvalState *st) { return &st->values.emplace_back(); }
 void nixev_json_string(EvalState *st, Value *v, const char *p, uint64_t n) {
   st->strings.emplace_back(p, n);
@@ -351,7 +276,8 @@ static string spanLaw(const char *s, Tag t, uint32_t from, uint32_t to) {
   case String: return to > from && s[from] == '"' && s[to] == '"' ? "" : "a string not from quote to quote";
   case Object: return s[from] == '{' && s[to] == '}' ? "" : "an object not from brace to brace";
   case Array: return s[from] == '[' && s[to] == ']' ? "" : "an array not from bracket to bracket";
-  case Long: // an optional minus and digits (a lone minus is a Long that reads 0, as it did)
+  case Long: // an optional minus and digits
+    if (to < from + (s[from] == '-')) return "a long with no digit";
     for (uint32_t i = from + (s[from] == '-'); i <= to; i++)
       if (s[i] < '0' || s[i] > '9') return "a long with a byte that is not a digit";
     return "";
@@ -404,11 +330,21 @@ static const char *fenced(const string &text) {
   std::memcpy(at, text.data(), text.size());
   return at;
 }
+<<<<<<< HEAD
 static int32_t scan(const char *s, uint64_t size, Index &ix) {
   uint64_t r[4] = {uint64_t(s), size};
   return confix_scan_checked(r, CELLS(&ix.n), CELLS(&ix.open.dir), CELLS(&ix.close.dir), CELLS(&ix.tag.dir), CELLS(&ix.up.dir));
 }
 static string newRead(const string &text) {
+||||||| fc2924b
+static long long grown = 0;
+static string newRead(const string &text) {
+=======
+static long long grown = 0;
+// As the bridge (Formats.cpp parseJSON) reads: a UTF-8 BOM skipped, the words of a syntax fault JsonError.mlir's over the whole text.
+static string newRead(const string &whole) {
+  const string text = whole.starts_with("\xEF\xBB\xBF") ? whole.substr(3) : whole;
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
   uint32_t size = uint32_t(text.size());
   const char *s = fenced(text);
   uint64_t r[4] = {uint64_t(s), size};
@@ -422,25 +358,28 @@ static string newRead(const string &text) {
     k.resize(nixev_json_decode(s, at, end - 1, k.data(), 1));
     return "ERROR nul " + k;
   }
-  if (f) {
-    uint64_t len;
-    const char *w = nixev_json_what(f, &len);
-    return "ERROR col " + std::to_string(at + 1) + ": " + string(w, len);
+  if (f == 16) return "ERROR [json.exception.out_of_range.406] number overflow parsing '" + string(s + at, end - at) + "'";
+  if (f) { // the words measured, then written, as composite::drainText asks for them
+    string w(nixev_json_error(whole.data(), whole.size(), nullptr, 0), '\0');
+    nixev_json_error(whole.data(), whole.size(), w.data(), w.size());
+    return "ERROR " + w;
   }
   Index ix;
   if (scan(s, size, ix)) return "LAW a text that reads and does not scan";
   if (string l = laws(s, size, ix); !l.empty()) return "LAW " + l;
   return dump(root);
 }
-// A reading that does not end is a mismatch too: the old reader ends on every text, so each new reading gets 10 seconds.
+// A reading that does not end is a mismatch too: Nix's ends on every text, so each new reading gets 10 seconds.
 static const string *reading = nullptr;
 static void stuck(int) {
   report(*reading, "a reading that ends", "a reading still going after 10 s", "reader");
   std::printf("%lld cases, %lld mismatches\n", cases, failures);
   std::_Exit(1);
 }
+// A text with a NUL byte is out of the domain: no Nix string holds one (readFile refuses such a file), and nlohmann takes a NUL as the end.
 static void both(const string &text) {
-  string a = oldRead(text);
+  if (text.find('\0') != string::npos) return;
+  string a = nixRead(text);
   reading = &text;
   signal(SIGALRM, stuck);
   alarm(10);
@@ -522,7 +461,8 @@ static string mutate(string t) {
 }
 
 // Every escape: each code point four hex digits spell (the digits in both cases), and each low half after a high surrogate, over its whole
-// range for the ends and the middle of the high ones, so the arithmetic of a pair is held to the old reader's at every value.
+// range for the ends and the middle of the high ones, so the arithmetic of a pair (and the refusal of a half alone) is held to Nix's at
+// every value.
 static void escapes() {
   char b[64];
   for (uint32_t cp = 0; cp <= 0xFFFF; cp++) {
@@ -619,6 +559,20 @@ static int emit(const char *dir, int count) {
   return 0;
 }
 
+// toJSON's float (lowered/nixstore/JsonFloat.mlir) against nlohmann's dump, which Nix's printValueAsJSON writes: doubles of every
+// kind (random bits: subnormals, the largest, both signs, NaN and the infinities) and the short decimals m e k people write.
+static void floats(long count) {
+  auto one = [&](double d) {
+    char into[64];
+    string got(into, size_t(nixstore_ts_jsonfloat(d, into))), want = nlohmann::json(d).dump();
+    if (++cases, got != want) report(number(d), want, got, "toJSON's float");
+  };
+  for (long i = 0; i < count; i++) { uint64_t b = rng(); double d; std::memcpy(&d, &b, 8); one(d); }
+  char t[32];
+  for (int m = 1; m <= 999; m++)
+    for (int k = -330; k <= 310; k++) one((std::snprintf(t, sizeof t, "%de%d", m, k), std::strtod(t, nullptr)));
+}
+
 int main(int argc, char **argv) {
   if (argc == 4 && !std::strcmp(argv[1], "--emit")) return emit(argv[2], std::atoi(argv[3]));
   int randoms = argc > 1 ? std::atoi(argv[1]) : 200000, maxChars = argc > 2 ? std::atoi(argv[2]) : 6, maxTokens = argc > 3 ? std::atoi(argv[3]) : 5;
@@ -650,7 +604,16 @@ int main(int argc, char **argv) {
   int nfiles = 0;
   for (int i = 4; i < argc; i++) files(argv[i], nfiles);
   if (nfiles) std::printf("%d files\n", nfiles);
+<<<<<<< HEAD
   // A document nested a million deep: the open containers are rows of the index, and the values are made in one walk, not on the machine's stack.
+||||||| fc2924b
+  // A document nested a million deep: the scan keeps its own stack and the values are made in one walk, not on the machine's stack.
+=======
+  before = cases;
+  floats(10L * randoms);
+  std::printf("%lld cases of toJSON's float (random doubles, and m e k for m to 999, k from -330 to 310)\n", cases - before);
+  // A document nested a million deep: the scan keeps its own stack and the values are made in one walk, not on the machine's stack.
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
   {
     string deep = string(1000000, '[') + "1" + string(1000000, ']');
     uint64_t r[4] = {uint64_t(deep.data()), deep.size()};

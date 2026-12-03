@@ -57,11 +57,9 @@ extern "C" size_t nixev_ts_escape(const char *p, size_t n, char *into, size_t ca
 namespace {
 struct CallDepth {
   unsigned &d;
-  CallDepth(EvalState &st, PosPtr pos) : d(st.callDepth) {
-    if (++d > st.settings.maxCallDepth) {
-      --d;
-      throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
-    }
+  CallDepth(EvalState &st, PosPtr pos) : d(st.callDepth) { // Nix's addCallDepth: the depth compared before it counts
+    if (d > st.settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
+    ++d;
   }
   ~CallDepth() { --d; }
 };
@@ -461,7 +459,7 @@ void EvalState::printValueAsJSON(JsonOut &out, Value &v, bool strict, NixStringC
     out.put("null");
     break;
   default:
-    throw EvalError(composite::cat("cannot convert ", showType(v), " to JSON"), pos);
+    throw EvalError(composite::cat("cannot convert ", showType(v), " to JSON"), determinePos(v, pos));
   }
 =======
 // A value's JSON is lowered/nixeval/JsonWrite.mlir, whole: the walk (the depth guard, when a cell is forced, a set's
@@ -682,7 +680,7 @@ void EvalState::printValueAsJSON(JsonOut &out, Value &v, bool strict, NixStringC
 extern "C" {
 int32_t nixev_json_read(uint64_t *rec, EvalState *st, Value *root);
 uint64_t nixev_json_decode(const char *s, uint64_t from, uint64_t to, char *into, int64_t shown);
-const char *nixev_json_what(int64_t fault, uint64_t *len);
+uint64_t nixev_json_error(const char *src, uint64_t n, char *into, uint64_t cap); // JsonError.mlir: nlohmann's words
 Value *nixev_json_value(EvalState *st) { return st->allocValue(); }
 void nixev_json_string(EvalState *st, Value *v, const char *p, uint64_t n) { st->mkString(*v, std::string_view(p, n)); }
 void nixev_json_attrs(EvalState *st, Value *v, const composite::Chars *keys, Value **vals, uint64_t n) {
@@ -692,24 +690,46 @@ void nixev_json_attrs(EvalState *st, Value *v, const composite::Chars *keys, Val
 }
 }
 
+<<<<<<< HEAD
 void parseJSON(EvalState &state, std::string_view json, Value &v) {
   if (json.size() >= 0xFFFFFFFFull) throw EvalError("a JSON text of 4 GiB or more is not supported");
   uint64_t r[4] = {uint64_t(json.data()), json.size()};
   int32_t fault = nixev_json_read(r, &state, &v);
+||||||| fc2924b
+void parseJSON(EvalState &state, std::string_view json, Value &v) {
+  if (json.size() >= 0xFFFFFFFFull) throw EvalError("a JSON text of 4 GiB or more is not supported");
+  JsonRec r;
+  r.w[0] = uint64_t(json.data()), r.w[1] = json.size();
+  r.size(json.size() / 8 + 16, 16);
+  int32_t fault = nixev_json_read(&r, &state, &v);
+=======
+// fromJSON's reader: its one caller is the builtin below.
+static void parseJSON(EvalState &state, std::string_view text, Value &v) {
+  if (text.size() >= 0xFFFFFFFFull) throw EvalError("a JSON text of 4 GiB or more is not supported");
+  std::string_view json = text.starts_with("\xEF\xBB\xBF") ? text.substr(3) : text; // nlohmann's lexer skips a UTF-8 BOM
+  JsonRec r;
+  r.w[0] = uint64_t(json.data()), r.w[1] = json.size();
+  r.size(json.size() / 8 + 16, 16);
+  int32_t fault = nixev_json_read(&r, &state, &v);
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
   if (!fault) return;
+<<<<<<< HEAD
   // The words of the reader that took JSON before the index did; the column is where the reading had got to, plus one.
   uint32_t at = uint32_t(r[2]), end = uint32_t(r[3]);
+||||||| fc2924b
+  // The words of the reader that took JSON before the index did; the column is where the reading had got to, plus one.
+  uint32_t at = uint32_t(r.w[14]), end = uint32_t(r.w[15]);
+=======
+  uint32_t at = uint32_t(r.w[14]), end = uint32_t(r.w[15]);
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
   if (fault == 14) throw EvalError(composite::cat("unsigned json number ", json.substr(at, end - at), " outside of Nix integer range"));
-  if (fault == 15) {
-    composite::Text shown; // a NUL shown as U+2400 SYMBOL FOR NULL
-    shown.resize(end - at);
-    shown.truncate(uint32_t(nixev_json_decode(json.data(), at, end - 1, shown.begin(), 1)));
-    throw EvalError(composite::cat("input string '", shown, "' cannot be represented as Nix string because it contains null bytes"));
-  }
-  uint64_t len;
-  const char *what = nixev_json_what(fault, &len);
-  throw EvalError(composite::cat("[json.exception.parse_error.101] parse error at line 1, column ", size_t(at) + 1,
-                                 ": syntax error while parsing value - ", std::string_view(what, len)));
+  if (fault == 15) // the string's escapes read, NULs and all, for Nix's forceNoNullByte message
+    throw EvalError(nixfe::nullByteMessage(composite::written(end - at, [&](char *p, size_t) { return nixev_json_decode(json.data(), at, end - 1, p, 0); })));
+  // nlohmann's words, which its parse_error builds from state the reader does not keep: the text read again (JsonError.mlir),
+  // once for the words' size and once to write them (they hold the token read last, which can be most of the text)
+  throw EvalError(fault == 16 ? composite::cat("[json.exception.out_of_range.406] number overflow parsing '", json.substr(at, end - at), "'")
+                              : composite::drainText([&](char *p, int64_t n) { return nixev_json_error(text.data(), text.size(), p, uint64_t(n)); }))
+      .addTrace(nullptr, "while decoding a JSON string"); // Nix's fromJSON traces its parser's errors alone (JSONParseError)
 }
 
 //===----------------------------------------------------------------------===//
@@ -731,11 +751,12 @@ struct XmlWalk {
 };
 } // namespace
 extern "C" {
-void nixev_ts_xml_walk(XmlWalk *x, Value *v, int32_t strict, int32_t location);
+void nixev_ts_xml_walk(XmlWalk *x, Value *v, int32_t strict, int32_t location, int64_t room);
 int64_t nixev_ts_xml_text(const int64_t *rows, int64_t n, char *into, int64_t cap);
 int64_t *nixev_xw_row(XmlWalk *x) { x->rows.resize(x->rows.size() + 20); return x->rows.end() - 20; }
 int64_t *nixev_xw_cells(XmlWalk *x, int64_t n) { return x->cells[x->cells.append(composite::MutableSeries<int64_t>(size_t(n)))].data(); }
 void nixev_xw_force(XmlWalk *x, Value *v, PosPtr pos) { x->st.forceValue(*v, pos); }
+[[noreturn]] void nixev_xw_deep(XmlWalk *x, PosPtr pos) { throw StackOverflowError("stack overflow; max-call-depth exceeded", pos); }
 void nixev_xw_ctx(XmlWalk *x, Value *v) { x->st.copyContext(*v, x->ctx); }
 int32_t nixev_xw_isdrv(XmlWalk *x, Value *v) { return x->st.isDerivation(*v); }
 Value *nixev_xw_drvattr(XmlWalk *x, Value *v, int64_t out, int32_t strict) {
@@ -748,7 +769,8 @@ const char *nixev_xw_sym(XmlWalk *x, uint32_t s, int64_t *n) { llvm::StringRef r
 PosPtr nixev_xw_apos(XmlWalk *x, const Attr *a) { return x->st.positionOf(*a); }
 int32_t nixev_xw_pos(XmlWalk *x, PosPtr pos, int64_t *out) {
   auto loc = nd::decodePos(pos);
-  if (loc) out[0] = int64_t(loc->file.data()), out[1] = int64_t(loc->file.size()), out[2] = loc->line, out[3] = loc->col;
+  std::string_view f = loc ? dataFile(loc->file) : std::string_view();
+  if (loc) out[0] = int64_t(f.data()), out[1] = int64_t(f.size()), out[2] = loc->line, out[3] = loc->col;
   return loc.has_value();
 }
 const char *nixev_xw_float(XmlWalk *x, Value *v, int64_t *n) {
@@ -760,9 +782,8 @@ const char *nixev_xw_float(XmlWalk *x, Value *v, int64_t *n) {
 void nixev_xw_lambda(XmlWalk *x, Value *v, int64_t *rec) {
   auto lam = cast<nd::LambdaOp>(v->thunk.node->def);
   auto arg = lam.getArgName();
-  int64_t r[6] = {int64_t(nd::posOfOp(lam)), lam.getFormals() ? 1 : 0, arg ? int64_t(arg->data()) : 0, arg ? int64_t(arg->size()) : -1,
-                  lam.getEllipsis() ? 1 : 0, lam.getFormals() ? int64_t(ArrayAttr(*lam.getFormals()).size()) : 0};
-  for (int64_t k = 0; k < 6; k++) rec[k] = r[k];
+  rec[0] = int64_t(nd::posOfOp(lam)), rec[1] = lam.getFormals() ? 1 : 0, rec[2] = arg ? int64_t(arg->data()) : 0, rec[3] = arg ? int64_t(arg->size()) : -1;
+  rec[4] = lam.getEllipsis() ? 1 : 0, rec[5] = lam.getFormals() ? int64_t(ArrayAttr(*lam.getFormals()).size()) : 0;
 }
 // The formals' windows: the bridge's buffer for n formals (two words each), and formal j's name written into it.
 int64_t *nixev_xw_names(XmlWalk *x, int64_t n) {
@@ -777,18 +798,21 @@ void nixev_xw_formal(Value *v, int64_t j, int64_t *win) {
 }
 static_assert(sizeof(llvm::StringRef) == 16 && sizeof(Attr) == 16 && offsetof(Bindings, attrs) == 16); // as XmlWalk.mlir reads them
 
-// The rows filled before an error are drained too: mlnix eval --xml shows the part written before it.
+// The rows filled before an error are drained too, with a close row for every element still open (Nix's XMLWriter closes
+// them as it is destroyed): mlnix eval --xml shows the part written before it, well formed.
 void EvalState::printValueAsXML(composite::Text &out, Value &v, bool strict, bool location, NixStringContext &ctx) {
   out.put("<?xml version='1.0' encoding='utf-8'?>\n");
   XmlWalk x{*this, ctx, {}, {}, {}, {}, {}};
-  auto drain = [&] {
-    size_t at = out.size(), total = size_t(nixev_ts_xml_text(x.rows.data(), x.rows.size() / 20, nullptr, 0));
-    out.resize(at + total);
-    nixev_ts_xml_text(x.rows.data(), x.rows.size() / 20, out.begin() + at, int64_t(total));
-  };
+  auto drain = [&] { composite::drainInto(out, [&](char *p, int64_t n) { return nixev_ts_xml_text(x.rows.data(), x.rows.size() / 20, p, n); }); };
   try {
-    nixev_ts_xml_walk(&x, &v, strict, location);
+    nixev_ts_xml_walk(&x, &v, strict, location, int64_t(settings.maxCallDepth) - int64_t(callDepth) + 1); // Nix's addCallDepth per value
   } catch (...) {
+    composite::MutableSeries<int64_t> open; // the rows of the elements still open, innermost last: each gets its close row
+    for (size_t r = 0; r < x.rows.size(); r += 20) x.rows[r] == 0 ? void(open.append(int64_t(r))) : x.rows[r] == 1 ? open.dropLast() : void();
+    for (size_t k = open.size(); k-- > 0;) { // the row is made first: it may move x.rows
+      int64_t *c = nixev_xw_row(&x), o = open[k];
+      for (int i = 0; i < 20; i++) c[i] = i == 0 ? 1 : i < 4 ? x.rows[size_t(o) + i] : -1; // a close, no attributes
+    }
     drain();
     throw;
   }
@@ -807,19 +831,13 @@ void EvalState::printValueAsXML(composite::Text &out, Value &v, bool strict, boo
 extern "C" int32_t nixev_ts_toml_scan(int64_t *rec);
 extern "C" int64_t nixev_ts_toml_msg(int64_t code, int64_t line, const char *w, int64_t wn, char *into, int64_t cap);
 extern "C" Value *nixev_ts_toml_value(void *tt, void *node); // TomlTables.mlir: the set made from a node
+extern "C" uint64_t nixev_te_error(const char *src, uint64_t n, char *into, uint64_t cap); // TomlError.mlir: toml11's words
 namespace {
-[[noreturn]] void tomlFail(int64_t code, int64_t line, std::string_view w) {
-  composite::Text m;
-  m.resize(200 + w.size());
-  m.truncate(size_t(nixev_ts_toml_msg(code, line, w.data(), int64_t(w.size()), m.begin(), int64_t(m.size()))));
-  throw EvalError(composite::mv(m));
-}
-
 // A node of the document's tables: kind @0 (0 table, 1 array of tables, 2 leaf), defined @8, leaf @16 are read by
 // TomlTables.mlir, so they come first.  A table's rows are composite::TextTable's (key bytes, length, node: 24 bytes).
 struct TomlNode {
   int64_t kind = 0;
-  int64_t defined = 0;                        // named by a [header]
+  int64_t defined = 0;                        // 1 named by a [header], 2 made by a dotted key (TomlTables.mlir)
   Value *leaf = nullptr;
   composite::TextTable<TomlNode *> table;     // by key; no order (the set is sorted when built)
   composite::MutableSeries<TomlNode *> array; // the nodes are the parser's
@@ -849,8 +867,11 @@ int64_t nixev_tt_nkids(TomlNode *n) { return int64_t(n->array.size()); }
 TomlNode **nixev_tt_kids(TomlNode *n) { return n->array.data(); }
 int64_t nixev_tt_nrows(TomlNode *n) { return int64_t(n->table.size()); }
 composite::TextTable<TomlNode *>::Row *nixev_tt_rows(TomlNode *n) { return n->table.begin(); }
+// an error, thrown: the scan's and the tables' codes (TomlScan.mlir's message words); a key or a string with a NUL (9,
+// 20) is Nix's forceNoNullByte under toml's error
 [[noreturn]] void nixev_tt_fail(int64_t code, int64_t line, const char *p, int64_t n) {
-  tomlFail(code, line, std::string_view(p, size_t(n)));
+  if (code == 9 || code == 20) throw EvalError(composite::cat("while parsing TOML: error: ", nixfe::nullByteMessage({p, size_t(n)})));
+  throw EvalError(composite::written(200 + size_t(n), [&](char *q, size_t m) { return nixev_ts_toml_msg(code, line, p, n, q, int64_t(m)); }));
 }
 Value *nixev_tt_value(TomlParser *P, int64_t kind, const char *p, int64_t a) {
   EvalState &st = P->st;
@@ -860,7 +881,7 @@ Value *nixev_tt_value(TomlParser *P, int64_t kind, const char *p, int64_t a) {
   case 3: { Value *v = st.allocValue(); st.mkFloat(*v, __builtin_bit_cast(double, a)); return v; }
   case 4: return a ? &st.vTrue : &st.vFalse;
   default: { // 5: a date or time, as the attribute set { _type = "timestamp"; value = ...; }
-    if (!P->timestamps) tomlFail(32, 0, {});
+    if (!P->timestamps) nixev_tt_fail(32, 0, nullptr, 0);
     Value *v = st.allocValue();
     EvalState::BindingsBuilder bb(st);
     st.mkString(bb.alloc("_type"), "timestamp");
@@ -904,7 +925,13 @@ static void parseTOML(TomlParser &P, std::string_view s, Value &out) {
   int64_t tt[9] = {int64_t(&P), int64_t(frames.data()), 1, int64_t(elems.data()), 0, int64_t(keys.data()), 0, 1,
                    int64_t(&P.root)};
   int64_t rec[16] = {int64_t(s.data()), int64_t(s.size()), int64_t(tt), int64_t(stack.data()), int64_t(dec.data()), 0, 1};
-  if (int32_t code = nixev_ts_toml_scan(rec)) tomlFail(code, rec[6], std::string_view((const char *)rec[9], size_t(rec[10])));
+  try { // toml11 parses before Nix's visitor runs: a refusal is in toml11's words (TomlError.mlir) when it has them
+    if (int32_t code = nixev_ts_toml_scan(rec)) nixev_tt_fail(code, rec[6], (const char *)rec[9], rec[10]);
+  } catch (EvalError &) {
+    if (composite::Text w = composite::drainText([&](char *q, size_t m) { return nixev_te_error(s.data(), s.size(), q, m); }); !w.empty())
+      throw EvalError(composite::cat("while parsing TOML: ", w));
+    throw;
+  }
   out = *nixev_ts_toml_value(tt, &P.root);
 }
 
@@ -919,39 +946,29 @@ bool tomlTimestamps = false;
 //===----------------------------------------------------------------------===//
 
 // The text algebra of both (percent-decoding and -encoding with their keep sets, the query's split and SortedMap order,
-// isHexRev, putFlakeAttr's typing, the reference-type classification and the unparsed text) is
-// lowered/nixeval/FlakeRefOps.mlir.  These bridges keep the forcing, the throws' wording, the values (BindingsBuilder,
-// mkString/mkInt/mkBool) and canonPath against the working directory (a callback); the entries write into room sized here.
+// isHexRev, putFlakeAttr's typing, Nix's classification of a reference with its refusals' words, and the unparsed text) is
+// lowered/nixeval/FlakeRefOps.mlir.  These bridges keep the forcing, the throws, the values (BindingsBuilder,
+// mkString/mkInt/mkBool); the entries write into room sized here.
 extern "C" {
-int64_t nixev_ts_flake_parse(void *ctx, const char *p, int64_t n, char *out, int64_t cap, int64_t *recs);
+int64_t nixev_ts_flake_parse(const char *p, int64_t n, char *out, int64_t cap, int64_t *recs);
 int64_t nixev_ts_flake_unparse(const int64_t *ents, int64_t n, char *into, int64_t cap);
-const char *nixev_flake_canon(composite::Text *t, const char *p, int64_t n, int64_t *len) {
-  char buf[PATH_MAX];
-  *t = nixfe::canonPath(composite::cat(getcwd(buf, sizeof buf) ? buf : "/", '/', std::string_view(p, size_t(n))));
-  *len = int64_t(t->size());
-  return t->begin();
-}
 }
 
-// Records of 6 i64 (name offset, length, value offset, length, kind 0 string / 1 int / 2 bool, the int or bool) over
-// the bytes in `out`; the entry asks for more room with -(need) - 2 and reports a bad github-like reference with -1.
+// Records of 6 i64 (name offset, length, value offset, length, kind 0 string / 1 int / 2 bool / 3 a query part Nix warns
+// of, its name a window of the reference; the int or bool) over the bytes in `out`; the entry asks for more room with
+// -(need) - 2 and refuses a reference with -1, its words in `out`.
 static void parseFlakeRef(EvalState &st, std::string_view ref, Value &v, PosPtr pos) {
-  composite::Text out, canon;
-  composite::MutableSeries<int64_t> recs;
-  recs.resize((ref.size() + 8) * 6);
+  composite::Text out;
+  composite::MutableSeries<int64_t> recs((ref.size() + 8) * 6);
   int64_t r, cap = 4 * int64_t(ref.size()) + 128;
-  do {
-    out.resize(size_t(cap));
-    r = nixev_ts_flake_parse(&canon, ref.data(), int64_t(ref.size()), out.begin(), cap, recs.data());
-    cap = -r - 2;
-  } while (r < -1);
-  if (r < 0) throw EvalError(composite::cat("'", ref, "' is not a valid URL"), pos);
+  do out.resize(size_t(cap)), r = nixev_ts_flake_parse(ref.data(), int64_t(ref.size()), out.begin(), cap, recs.data()), cap = -r - 2;
+  while (r < -1);
+  if (r < 0) throw EvalError(out.substr(0, size_t(recs[0])), pos);
   EvalState::BindingsBuilder bb(st);
   for (const int64_t *x = recs.data(), *end = x + 6 * r; x != end; x += 6) {
+    if (x[4] == 3) { st.warn(composite::cat("dubious URI query '", ref.substr(size_t(x[0]), size_t(x[1])), "' is missing equal sign '=', ignoring")); continue; } // decodeQuery's
     Value &a = bb.alloc(std::string_view(out.begin() + x[0], size_t(x[1])));
-    if (x[4] == 1) st.mkInt(a, x[5]);
-    else if (x[4] == 2) st.mkBool(a, x[5] != 0);
-    else st.mkString(a, std::string_view(out.begin() + x[2], size_t(x[3])));
+    x[4] == 1 ? st.mkInt(a, x[5]) : x[4] == 2 ? st.mkBool(a, x[5] != 0) : st.mkString(a, std::string_view(out.begin() + x[2], size_t(x[3])));
   }
   st.mkAttrs(v, bb.finish());
 }
@@ -969,20 +986,19 @@ static void flakeRefToString(EvalState &st, Value &arg, Value &v, PosPtr pos) {
     if (x.type == VType::Int && x.integer < 0)
       throw EvalError(composite::cat("negative value given for flake ref attr ", k, ": ", x.integer), pos);
     if (x.type != VType::String && x.type != VType::Int && x.type != VType::Bool)
-      throw EvalError(composite::cat("flake reference attribute sets may only contain integers, Booleans, and strings, but attribute '",
-                                     k, "' is ", EvalState::showType(x)),
-                      pos);
+      throw EvalError(composite::cat("flake reference attribute sets may only contain integers, Booleans, and strings, but attribute '", k, "' is ", EvalState::showType(x)), pos);
     std::string_view s = x.type == VType::String ? x.sv() : std::string_view();
     int64_t kind = x.type == VType::String ? 0 : x.type == VType::Int ? 1 : 2;
-    int64_t row[5] = {(int64_t)k.data(), int64_t(k.size()), (int64_t)s.data(), kind == 0 ? int64_t(s.size()) : kind == 1 ? x.integer : int64_t(x.boolean), kind};
-    for (int64_t w : row) ents.append(w);
+    for (int64_t w : {(int64_t)k.data(), int64_t(k.size()), (int64_t)s.data(), kind == 0 ? int64_t(s.size()) : kind == 1 ? x.integer : int64_t(x.boolean), kind}) ents.append(w);
     cap += 3 * int64_t(k.size() + s.size()) + 45;
   }
   composite::Text res;
   res.resize(size_t(cap));
   int64_t r = nixev_ts_flake_unparse(ents.data(), int64_t(ents.size() / 5), res.begin(), cap);
-  if (r == -1) throw EvalError("attribute 'type' is missing in call to 'fetchTree'", pos);
-  if (r < 0) throw EvalError(composite::cat("unsupported flake reference type '", res.substr(0, size_t(-r - 2)), "'"), pos);
+  if (r == -1) throw EvalError("'type' attribute to specify input scheme is required but not provided", pos); // Input::fromAttrs
+  if (r == -2) // an unsupported scheme's input, as Nix's Input::toURL shows it (attrsToJSON)
+    throw EvalError(composite::cat("cannot show unsupported input '", [&] { JsonOut j; NixStringContext c; return st.printValueAsJSON(j, arg, true, c, false, pos), composite::Text(j.view()); }(), "'"), pos);
+  if (r < 0) throw EvalError(res.substr(0, size_t(-r - 3)), pos); // the scheme's own refusal, Nix's words (FlakeRefOps.mlir's fr_check)
   res.truncate(size_t(r));
   st.mkString(v, res);
 }
@@ -1004,12 +1020,7 @@ void registerFormatBuiltins(EvalState &state) {
   });
   S.addPrimOp("__fromJSON", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto s = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.fromJSON");
-    try {
-      parseJSON(st, s, v);
-    } catch (EvalError &e) {
-      if (!e.pos) e.pos = pos;
-      throw;
-    }
+    parseJSON(st, s, v);
   });
   S.addPrimOp("__toXML", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text xml;
@@ -1020,12 +1031,7 @@ void registerFormatBuiltins(EvalState &state) {
   S.addPrimOp("fromTOML", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto s = st.forceString(*args[0], pos, "while evaluating the argument passed to builtins.fromTOML");
     TomlParser P{st, tomlTimestamps};
-    try {
-      parseTOML(P, s, v);
-    } catch (EvalError &e) {
-      if (!e.pos) e.pos = pos;
-      throw;
-    }
+    parseTOML(P, s, v);
   });
 }
 

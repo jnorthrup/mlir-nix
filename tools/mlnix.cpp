@@ -40,33 +40,17 @@ void lineToStdout(std::string_view line) { nixsys::lineToStdout(line.data(), lin
 /// What the standard library's stoul was: the facet's reading of the digits, and the two exceptions it threw (nothing read; out of range).
 unsigned long toUnsigned(std::string_view v) { return nixsys::stoValue("stoul", nixsys::readUnsigned(v)); }
 
+const char *usageOf = "mlnix"; // whose --help a usage error points to: the Nix command a subcommand stands for
+
 [[noreturn]] void usage(std::string_view msg) {
   composite::Text t;
-  t.put("error: ").put(msg).put("\nTry 'mlnix --help' for more information.\n");
+  t.put("error: ").put(msg).put("\nTry '").put(usageOf).put(" --help' for more information.\n");
   nixsys::toStderr(t.data(), t.size());
   exit(1);
 }
 
-composite::Text defaultSystem() {
-#if defined(__APPLE__)
-#if defined(__aarch64__)
-  return "aarch64-darwin";
-#else
-  return "x86_64-darwin";
-#endif
-#else
-#if defined(__aarch64__)
-  return "aarch64-linux";
-#else
-  return "x86_64-linux";
-#endif
-#endif
-}
-
 composite::Text absPath(std::string_view p) {
-  if (!p.empty() && p[0] == '/') return nixfe::canonPath(p);
-  char buf[PATH_MAX];
-  return nixfe::canonPath(composite::cat(getcwd(buf, sizeof buf) ? buf : "/", '/', p));
+  return nixfe::canonPath(!p.empty() && p[0] == '/' ? composite::Text(p) : composite::cat(nixsys::cwd(), '/', p));
 }
 
 /// The text algebra is lowered/tools/ToolOpts.mlir.  A text entry returns -need-2 when the room is short: size, then drain.
@@ -96,7 +80,7 @@ struct Options {
   composite::MutableSeries<composite::Text> includes;
   bool fromArgs = false, readStdin = false, evalOnly = false, parseOnly = false, strict = false;
   bool json = false, xml = false, raw = false, location = true, findFile = false;
-  bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false, showTrace = false;
+  bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false;
   bool emitMLIR = false, noOpt = false;
   composite::Text outLink = "result", addRoot;
   EvalSettings eval;
@@ -126,8 +110,8 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
     o.attrPaths.append(composite::Text(next()));
   } else if (arg == "-E" || arg == "--expr") {
     o.fromArgs = true;
-  } else if (arg == "--show-trace") {
-    o.eval.showTrace = true;
+  } else if (arg == "--show-trace" || arg == "--no-show-trace") {
+    o.eval.showTrace = arg == "--show-trace";
   } else if (arg == "--trace-verbose") {
     o.eval.traceVerbose = true;
   } else if (arg == "--abort-on-warn") {
@@ -145,8 +129,8 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
       if (w == "pipe-operators") o.eval.pipeOperators = true;
       if (w == "parse-toml-timestamps") nixev::tomlTimestamps = true;
     });
-  } else if (arg == "--option") {
-    std::string_view n = next(), v = next();
+  } else if (arg == "--option" || arg == "--max-call-depth") { // a setting as --option NAME VALUE, or as Nix also takes it
+    std::string_view n = arg == "--option" ? next() : arg.substr(2), v = next();
     if (n == "max-call-depth") o.eval.maxCallDepth = toUnsigned(v);
     else if ((n == "extra-experimental-features" || n == "experimental-features") && v.find("pipe-operators") != std::string_view::npos)
       o.eval.pipeOperators = true;
@@ -188,11 +172,16 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
   }
   return true;
 }
+/// Each argument from start that the common options do not take, as f(a, i) (an option with a value moves i past it).
+template <class F> void eachArg(Options &o, int argc, char **argv, int start, F &&f) {
+  for (int i = start; i < argc; i++)
+    if (std::string_view a = argv[i]; !parseCommon(o, a, i, argc, argv)) f(a, i);
+}
 
 void finishOptions(Options &o) {
   if (o.eval.currentSystem.empty()) {
     const char *sys = getenv("NIX_SYSTEM");
-    o.eval.currentSystem = sys ? composite::Text(sys) : defaultSystem();
+    o.eval.currentSystem = sys ? composite::Text(sys) : composite::Text(MLNIX_SYSTEM); // tools/CMakeLists.txt's, as Nix's SYSTEM
   }
   // NIX_PATH and -I.
   for (const composite::Text &inc : o.includes) {
@@ -233,8 +222,7 @@ void finishOptions(Options &o) {
 
 AutoArgs buildAutoArgs(EvalState &st, const Options &o) {
   AutoArgs res; // a name given twice stands for its last value
-  char buf[PATH_MAX];
-  composite::Text cwd(getcwd(buf, sizeof buf) ? buf : "/");
+  composite::Text cwd = nixsys::cwd();
   auto set = [&](std::string_view n, Value *v) { res.set(n.data(), uint32_t(n.size()), v, [&] { return st.copyString(n); }); };
   for (auto &[n, e] : o.argExprs) set(n, st.evalString(e, cwd, "«string»"));
   for (auto &[n, s] : o.argStrs) {
@@ -343,21 +331,32 @@ composite::Text readStdin() {
   return text;
 }
 
-composite::Text cwdPath() {
-  char buf[PATH_MAX];
-  return composite::Text(getcwd(buf, sizeof buf) ? buf : "/");
-}
 
 /// Locate the file argument (handles <lookup> and directories).
 composite::Text lookupFileArg(EvalState &st, std::string_view s) {
-  if (s.size() > 2 && s.front() == '<' && s.back() == '>') {
-    Value *np = st.baseEnvValue("__nixPath");
-    return st.findFile(*np, s.substr(1, s.size() - 2), nullptr);
-  }
+  if (s.size() > 2 && s.front() == '<' && s.back() == '>')
+    return st.findFile(*st.baseEnvValue("__nixPath"), *st.newString(s.substr(1, s.size() - 2)), nullptr);
   return absPath(s);
 }
 
 int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *store);
+
+/// In a handler: the error being handled, written as the command line writes each kind (with `st`'s sources and traces
+/// for an evaluation's), and the exit status 1.  Any other exception goes on up.
+int reportError(EvalState *st) {
+  try {
+    throw;
+  } catch (nixfe::ParseError &e) {
+    lineToStderr(formatParseError(e));
+  } catch (UsageError &e) { // Nix's handleExceptions: the error, then where to read the usage
+    lineToStderr(composite::cat(formatError(st, e), "\nTry '", usageOf, " --help' for more information."));
+  } catch (EvalError &e) {
+    lineToStderr(formatError(st, e));
+  } catch (nixstore::Error &e) {
+    lineToStderr(composite::cat("error: ", e.what()));
+  }
+  return 1;
+}
 
 int runEvalCommand(Options &o, bool build) {
   finishOptions(o);
@@ -382,15 +381,8 @@ int runEvalCommand(Options &o, bool build) {
   EvalState &st = *stp;
   try {
     return runEvalCommandIn(o, build, st, store);
-  } catch (nixfe::ParseError &e) {
-    lineToStderr(formatParseError(e));
-    return 1;
-  } catch (EvalError &e) {
-    lineToStderr(formatError(&st, e));
-    return 1;
-  } catch (nixstore::Error &e) {
-    lineToStderr(composite::cat("error: ", e.what()));
-    return 1;
+  } catch (...) {
+    return reportError(&st);
   }
 }
 
@@ -434,14 +426,12 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
   // The roots, read and evaluated in turn: stdin, or each --expr text, or each file.
   if (!o.readStdin && !o.fromArgs && o.files.empty()) o.files.append("./default.nix");
   auto rootOf = [&](uint32_t i) -> Value * {
-    if (o.readStdin) return handleParsed(readStdin(), cwdPath(), "«stdin»", "");
+    if (o.readStdin) return handleParsed(readStdin(), nixsys::cwd(), "«stdin»", "");
     std::string_view f = o.files[i];
-    if (o.fromArgs) return handleParsed(composite::Text(f), cwdPath(), "«string»", "");
+    if (o.fromArgs) return handleParsed(composite::Text(f), nixsys::cwd(), "«string»", "");
     composite::Text p = lookupFileArg(st, f);
-    if (o.findFile) {
-      lineToStdout(p);
-      return nullptr;
-    }
+    if (o.findFile) return lineToStdout(p), nullptr;
+    if (p.starts_with("/__corepkgs__/")) return st.evalFile(p); // <nix/...>: an embedded corepkg, no file to read
     composite::Text resolved = st.resolveExprPath(st.realisePath(p, nullptr));
     if (resolved.size() > 5 && resolved.substr(resolved.size() - 5) == ".mlir") return st.evalMLIRFile(resolved, "");
     composite::Text text = nixstore::readFile(resolved);
@@ -531,9 +521,8 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
 
 int cmdInstantiate(int argc, char **argv, int start, bool build) {
   Options o;
-  for (int i = start; i < argc; i++) {
-    std::string_view a = argv[i];
-    if (parseCommon(o, a, i, argc, argv)) continue;
+  usageOf = build ? "nix-build" : "nix-instantiate";
+  eachArg(o, argc, argv, start, [&](auto a, int &i) {
     if (a == "--eval" || a == "--eval-only") o.evalOnly = true;
     else if (a == "--parse" || a == "--parse-only") { o.parseOnly = true; o.evalOnly = true; }
     else if (a == "--emit-mlir") { o.emitMLIR = true; o.evalOnly = true; }
@@ -549,9 +538,9 @@ int cmdInstantiate(int argc, char **argv, int start, bool build) {
     else if (a == "-o" || a == "--out-link") { if (++i >= argc) usage("--out-link requires an argument"); o.outLink = argv[i]; }
     else if (a == "--no-out-link") o.noOutLink = true;
     else if (a == "-") o.readStdin = true;
-    else if (a.size() > 1 && a[0] == '-' && !o.fromArgs) usage(composite::cat("unrecognised flag '", a, "'"));
+    else if (a.size() > 1 && a[0] == '-') usage(composite::cat("unrecognised flag '", a, "'")); // an expression too (-E takes none)
     else o.files.append(composite::Text(a));
-  }
+  });
   if (o.parseOnly && o.files.empty() && !o.fromArgs) o.readStdin = true;
   return runEvalCommand(o, build);
 }
@@ -562,10 +551,9 @@ int cmdStore(int argc, char **argv, int start) {
   std::string_view op;
   composite::MutableSeries<composite::Text> args;
   bool queryRefs = false, queryReqs = false, queryReferrers = false, queryDeriver = false, queryOutputs = false,
-       queryHash = false, querySize = false, includeOutputs = false, printInvalid = false;
-  for (int i = start; i < argc; i++) {
-    std::string_view a = argv[i];
-    if (parseCommon(o, a, i, argc, argv)) continue;
+       queryHash = false, querySize = false, includeOutputs = false;
+  int gcPrint = 0; // --gc --print-dead 1, --print-live 2
+  eachArg(o, argc, argv, start, [&](auto a, int &) {
     if (a == "--add" || a == "--add-fixed" || a == "--realise" || a == "-r" || a == "--query" || a == "-q" ||
         a == "--dump" || a == "--gc" || a == "--delete" || a == "--verify-path" || a == "--print-env" ||
         a == "--restore" || a == "--read-log" || a == "--dump-db" || a == "--verify")
@@ -578,10 +566,10 @@ int cmdStore(int argc, char **argv, int start) {
     else if (a == "--hash") queryHash = true;
     else if (a == "--size") querySize = true;
     else if (a == "--include-outputs") includeOutputs = true;
-    else if (a == "--print-dead" || a == "--print-live") printInvalid = true;
+    else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") {}
     else args.append(composite::Text(a));
-  }
+  });
   finishOptions(o);
   nixstore::Store store(o.store);
   auto toStore = [&](std::string_view p) {
@@ -598,6 +586,7 @@ int cmdStore(int argc, char **argv, int start) {
     }
     return nixstore::toStorePath(store.storeDir(), ap);
   };
+  auto validInfo = [&](const composite::Text &p) { auto i = store.queryPathInfo(p); return i ? i : throw nixstore::Error(composite::cat("path '", p, "' is not valid")); };
   try {
     if (op == "--add") {
       for (auto &a : args) lineToStdout(store.addToStore(nixstore::baseNameOf(absPath(a)), absPath(a)));
@@ -623,9 +612,7 @@ int cmdStore(int argc, char **argv, int start) {
       for (auto &a : args) {
         composite::Text p = toStore(a);
         if (queryRefs) {
-          auto info = store.queryPathInfo(p);
-          if (!info) throw nixstore::Error(composite::cat("path '", p, "' is not valid"));
-          for (auto &r : info->references) out.insert(r);
+          for (auto &r : validInfo(p)->references) out.insert(r);
         } else if (queryReqs) {
           auto c = store.computeFSClosure(nixstore::SortedSet::of(p), includeOutputs);
           out.insert(c.begin(), c.end());
@@ -639,8 +626,7 @@ int cmdStore(int argc, char **argv, int start) {
           const auto &d = store.readDerivation(p);
           for (auto &[n, o2] : d.outputs) ordered.append(o2.path.clone());
         } else if (queryHash || querySize) {
-          auto info = store.queryPathInfo(p);
-          if (!info) throw nixstore::Error(composite::cat("path '", p, "' is not valid"));
+          auto info = validInfo(p);
           ordered.append(queryHash ? info->narHash.to_string(nixstore::HashFormat::Nix32, true)
                                       : composite::str(info->narSize));
         } else {
@@ -656,15 +642,15 @@ int cmdStore(int argc, char **argv, int start) {
       if (args.size() != 1) usage("--restore requires a path");
       nixstore::restorePath(absPath(args[0]), readStdin());
     } else if (op == "--gc") {
-      composite::MutableSeries<composite::Text> deleted;
-      store.collectGarbage(printInvalid, deleted);
-      for (auto &d : deleted) {
-        if (printInvalid) lineToStdout(d);
-        else lineToStdout(composite::cat("deleting '", d, "'"));
-      }
-      composite::Text count;
-      count.putUnsigned(deleted.size()).put(" store paths deleted");
-      nixsys::lineToStderr(count.data(), count.size());
+      composite::MutableSeries<composite::Text> deleted; // a sweep's paths, in its order; nothing is deleted when one prints
+      store.collectGarbage(gcPrint != 0, deleted);
+      // As nix-store prints them: --print-dead and --print-live the paths, sorted, on stdout; a sweep its paths on stderr
+      // and its count on stdout (Nix adds the bytes freed, which this store does not count).
+      nixstore::SortedSet dead(deleted.begin(), deleted.end()), live;
+      if (gcPrint == 2) for (auto &p : store.allValidPaths()) if (!dead.count(p)) live.insert(p);
+      if (gcPrint) for (auto &p : gcPrint == 2 ? live : dead) lineToStdout(p);
+      else for (auto &d : deleted) lineToStderr(composite::cat("deleting '", d, "'"));
+      if (!gcPrint) lineToStdout(composite::cat(deleted.size(), " store paths deleted"));
     } else if (op == "--delete") {
       for (auto &a : args) {
         composite::Text p = toStore(a);
@@ -696,9 +682,8 @@ int cmdStore(int argc, char **argv, int start) {
     } else {
       usage("no operation specified");
     }
-  } catch (nixstore::Error &e) {
-    lineToStderr(composite::cat("error: ", e.what()));
-    return 1;
+  } catch (...) {
+    return reportError(nullptr);
   }
   return 0;
 }
@@ -745,9 +730,8 @@ int cmdHash(int argc, char **argv, int start) {
                                                   : nixstore::hashPath(absPath(a), nullptr, algo).a;
       lineToStdout(sri ? h.to_string(nixstore::HashFormat::SRI, true) : h.to_string(fmt, false));
     }
-  } catch (nixstore::Error &e) {
-    lineToStderr(composite::cat("error: ", e.what()));
-    return 1;
+  } catch (...) {
+    return reportError(nullptr);
   }
   return 0;
 }
@@ -755,11 +739,7 @@ int cmdHash(int argc, char **argv, int start) {
 int cmdDerivationShow(int argc, char **argv, int start) {
   Options o;
   composite::MutableSeries<composite::Text> args;
-  for (int i = start; i < argc; i++) {
-    std::string_view a = argv[i];
-    if (parseCommon(o, a, i, argc, argv)) continue;
-    args.append(composite::Text(a));
-  }
+  eachArg(o, argc, argv, start, [&](auto a, int &) { args.append(composite::Text(a)); });
   finishOptions(o);
   nixstore::Store store(o.store);
   nixsys::toStdout("{"); // a derivation at a time, as it was: one that cannot be read leaves the ones before it on standard output
@@ -880,15 +860,8 @@ int main(int argc, char **argv) {
     rc = runWithLargeStack([&]() -> int {
       try {
         return realMain(argc, argv);
-      } catch (nixfe::ParseError &e) {
-        lineToStderr(formatParseError(e));
-        return 1;
-      } catch (EvalError &e) {
-        lineToStderr(formatError(nullptr, e));
-        return 1;
-      } catch (nixstore::Error &e) {
-        lineToStderr(composite::cat("error: ", e.what()));
-        return 1;
+      } catch (...) {
+        return reportError(nullptr);
       }
     });
   } catch (std::exception &e) {

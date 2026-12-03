@@ -102,7 +102,7 @@ void nixev_replace_to(TsReplace *r, int64_t j, composite::Chars *out) {
 Value *nixev_name_cell(EvalState *st, const char *p, size_t n) { return st->newStringWindow(llvm::StringRef(p, n)); }
 // one sort comparison: a < b by the Nix function (or the lessThan fast path), the return value forced
 int64_t nixev_sort_lt(EvalState *st, Value *f, int64_t isLessThan, Value *a, Value *b, PosPtr pos) {
-  if (isLessThan) return st->lessThan(*a, *b, pos) ? 1 : 0;
+  if (isLessThan) try { return st->lessThan(*a, *b, pos) ? 1 : 0; } catch (EvalError &e) { e.addTrace(nullptr, "while evaluating the ordering function passed to builtins.sort"); throw; } // Nix's CompareValues' context there
   Value *fargs[2] = {a, b};
   Value r;
   st->callFunction(*f, 2, fargs, r, pos);
@@ -131,7 +131,8 @@ void nixev_concatmap_part(TsConcatMap *cm, int64_t k, Value *x, void **elems, in
   Value *r = size_t(k) < cm->rs.size() ? cm->rs[uint32_t(k)] : nullptr;
   if (!r) {
     r = cm->st->allocValue(); cm->st->callFunction(*cm->f, *x, *r, cm->pos);
-    cm->st->forceList(*r, cm->pos, "while evaluating the return value of the function passed to builtins.concatMap"); cm->rs.append(r);
+    cm->st->forceList(*r, cm->st->determinePos(*r, cm->st->determinePos(*cm->f, cm->pos)),
+                      "while evaluating the return value of the function passed to builtins.concatMap"); cm->rs.append(r);
   }
   *elems = r->list.elems; *n = int64_t(r->listSize());
 }
@@ -216,30 +217,29 @@ template <class Walk> static ku::Result kursiveRun(const ku::Program &p, std::st
   }
 }
 
-/// A piece of the input of a match or a split: a window on its bytes when they are an arena string's, which stay; a copy when they are the
-/// text a coercion made in `scratch`.
+/// A piece of the input of a match or a split: a window on its bytes, which are a string value's (Nix forces a string there, so
+/// no coercion made them) and stay.
 /// The pieces of one split or match: equal pieces are one cell (a string has no identity Nix can see; kif.nix's tokens of
 /// sumo.full are 1.43 M pieces of 143 k texts).  The table lives for the one call.
 using PieceMemo = llvm::StringMap<Value *>;
-static Value *pieceOf(EvalState &st, std::string_view s, size_t b, size_t n, const composite::Text &scratch, PieceMemo *memo = nullptr) {
+static Value *pieceOf(EvalState &st, std::string_view s, size_t b, size_t n, PieceMemo *memo = nullptr) {
   std::string_view piece = s.substr(b, n);
   if (Value *v = st.sharedShortString(piece)) return v;
   if (memo) {
     auto [it, fresh] = memo->try_emplace(llvm::StringRef(piece.data(), piece.size()), nullptr);
     if (!fresh) return it->second;
-    return it->second = s.data() == scratch.data() ? st.newString(piece) : st.newStringWindow(piece);
+    return it->second = st.newStringWindow(piece);
   }
-  return s.data() == scratch.data() ? st.newString(piece) : st.newStringWindow(piece);
+  return st.newStringWindow(piece);
 }
 
 /// The groups of a walk's answer as Nix gives them: each group's text, or null where it took no part.
-static void kursiveGroups(EvalState &st, Value &v, const ku::Program &p, std::string_view s, const composite::Text &scratch,
-                          PieceMemo *memo = nullptr) {
+static void kursiveGroups(EvalState &st, Value &v, const ku::Program &p, std::string_view s, PieceMemo *memo = nullptr) {
   const uint32_t *best = kursiveScratch().best.data();
   st.mkList(v, p.groups |cp::j| [&](uint32_t i) -> Value * {
     uint32_t b = best[2 * (i + 1)], e = best[2 * (i + 1) + 1];
     if (b == ~0u || e == ~0u) return st.sharedNull();
-    return pieceOf(st, s, b, e - b, scratch, memo);
+    return pieceOf(st, s, b, e - b, memo);
   });
 }
 
@@ -289,44 +289,10 @@ void EvalState::createBaseEnv() {
     addConstant("__nixPath", v);
   }
 
-  // `derivation` is implemented in Nix, exactly as upstream.
-  static const char *derivationNix = R"NIX(
-drvAttrs@{
-  outputs ? [ "out" ],
-  ...
-}:
-
-let
-
-  strict = derivationStrict drvAttrs;
-
-  commonAttrs =
-    drvAttrs
-    // (builtins.listToAttrs outputsList)
-    // {
-      all = map (x: x.value) outputsList;
-      inherit drvAttrs;
-    };
-
-  outputToAttrListElement = outputName: {
-    name = outputName;
-    value = commonAttrs // {
-      outPath = strict.${outputName};
-      drvPath = strict.drvPath;
-      type = "derivation";
-      inherit outputName;
-    };
-  };
-
-  outputsList = map outputToAttrListElement outputs;
-
-in
-(builtins.head outputsList).value
-)NIX";
   // `builtins` must exist before parsing derivation.nix (it references it).
   Value *builtinsV = allocValue();
   addConstant("builtins", builtinsV);
-  Value *drvFun = evalString(derivationNix, "/", "«nix-internal»/derivation-internal.nix");
+  Value *drvFun = evalString(readSource("/__corepkgs__/derivation-internal.nix"), "/", "«nix-internal»/derivation-internal.nix"); // Nix's own text, in lib/Corepkgs
   addConstant("derivation", drvFun);
 
   // Build the `builtins` attribute set.
@@ -369,11 +335,9 @@ Bindings *nixev_gr_force(EvalState *st, Value *x, PosPtr pos, int64_t catAttrs) 
 }
 int64_t nixev_gr_pair(EvalState *st, Value *e, PosPtr pos, Value **val) { // listToAttrs' {name, value}: the row's first word, the value in *val
   st->forceAttrs(*e, pos, "while evaluating an element of the list passed to builtins.listToAttrs");
-  const Attr *n = e->attrs->get(st->s.name);
-  if (!n) throw EvalError("attribute 'name' missing", pos).addTrace(pos, "in a {name=...; value=...;} pair");
-  auto name = st->forceStringNoCtx(*n->value, pos, "while evaluating the `name` attribute of an element of the list passed to builtins.listToAttrs");
-  const Attr *a = e->attrs->get(st->s.value);
-  if (!a) throw EvalError("attribute 'value' missing", pos).addTrace(pos, "in a {name=...; value=...;} pair");
+  const Attr *n = st->getAttr(e->attrs, st->s.name, "in a {name=...; value=...;} pair");
+  auto name = st->forceStringNoCtx(*n->value, st->positionOf(*n), "while evaluating the `name` attribute of an element of the list passed to builtins.listToAttrs");
+  const Attr *a = st->getAttr(e->attrs, st->s.value, "in a {name=...; value=...;} pair");
   *val = a->value;
   return int64_t(st->symbolOfString(name)) | int64_t(a->pos) << 32;
 }
@@ -381,7 +345,7 @@ Value *nixev_gr_run(EvalState *st, Value *f, int64_t zip, int64_t name, int64_t 
   Value *list = st->allocValue();
   st->mkList(*list, size_t(n));
   *elems = list->list.elems;
-  return zip ? st->mkAttrAppValue(f, Symbol(name), list) : list; // zipAttrsWith's `f name values`, one cell
+  return zip ? st->mkAttrAppValue(f, Symbol(name), list, true) : list; // zipAttrsWith's `f name values`, one cell; f forced
 }
 Value *nixev_gr_app(EvalState *st, Value *f, int64_t name, Value *x) { return st->mkAttrAppValue(f, Symbol(name), x); }
 Bindings *nixev_gr_set(EvalState *st, Value *v, int64_t m, int64_t room, Bindings *pre) { // BindingsBuilder::finish's set of m rows
@@ -432,7 +396,7 @@ void registerBuiltins(EvalState &state) {
     } catch (EvalError &e) {
       NixStringContext ctx;
       auto msg = st.coerceToString(*args[0], ctx, false, false, pos);
-      e.addTrace(nullptr, composite::mv(msg));
+      e.traces.append({nullptr, composite::mv(msg), true});
       throw;
     }
   });
@@ -460,27 +424,22 @@ void registerBuiltins(EvalState &state) {
     st.forceValue(*args[1], pos);
     v = *args[1];
   });
-  S.addPrimOp("__trace", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceValue(*args[0], pos);
-    if (args[0]->type == VType::String) st.printTrace(composite::cat("trace: ", args[0]->sv()));
-    else st.printTrace("trace: " + st.printValueForTrace(*args[0]));
-    st.forceValue(*args[1], pos);
-    v = *args[1];
-  });
-  S.addPrimOp("__traceVerbose", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    if (st.settings.traceVerbose) {
-      st.forceValue(*args[0], pos);
-      if (args[0]->type == VType::String) st.printTrace(composite::cat("trace: ", args[0]->sv()));
-      else st.printTrace("trace: " + st.printValueForTrace(*args[0]));
-    }
-    st.forceValue(*args[1], pos);
-    v = *args[1];
-  });
+  auto tracer = [&]<bool verbose>(const char *name, K<verbose>) { // traceVerbose traces only under --trace-verbose
+    S.addPrimOp(name, [](EvalState &st, A args, Value &v, PosPtr pos) {
+      if (!verbose || st.settings.traceVerbose) {
+        st.forceValue(*args[0], pos);
+        if (args[0]->type == VType::String) st.printTrace(composite::cat("trace: ", args[0]->sv()));
+        else st.printTrace("trace: " + st.printValueForTrace(*args[0]));
+      }
+      st.forceValue(*args[1], pos);
+      v = *args[1];
+    });
+  };
+  tracer("__trace", K<false>{});
+  tracer("__traceVerbose", K<true>{});
   S.addPrimOp("__warn", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto msg = st.forceString(*args[0], pos, "while evaluating the first argument; the message passed to builtins.warn");
-    composite::Text line = composite::cat("evaluation warning: ", msg);
-    nixsys::lineToStderr(line.data(), line.size());
-    if (st.settings.abortOnWarn) throw EvalError(msg, pos);
+    st.warn(msg, "evaluation warning: ");
     st.forceValue(*args[1], pos);
     v = *args[1];
   });
@@ -521,15 +480,16 @@ void registerBuiltins(EvalState &state) {
       std::string_view first = op == '+' ? "while evaluating the first argument of the addition"
                              : op == '-' ? "while evaluating the first argument of the subtraction"
                              : op == '*' ? "while evaluating the first argument of the multiplication"
-                                         : "while evaluating the first argument of the division";
+                                         : "while evaluating the first operand of the division";
       std::string_view second = op == '+' ? "while evaluating the second argument of the addition"
                               : op == '-' ? "while evaluating the second argument of the subtraction"
                               : op == '*' ? "while evaluating the second argument of the multiplication"
-                                          : "while evaluating the second argument of the division";
+                                          : "while evaluating the second operand of the division";
+      // Nix's div takes the divisor first, as a float, and refuses a zero before it looks at the dividend
+      if (op == '/' && st.forceFloat(b, pos, second) == 0) throw EvalError("division by zero", pos);
       if (a.type == VType::Float || b.type == VType::Float) {
-        double x = st.forceFloat(a, pos, first);
+        double x = st.forceFloat(a, pos, op == '*' ? "while evaluating the first of the multiplication" : first); // Nix's words there
         double y = st.forceFloat(b, pos, second);
-        if (op == '/' && y == 0) throw EvalError("division by zero", pos);
         st.mkFloat(v, op == '+' ? x + y : op == '-' ? x - y : op == '*' ? x * y : x / y);
         return;
       }
@@ -553,7 +513,8 @@ void registerBuiltins(EvalState &state) {
   arith("__div", K<'/'>{});
   auto bitop = [&]<char op>(const char *name, K<op>) {
     S.addPrimOp(name, [](EvalState &st, A args, Value &v, PosPtr pos) {
-      int64_t a = st.forceInt(*args[0], pos), b = st.forceInt(*args[1], pos);
+      int64_t a = st.forceInt(*args[0], pos, op == '&' ? "while evaluating the first argument passed to builtins.bitAnd" : op == '|' ? "while evaluating the first argument passed to builtins.bitOr" : "while evaluating the first argument passed to builtins.bitXor");
+      int64_t b = st.forceInt(*args[1], pos, op == '&' ? "while evaluating the second argument passed to builtins.bitAnd" : op == '|' ? "while evaluating the second argument passed to builtins.bitOr" : "while evaluating the second argument passed to builtins.bitXor");
       st.mkInt(v, op == '&' ? (a & b) : op == '|' ? (a | b) : (a ^ b));
     });
   };
@@ -566,12 +527,18 @@ void registerBuiltins(EvalState &state) {
   auto rounding = [&]<bool up>(const char *name, K<up>) {
     S.addPrimOp(name, [](EvalState &st, A args, Value &v, PosPtr pos) {
       st.forceValue(*args[0], pos);
-      if (args[0]->type == VType::Int) { v = *args[0]; return; }
-      double d = st.forceFloat(*args[0], pos);
-      // The ceil/floor core, the range test and the cast are Rounding.mlir; the wording quotes the original float.
       int64_t r;
+      if (args[0]->type == VType::Int) { // Nix 2.35.4 rounds an integer through a double and refuses one that does not survive it
+        int64_t a = args[0]->integer;
+        bool in = mlnix_round(up, double(a), &r);
+        if (in && r == a) return void(v = *args[0]);
+        throw EvalError(composite::cat("Due to a bug (see https://github.com/NixOS/nix/issues/12899) ", in ? composite::cat("a loss of precision occurred in previous Nix versions because the NixInt argument ", a, " was rounded to ", r)
+                                       : composite::cat("the NixInt argument ", a, " caused undefined behavior in previous Nix versions"), ".\n\tFuture Nix versions might implement the correct behavior."), pos);
+      }
+      double d = st.forceFloat(*args[0], pos, up ? "while evaluating the first argument passed to builtins.ceil" : "while evaluating the first argument passed to builtins.floor");
+      // The ceil/floor core, the range test and the cast are Rounding.mlir; the wording quotes the original float.
       if (!mlnix_round(up, d, &r))
-        throw EvalError(composite::cat("NixFloat argument ", nixfe::fixedFloat(d), " is not in the range of NixInt"), pos);
+        throw EvalError(composite::cat("NixFloat argument ", nixfe::floatText(d), " is not in the range of NixInt"), pos);
       st.mkInt(v, r);
     });
   };
@@ -593,7 +560,7 @@ void registerBuiltins(EvalState &state) {
   });
   S.addPrimOp("__substring", [](EvalState &st, A args, Value &v, PosPtr pos) {
     int64_t start = st.forceInt(*args[0], pos, "while evaluating the first argument (the start offset) passed to builtins.substring");
-    if (start < 0) throw EvalError("negative start position in substring", pos);
+    if (start < 0) throw EvalError("negative start position in 'substring'", pos);
     int64_t len = st.forceInt(*args[1], pos, "while evaluating the second argument (the substring length) passed to builtins.substring");
     st.forceValue(*args[2], pos);
     if (args[2]->type == VType::String) {
@@ -653,9 +620,8 @@ void registerBuiltins(EvalState &state) {
   S.addPrimOp("__match", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto re = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.match");
     const ku::Program &prog = kursiveOf(st, re, pos); // an invalid pattern throws before the input is evaluated
-    NixStringContext ctx;
-    composite::Text scratch;
-    auto s = composite::view(st.coerceToWindow(*args[1], ctx, false, true, pos, "while evaluating the second argument passed to builtins.match", scratch));
+    NixStringContext ctx; // Nix forces a string here (no path, no set): it coerces nothing
+    auto s = st.forceString(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.match");
     composite::Text &key = st.matchKey; // built in a buffer that is reused
     // The answer is a function of the pattern's bytes and the input's, and it is a value nothing writes (null, or a list of strings with no
     // context): a pair met before is answered from the memo, keyed by its content (more than half of the calls of a NixOS evaluation repeat
@@ -667,15 +633,14 @@ void registerBuiltins(EvalState &state) {
     // Kursive walks the pattern's program over the input's bytes where they lie: the groups are marks, and nothing is allocated.
     ku::Result r = kursiveRun(prog, re, pos, [&](ku::Scratch &k) { return ku::matchAll(prog, s.data(), uint32_t(s.size()), k); });
     if (r == ku::Result::NoMatch) st.mkNull(v);
-    else kursiveGroups(st, v, prog, s, scratch);
+    else kursiveGroups(st, v, prog, s);
     st.matchMemo.set(key.data(), key.size(), v, [&] { return st.keyText.copy(key.data(), key.size()); });
   });
   S.addPrimOp("__split", [](EvalState &st, A args, Value &v, PosPtr pos) {
     auto re = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.split");
     const ku::Program &prog = kursiveOf(st, re, pos);
     NixStringContext ctx;
-    composite::Text scratch;
-    auto s = composite::view(st.coerceToWindow(*args[1], ctx, false, true, pos, "while evaluating the second argument passed to builtins.split", scratch));
+    auto s = st.forceString(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.split");
     // std::cregex_iterator's walk: each match at the leftmost start that has one, the longest there; after an empty match, a non-empty one
     // at the same place, else the search goes on one byte later.  Between matches the text in between, and each match's groups.
     uint32_t n = uint32_t(s.size()), lastEnd = 0, from = 0;
@@ -692,24 +657,25 @@ void registerBuiltins(EvalState &state) {
       }
       const uint32_t *best = kursiveScratch().best.data();
       uint32_t ms = best[0], me = best[1];
-      out.append(pieceOf(st, s, lastEnd, ms - lastEnd, scratch, &memo));
+      out.append(pieceOf(st, s, lastEnd, ms - lastEnd, &memo));
       Value *groups = st.allocValue();
-      kursiveGroups(st, *groups, prog, s, scratch, &memo);
+      kursiveGroups(st, *groups, prog, s, &memo);
       out.append(groups);
       lastEnd = me;
       from = me;
       afterEmpty = ms == me;
       if (afterEmpty && me == n) break;
     }
-    out.append(pieceOf(st, s, lastEnd, n - lastEnd, scratch, &memo));
+    out.append(pieceOf(st, s, lastEnd, n - lastEnd, &memo));
     st.mkList(v, out);
   });
   S.addPrimOp("__compareVersions", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto a = st.forceStringNoCtx(*args[0], pos), b = st.forceStringNoCtx(*args[1], pos);
+    auto a = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.compareVersions");
+    auto b = st.forceStringNoCtx(*args[1], pos, "while evaluating the second argument passed to builtins.compareVersions");
     st.mkInt(v, nixev_ts_compare_versions(a.data(), int64_t(a.size()), b.data(), int64_t(b.size())));
   });
   S.addPrimOp("__splitVersion", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto ver = st.forceStringNoCtx(*args[0], pos);
+    auto ver = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.splitVersion");
     composite::MutableSeries<std::string_view> comps;
     int64_t n = int64_t(ver.size()), p = 0, s = 0, l = 0;
     while (p < n) {
@@ -758,7 +724,7 @@ void registerBuiltins(EvalState &state) {
   S.addPrimOp("__unsafeDiscardStringContext", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx;
     composite::Text scratch;
-    auto w = st.coerceToWindow(*args[0], ctx, false, true, pos, "", scratch);
+    auto w = st.coerceToWindow(*args[0], ctx, false, true, pos, "while evaluating the argument passed to builtins.unsafeDiscardStringContext", scratch);
     mkSharedString(st, v, *args[0], w, {});
     if (args[0]->type == VType::String) v.str.ctx = nullptr;  // the bytes are shared, the context is not
   });
@@ -769,17 +735,17 @@ void registerBuiltins(EvalState &state) {
   S.addPrimOp("__unsafeDiscardOutputDependency", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx, out;
     composite::Text scratch;
-    auto w = st.coerceToWindow(*args[0], ctx, false, true, pos, "", scratch);
+    auto w = st.coerceToWindow(*args[0], ctx, false, true, pos, "while evaluating the argument passed to builtins.unsafeDiscardOutputDependency", scratch);
     for (const char *c : ctx) out.insert(c[0] == '=' ? c + 1 : c); // the path after '=' is a suffix of the element: nothing copied
     st.mkString(v, composite::view(w), out);
   });
   S.addPrimOp("__addDrvOutputDependencies", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx;
-    auto s = st.forceString(*args[0], ctx, pos, "while evaluating the argument passed to builtins.addDrvOutputDependencies");
+    auto s = st.coerceToString(*args[0], ctx, false, true, pos, "while evaluating the argument passed to builtins.addDrvOutputDependencies");
     if (ctx.size() != 1)
       throw EvalError(composite::cat("context of string '", s, "' must have exactly one element, but has ", ctx.size()), pos);
     composite::Text c(*ctx.begin());
-    if (c[0] == '!') throw EvalError(composite::cat("`addDrvOutputDependencies` can only act on derivations, not on a derivation output such as '", c.substr(c.find('!', 1) + 1), "'"), pos);
+    if (c[0] == '!') throw EvalError(composite::cat("`addDrvOutputDependencies` can only act on derivations, not on a derivation output such as '", c.substr(1, c.find('!', 1) - 1), "'"), pos);
     if (c[0] != '=') {
       if (c.size() < 4 || c.substr(c.size() - 4) != ".drv")
         throw EvalError(composite::cat("path '", c, "' is not a derivation"), pos);
@@ -795,29 +761,29 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_getContext(&st, &bb, ctx.begin(), ctx.size(), outs.data());
     st.mkAttrs(v, bb.finish());
   });
-  S.addPrimOp("__appendContext", [](EvalState &st, A args, Value &v, PosPtr pos) {
+  S.addPrimOp("__appendContext", [](EvalState &st, A args, Value &v, PosPtr pos) { // Nix's: each key's errors at its attribute
     NixStringContext ctx;
-    auto s = st.forceString(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.appendContext");
+    auto s = st.forceString(*args[0], ctx, nullptr, "while evaluating the first argument passed to builtins.appendContext");
     st.forceAttrs(*args[1], pos, "while evaluating the second argument passed to builtins.appendContext");
     for (auto &a : *args[1]->attrs) {
       std::string_view path = st.symbols[a.name];
       if (!nixstore::isStorePath(st.store->storeDir(), path))
-        throw EvalError(composite::cat("context key '", path, "' is not a store path"), pos);
-      st.forceAttrs(*a.value, pos);
+        throw EvalError(composite::cat("context key '", path, "' is not a store path"), st.positionOf(a));
+      st.forceAttrs(*a.value, st.positionOf(a), "while evaluating the value of a string context");
       if (const Attr *p = a.value->attrs->get(st.symbols.create("path")))
-        if (st.forceBool(*p->value, pos)) ctx.insert(st.copyString(path));
+        if (st.forceBool(*p->value, st.positionOf(*p), "while evaluating the `path` attribute of a string context")) ctx.insert(st.copyString(path));
       if (const Attr *p = a.value->attrs->get(st.symbols.create("allOutputs")))
-        if (st.forceBool(*p->value, pos)) {
+        if (st.forceBool(*p->value, st.positionOf(*p), "while evaluating the `allOutputs` attribute of a string context")) {
           if (path.size() < 4 || path.substr(path.size() - 4) != ".drv")
-            throw EvalError(composite::cat("tried to add all-outputs context of ", path, ", which is not a derivation, to a string"), pos);
+            throw EvalError(composite::cat("tried to add all-outputs context of ", path, ", which is not a derivation, to a string"), st.positionOf(a));
           ctx.insert(st.copyString(composite::cat("=", path)));
         }
       if (const Attr *p = a.value->attrs->get(st.s.outputs)) {
-        st.forceList(*p->value, pos);
+        st.forceList(*p->value, st.positionOf(*p), "while evaluating the `outputs` attribute of a string context");
         if (p->value->listSize() && (path.size() < 4 || path.substr(path.size() - 4) != ".drv"))
-          throw EvalError(composite::cat("tried to add derivation output context of ", path, ", which is not a derivation, to a string"), pos);
+          throw EvalError(composite::cat("tried to add derivation output context of ", path, ", which is not a derivation, to a string"), st.positionOf(a));
         for (size_t i = 0; i < p->value->listSize(); i++)
-          ctx.insert(st.copyString(composite::cat("!", st.forceStringNoCtx(*p->value->list.elems[i], pos), "!", path)));
+          ctx.insert(st.copyString(composite::cat("!", st.forceStringNoCtx(*p->value->list.elems[i], st.positionOf(*p), "while evaluating an output name within a string context"), "!", path)));
       }
     }
     st.mkString(v, s, ctx);
@@ -836,17 +802,17 @@ void registerBuiltins(EvalState &state) {
     auto name = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.getAttr");
     st.forceAttrs(*args[1], pos, "while evaluating the second argument passed to builtins.getAttr");
     if (!nixev_ts_getAttr(&st, args[1]->attrs, st.symbolOfString(name), &v, pos))
-      throw EvalError(composite::cat("attribute '", name, "' missing"), pos);
+      throw EvalError(composite::cat("attribute '", nixfe::identifier(name), "' missing")).addTrace(nullptr, "in the attribute set under consideration");
   });
   S.addPrimOp("__unsafeGetAttrPos", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto name = st.forceStringNoCtx(*args[0], pos);
-    st.forceAttrs(*args[1], pos);
+    auto name = st.forceStringNoCtx(*args[0], pos, "while evaluating the first argument passed to builtins.unsafeGetAttrPos");
+    st.forceAttrs(*args[1], pos, "while evaluating the second argument passed to builtins.unsafeGetAttrPos");
     const Attr *a = args[1]->attrs->get(st.symbolOfString(name));
     if (!a || !a->pos) { st.mkNull(v); return; }
     auto f = nd::decodePos(st.positionOf(*a));
-    if (!f) { st.mkNull(v); return; }
+    if (!f || f->file == "«string»" || f->file == "«stdin»") { st.mkNull(v); return; } // Nix's mkPos: a source file's position only
     EvalState::BindingsBuilder bb(st);
-    st.mkString(bb.alloc(st.s.file), f->file);
+    st.mkString(bb.alloc(st.s.file), dataFile(f->file));
     st.mkInt(bb.alloc(st.s.line), f->line);
     st.mkInt(bb.alloc(st.s.column), f->col);
     st.mkAttrs(v, bb.finish());
@@ -898,6 +864,7 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_mapAttrs(&st, args[0], args[1]->attrs, &v); // `f name value`, one cell a row
   });
   S.addPrimOp("__zipAttrsWith", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.zipAttrsWith"); // Nix forces it first
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.zipAttrsWith");
     nixev_ts_group(&st, args[0], args[1], &v, pos, 1);
   });
@@ -907,6 +874,7 @@ void registerBuiltins(EvalState &state) {
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.map");
     size_t n = args[1]->listSize();
     if (!n) { v = *args[1]; return; }
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.map"); // as Nix: once not empty
     Value **src = args[1]->list.elems;
     Value *f = args[0];
     st.mkList(v, cp::series(src, n) |cp::α| [&](Value *x) { return st.mkAppValue(f, x); });
@@ -916,24 +884,24 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_length(args[0], &v);
   });
   S.addPrimOp("__head", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceList(*args[0], pos, "while evaluating the first argument passed to builtins.head");
+    st.forceList(*args[0], pos, "while evaluating the first argument passed to 'builtins.head'");
     if (!args[0]->listSize()) throw EvalError("'builtins.head' called on an empty list", pos);
     Value *e = args[0]->list.elems[0];
     st.forceValue(*e, pos);
     v = *e;
   });
   S.addPrimOp("__tail", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceList(*args[0], pos, "while evaluating the first argument passed to builtins.tail");
+    st.forceList(*args[0], pos, "while evaluating the first argument passed to 'builtins.tail'");
     if (!args[0]->listSize()) throw EvalError("'builtins.tail' called on an empty list", pos);
     size_t n = args[0]->listSize() - 1;
     Value **src = args[0]->list.elems;
     st.mkList(v, cp::series(src + 1, n));
   });
   S.addPrimOp("__elemAt", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceList(*args[0], pos, "while evaluating the first argument passed to builtins.elemAt");
-    int64_t n = st.forceInt(*args[1], pos, "while evaluating the second argument passed to builtins.elemAt");
+    int64_t n = st.forceInt(*args[1], pos, "while evaluating the second argument passed to 'builtins.elemAt'"); // Nix's order
+    st.forceList(*args[0], pos, "while evaluating the first argument passed to 'builtins.elemAt'");
     if (n < 0 || (uint64_t)n >= args[0]->listSize())
-      throw EvalError(composite::cat("list index ", n, " is out of bounds"), pos);
+      throw EvalError(composite::cat("'builtins.elemAt' called with index ", n, " on a list of size ", args[0]->listSize()), pos);
     nixev_ts_elemAt(&st, args[0], n, &v, pos);
   });
   S.addPrimOp("__elem", [](EvalState &st, A args, Value &v, PosPtr pos) {
@@ -945,6 +913,7 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_concatLists(&st, args[0], &v, pos);
   });
   S.addPrimOp("__concatMap", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.concatMap");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.concatMap");
     TsConcatMap cm{&st, args[0], pos, {}};
     nixev_ts_concatMap(&st, args[1], &v, &cm);
@@ -954,6 +923,7 @@ void registerBuiltins(EvalState &state) {
     // The kept cells go into stack scratch when the list is short, and straight into the arena list they will be when it is long (its
     // tail past the kept ones is left, never copied): the where of ListOps2.mlir drains them, the count comes back.
     size_t n = args[1]->listSize();
+    if (n) st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.filter"); // as map's
     Value *stackKeep[32];
     Value **keep = n <= 32 ? stackKeep : st.allocList(n);
     int64_t k = nixev_ts_filter(&st, args[0], args[1], keep, pos);
@@ -964,10 +934,12 @@ void registerBuiltins(EvalState &state) {
     v.list.elems = keep;
   });
   S.addPrimOp("__any", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.any");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.any");
     nixev_ts_any(&st, args[0], args[1], &v, pos);
   });
   S.addPrimOp("__all", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.all");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.all");
     nixev_ts_all(&st, args[0], args[1], &v, pos);
   });
@@ -987,7 +959,7 @@ void registerBuiltins(EvalState &state) {
     size_t n = args[1]->listSize();
     for (size_t k = 0; k < n; k++) st.forceValue(*args[1]->list.elems[k], pos);
     if (n == 0) { v = *args[1]; return; }
-    st.forceFunction(*args[0], pos, "while evaluating the sorting function passed to builtins.sort");
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.sort");
     // Fast path for __lessThan.
     bool isLessThan = args[0]->type == VType::PrimOp && args[0]->primOp->name == "lessThan";
     // The argument's cells are const and read where they lie: trikeshed.sorted drains them into the result list.
@@ -995,43 +967,60 @@ void registerBuiltins(EvalState &state) {
     nixev_ts_sort(&st, args[0], isLessThan ? 1 : 0, args[1]->list.elems, int64_t(n), v.list.elems, pos);
   });
   S.addPrimOp("__partition", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.partition");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.partition");
     nixev_ts_partition(&st, args[0], args[1], &v, pos);
   });
   S.addPrimOp("__groupBy", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.groupBy");
     st.forceList(*args[1], pos, "while evaluating the second argument passed to builtins.groupBy");
     nixev_ts_group(&st, args[0], args[1], &v, pos, 0);
   });
   S.addPrimOp("__genericClosure", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    // As Nix 2.35.4's prim_genericClosure: its forcing and order, and its frames, which print the element and no position.
     st.forceAttrs(*args[0], pos, "while evaluating the first argument passed to builtins.genericClosure");
-    const Attr *ss = args[0]->attrs->get(st.s.startSet);
-    if (!ss) throw EvalError("attribute 'startSet' missing", pos);
-    st.forceList(*ss->value, pos, "while evaluating the 'startSet' attribute passed as argument to builtins.genericClosure");
-    const Attr *op = args[0]->attrs->get(st.s.operator_);
-    if (!op) throw EvalError("attribute 'operator' missing", pos);
+    auto shown = [&](const char *what, Value *x) { return composite::cat(what, st.printValueForTrace(*x)); };
+    const char *in = "in the attrset passed as argument to builtins.genericClosure";
+    Value *ss = st.getAttr(args[0]->attrs, st.s.startSet, in)->value;
+    st.forceList(*ss, pos, "while evaluating the 'startSet' attribute passed as argument to builtins.genericClosure");
+    if (!ss->listSize()) { v = *ss; return; }
+    Value *op = st.getAttr(args[0]->attrs, st.s.operator_, in)->value;
+    st.forceFunction(*op, pos, "while evaluating the 'operator' attribute passed as argument to builtins.genericClosure");
     composite::MutableSeries<Value *> res;
-    // Nix's own genericClosure keeps its keys in a std::set of the same comparison and adds each key with one insert, and a
-    // comparison here is a lessThan that may throw or force: which pair throws first is that set's insert, libc++'s or
-    // libstdc++'s.  The same container and the same call give the message Nix gives on the same C++ library (a count before the
-    // insert, as here until 2026-11-24, compared the other way first under libstdc++: "an integer with a string" on Linux, where
-    // Nix 2.35.4 says "a string with an integer").
+    // Nix's own genericClosure keeps its keys in a std::map of the same comparison and adds each key with one insert, and a
+    // comparison here is a lessThan that may throw or force: which pair throws first is that container's insert, libc++'s or
+    // libstdc++'s.  The same tree and the same call give the message Nix gives on the same C++ library (a count before the
+    // insert, as here until 2026-11-24, compared the other way first under libstdc++).
     auto cmp = [&](Value *a, Value *b) { return st.lessThan(*a, *b, pos); };
     std::set<Value *, decltype(cmp)> done(cmp);
     composite::MutableSeries<Value *> queue;
-    for (size_t k = 0, nk = ss->value->listSize(); k < nk; k++) queue.append(ss->value->list.elems[k]);
+    for (size_t k = 0, nk = ss->listSize(); k < nk; k++) queue.append(ss->list.elems[k]);
     size_t qi = 0;
     while (qi < queue.size()) {
       Value *e = queue[qi++];
-      st.forceAttrs(*e, pos, "while evaluating one of the elements generated by (or initially passed to) builtins.genericClosure");
-      const Attr *key = e->attrs->get(st.s.key);
-      if (!key) throw EvalError("attribute 'key' missing", pos);
-      st.forceValue(*key->value, pos);
-      if (!done.insert(key->value).second) continue; // one insert, as Nix's prim_genericClosure: a count first compares in another order
+      auto framed = [&](const char *what, auto &&run) { // Nix's catch: the frame that names the element, then the error on
+        try { return run(); } catch (EvalError &err) { err.addTrace(nullptr, shown(what, e)); throw; }
+      };
+      Value *key = framed("in genericClosure element ", [&] { st.forceAttrs(*e, pos, ""); return st.getAttr(e->attrs, st.s.key, "")->value; });
+      st.forceValue(*key, pos);
+      try {
+        if (!done.insert(key).second) continue;
+      } catch (EvalError &err) { // the element whose key it was compared with: the first kept key that throws, as Nix finds it
+        for (Value *o : done)
+          try { cmp(key, o); } catch (EvalError &) {
+            for (Value *x : res) if (x->attrs->get(st.s.key)->value == o) err.addTrace(nullptr, shown("with element ", x));
+            break;
+          }
+        err.addTrace(nullptr, shown("while comparing element ", e));
+        throw;
+      }
       res.append(e);
-      Value r;
-      st.callFunction(*op->value, *e, r, pos);
-      st.forceList(r, pos, "while evaluating the return value of the `operator` passed to builtins.genericClosure");
-      for (size_t i = 0; i < r.listSize(); i++) queue.append(r.list.elems[i]);
+      framed("while calling operator on genericClosure element ", [&] {
+        Value r;
+        st.callFunction(*op, *e, r, pos);
+        st.forceList(r, pos, "while evaluating the return value of the `operator` passed to builtins.genericClosure");
+        for (size_t i = 0; i < r.listSize(); i++) st.forceValue(*r.list.elems[i], pos), queue.append(r.list.elems[i]);
+      });
     }
     st.mkList(v, res);
   });
@@ -1048,18 +1037,13 @@ void registerBuiltins(EvalState &state) {
 
   // -- Import ----------------------------------------------------------------
   S.addPrimOp("import", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    NixStringContext ctx;
-    composite::Text path = st.coerceToPath(*args[0], ctx, pos, "while evaluating the first argument passed to builtins.import");
-    st.realiseContext(ctx, pos);
-    Value *r = st.evalFile(path);
+    Value *r = st.evalFile(st.realisedPath(*args[0], pos));
     st.forceValue(*r, pos);
     v = *r;
   });
   S.addPrimOp("scopedImport", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.forceAttrs(*args[0], pos);
-    NixStringContext ctx;
-    composite::Text path = st.coerceToPath(*args[1], ctx, pos, "while evaluating the second argument passed to builtins.scopedImport");
-    st.realiseContext(ctx, pos);
+    composite::Text path = st.realisedPath(*args[1], pos); // Nix's import(): the path first, then the scope
+    st.forceAttrs(*args[0], pos, "while evaluating the first argument passed to builtins.scopedImport");
     composite::MutableSeries<composite::Text> names; // the scope's names in order: the cache key, and the names the file is lowered against
     for (const Attr *a : args[0]->attrs->lexicographicOrder(st.symbols)) names.append(composite::Text(st.symbols[a->name]));
     composite::Text real = st.resolveExprPath(st.realisePath(path, pos));
@@ -1068,16 +1052,8 @@ void registerBuiltins(EvalState &state) {
     Value *fn;
     if (Value **hit = st.scopedImportCache.find(key.data(), uint32_t(key.size()))) fn = *hit;
     else {
-      composite::Text text;
-      try {
-        text = nixstore::readFile(real);
-      } catch (nixstore::Error &e) {
-        throw EvalError(e.what(), pos);
-      }
-      nixfe::Origin *origin = nixfe::newOrigin();
-      origin->name = real.clone();
-      origin->path = real.clone();
-      origin->baseDir = nixstore::dirOf(real);
+      composite::Text text = nixstore::readFile(real);
+      nixfe::Origin *origin = nixfe::newOrigin(real, nixstore::dirOf(real));
       origin->text = nixfe::Source::fromString(composite::mv(text));
       st.origins.append(origin);
       fn = st.evalExprOp(st.lowerToMLIR(origin, &names));
@@ -1085,11 +1061,7 @@ void registerBuiltins(EvalState &state) {
     }
     st.callFunction(*fn, *args[0], v, pos);
   });
-  S.addPrimOp("__findFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    auto name = st.forceStringNoCtx(*args[1], pos, "while evaluating the second argument passed to builtins.findFile");
-    composite::Text p = st.findFile(*args[0], name, pos);
-    st.mkPath(v, p);
-  });
+  S.addPrimOp("__findFile", [](EvalState &st, A args, Value &v, PosPtr pos) { st.mkPath(v, st.findFile(*args[0], *args[1], pos)); });
 }
 
 } // namespace nixev

@@ -26,15 +26,18 @@
 //     the rows given in key order), EvalState::mkList.  strtod reads a Double, as the reader before read it.
 //
 //   nixev_json_decode(src, from, to, into, shown) -> written   the bytes of the string whose quotes are at from and to,
-//     its escapes read: \uXXXX as UTF-8, a high surrogate and the escape after it as one code point (computed as the
-//     reader before computed it, whatever the second half is), a lone half as its three bytes.  With shown, a NUL is
-//     written as U+2400 (the Nul fault's message).  nixev_json_what(fault, &len) is a syntax fault's words.
+//     its escapes read: \uXXXX as UTF-8, a surrogate pair as one code point (the scan refuses a half alone).  With
+//     shown, a NUL is written as U+2400 (the Nul fault's message).  A syntax fault's words are nlohmann's,
+//     JsonError.mlir's.
 //
 // The record (4 words, the bridge's; Confix.td): src, n, at, end.  The index is not the bridge's: its rows are the
 // lane of whoever calls confix.checked, which grows a page at a time and never asks.  The faults (also Confix.td):
 // 1 EndOfInput, 2 InvalidLiteral,
 // 3 ExpectedKey, 4 ExpectedColon, 5 ExpectedBrace, 6 ExpectedBracket, 7 Trailing, 8 MissingQuote, 9 ControlChar,
-// 10 InvalidString, 11 Hex4, 12 Surrogate, 13 Backslash, 14 Unsigned, 15 Nul; `at` the offset (for Unsigned and Nul
+// 10 InvalidString, 11 Hex4, 12 Surrogate (a half not in a pair), 13 Backslash, 14 Unsigned, 15 Nul, 16 Overflow (a
+// Double strtod makes infinite), 17 Number (one nlohmann's scan_number refuses: no digit after '-' or '.', none in an
+// exponent, or a leading 0 followed by a digit), 18 Utf8 (an ill-formed UTF-8 byte in a string); `at` the offset (for
+// Unsigned, Nul and Overflow
 // where the number or the string opens, and `end` one past it; `end` nonzero on entry is the store's reading of __json,
 // StructuredAttrsOps.mlir's, where those two are a Long and a String).  The tags: 0 Nothing, 1 Boolean, 2 Long, 3 Double,
 // 4 String, 5 Object, 6 Array.
@@ -49,9 +52,17 @@
 !tp = !trikeshed.twinpacked<i32>
 !kids = !trikeshed.series<!tp>
 
-llvm.mlir.global internal constant @js_what_blob("unexpected end of input; expected '[', '{', or a literalinvalid literalinvalid literal; expected string literalsyntax error; expected ':'syntax error; expected '}'syntax error; expected ']'syntax error while parsing value - unexpected trailing content; expected end of inputinvalid string: missing closing quoteinvalid string: control character must be escapedinvalid stringinvalid string: '\5Cu' must be followed by 4 hex digitsinvalid string: surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFFinvalid string: forbidden character after backslash") {addr_space = 0 : i32}
-llvm.mlir.global internal constant @js_what_off(dense<[0, 0, 56, 71, 111, 137, 163, 189, 274, 311, 360, 374, 427, 502]> : tensor<14xi32>) {addr_space = 0 : i32} : !llvm.array<14 x i32>
-llvm.mlir.global internal constant @js_what_len(dense<[0, 56, 15, 40, 26, 26, 26, 85, 37, 49, 14, 53, 75, 51]> : tensor<14xi32>) {addr_space = 0 : i32} : !llvm.array<14 x i32>
+// the bytes a string holds as they are (1): from ' ' to 0x7F, but '"' and '\' (32 a row)
+llvm.mlir.global internal constant @js_plain(dense<[
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  ]> : tensor<256xi8>) {addr_space = 0 : i32} : !llvm.array<256 x i8>
 
 func.func private @nixev_json_value(!llvm.ptr) -> !llvm.ptr
 func.func private @nixev_json_string(!llvm.ptr, !llvm.ptr, !llvm.ptr, i64)
@@ -196,7 +207,88 @@ func.func private @js_hex4(%src: !llvm.ptr, %n: i64, %p: i64) -> (i1, i32, i64) 
   return %rok, %rv, %rp : i1, i32, i64
 }
 
+<<<<<<< HEAD
 // a string from the quote at `from`: (0, past its closing quote), or (fault, the offset the reading had got to)
+||||||| fc2924b
+// a string from the quote at `from`, as a row: (0, past its closing quote), or (fault, the offset the reading had got to)
+=======
+// a UTF-8 sequence at p whose lead byte is 0x80 or above: its length when nlohmann's scan_string takes it (C2-DF one
+// byte 80-BF; E0 A0-BF; E1-EC, EE, EF 80-BF; ED 80-9F; then 80-BF; F0 90-BF; F1-F3 80-BF; F4 80-8F; then two 80-BF),
+// else 0 (an ill-formed byte, or the text's end).  Not inlined: its constants would be set up on every string's entry.
+func.func private @js_utf8_len(%src: !llvm.ptr, %n: i64, %p: i64) -> i64 attributes {llvm.no_inline} {
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %c2 = arith.constant 2 : i64
+  %c3 = arith.constant 3 : i64
+  %k1 = arith.constant 1 : i32
+  %k2 = arith.constant 2 : i32
+  %k3 = arith.constant 3 : i32
+  %z = arith.constant 0 : i32
+  %x80 = arith.constant 128 : i32
+  %x8f = arith.constant 143 : i32
+  %x90 = arith.constant 144 : i32
+  %x9f = arith.constant 159 : i32
+  %xa0 = arith.constant 160 : i32
+  %xbf = arith.constant 191 : i32
+  %xc2 = arith.constant 194 : i32
+  %xdf = arith.constant 223 : i32
+  %xe0 = arith.constant 224 : i32
+  %xed = arith.constant 237 : i32
+  %xef = arith.constant 239 : i32
+  %xf0 = arith.constant 240 : i32
+  %xf4 = arith.constant 244 : i32
+  %b = func.call @js_at(%src, %n, %p) : (!llvm.ptr, i64, i64) -> i32
+  %c2a = arith.cmpi sge, %b, %xc2 : i32
+  %c2b = arith.cmpi sle, %b, %xdf : i32
+  %two = arith.andi %c2a, %c2b : i1
+  %c3a = arith.cmpi sge, %b, %xe0 : i32
+  %c3b = arith.cmpi sle, %b, %xef : i32
+  %three = arith.andi %c3a, %c3b : i1
+  %c4a = arith.cmpi sge, %b, %xf0 : i32
+  %c4b = arith.cmpi sle, %b, %xf4 : i32
+  %four = arith.andi %c4a, %c4b : i1
+  %ka = arith.select %four, %k3, %z : i32
+  %kb = arith.select %three, %k2, %ka : i32
+  %k = arith.select %two, %k1, %kb : i32
+  %ise0 = arith.cmpi eq, %b, %xe0 : i32
+  %isf0 = arith.cmpi eq, %b, %xf0 : i32
+  %ised = arith.cmpi eq, %b, %xed : i32
+  %isf4 = arith.cmpi eq, %b, %xf4 : i32
+  %lo0 = arith.select %isf0, %x90, %x80 : i32
+  %lo = arith.select %ise0, %xa0, %lo0 : i32
+  %hi0 = arith.select %isf4, %x8f, %xbf : i32
+  %hi = arith.select %ised, %x9f, %hi0 : i32
+  %q1 = arith.addi %p, %c1 : i64
+  %q2 = arith.addi %p, %c2 : i64
+  %q3 = arith.addi %p, %c3 : i64
+  %b1 = func.call @js_at(%src, %n, %q1) : (!llvm.ptr, i64, i64) -> i32
+  %b2 = func.call @js_at(%src, %n, %q2) : (!llvm.ptr, i64, i64) -> i32
+  %b3 = func.call @js_at(%src, %n, %q3) : (!llvm.ptr, i64, i64) -> i32
+  %r1a = arith.cmpi sge, %b1, %lo : i32
+  %r1b = arith.cmpi sle, %b1, %hi : i32
+  %r1 = arith.andi %r1a, %r1b : i1
+  %r2a = arith.cmpi sge, %b2, %x80 : i32
+  %r2b = arith.cmpi sle, %b2, %xbf : i32
+  %r2c = arith.andi %r2a, %r2b : i1
+  %r3a = arith.cmpi sge, %b3, %x80 : i32
+  %r3b = arith.cmpi sle, %b3, %xbf : i32
+  %r3c = arith.andi %r3a, %r3b : i1
+  %not2 = arith.cmpi slt, %k, %k2 : i32
+  %not3 = arith.cmpi slt, %k, %k3 : i32
+  %ok2 = arith.ori %not2, %r2c : i1
+  %ok3 = arith.ori %not3, %r3c : i1
+  %any = arith.cmpi ne, %k, %z : i32
+  %okA = arith.andi %any, %r1 : i1
+  %okB = arith.andi %ok2, %ok3 : i1
+  %ok = arith.andi %okA, %okB : i1
+  %k64 = arith.extui %k : i32 to i64
+  %len = arith.addi %k64, %c1 : i64
+  %r = arith.select %ok, %len, %c0 : i64
+  return %r : i64
+}
+
+// a string from the quote at `from`, as a row: (0, past its closing quote), or (fault, the offset the reading had got to)
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 func.func private @js_string(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i64) -> (i32, i64) {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
@@ -214,15 +306,23 @@ func.func private @js_string(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
   %f12 = arith.constant 12 : i32
   %f13 = arith.constant 13 : i32
   %f15 = arith.constant 15 : i32
+  %f18 = arith.constant 18 : i32
+  %k128 = arith.constant 128 : i32
+  %kdc00 = arith.constant 56320 : i32
+  %kdfff = arith.constant 57343 : i32
   %p0 = arith.addi %from, %c1 : i64
+  %plainb = llvm.mlir.addressof @js_plain : !llvm.ptr
+  %k255 = arith.constant 255 : i32
+  %z8 = arith.constant 0 : i8
   cf.br ^run(%p0, %c0 : i64, i64)
 ^run(%p: i64, %nul: i64):
+  // a byte that is the string's own: js_plain's (the end's -1 is 255 there, which is not)
   %c = func.call @js_at(%src, %n, %p) : (!llvm.ptr, i64, i64) -> i32
-  %ge = arith.cmpi sge, %c, %ksp : i32
-  %nq = arith.cmpi ne, %c, %kq : i32
-  %nb = arith.cmpi ne, %c, %kbs : i32
-  %pl1 = arith.andi %ge, %nq : i1
-  %plain = arith.andi %pl1, %nb : i1
+  %cb = arith.andi %c, %k255 : i32
+  %ci = arith.extui %cb : i32 to i64
+  %pp = llvm.getelementptr %plainb[%ci] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %pv = llvm.load %pp : !llvm.ptr -> i8
+  %plain = arith.cmpi ne, %pv, %z8 : i8
   cf.cond_br %plain, ^step, ^stop
 ^step:
   %ps = arith.addi %p, %c1 : i64
@@ -236,7 +336,16 @@ func.func private @js_string(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
   cf.cond_br %isq, ^closed(%p1, %nul : i64, i64), ^s2
 ^s2:
   %ctl = arith.cmpi slt, %c, %ksp : i32
-  cf.cond_br %ctl, ^fail(%f9, %p1 : i32, i64), ^s3
+  cf.cond_br %ctl, ^fail(%f9, %p1 : i32, i64), ^s2u
+^s2u:
+  // a byte from 0x80: a UTF-8 sequence nlohmann's scan_string takes, or the fault Utf8
+  %hib = arith.cmpi sge, %c, %k128 : i32
+  cf.cond_br %hib, ^u8, ^s3
+^u8:
+  %ul = func.call @js_utf8_len(%src, %n, %p) : (!llvm.ptr, i64, i64) -> i64
+  %ugood = arith.cmpi ne, %ul, %c0 : i64
+  %pu = arith.addi %p, %ul : i64
+  cf.cond_br %ugood, ^run(%pu, %nul : i64, i64), ^fail(%f18, %p1 : i32, i64)
 ^s3:
   %e1 = arith.cmpi uge, %p1, %n : i64
   cf.cond_br %e1, ^fail(%f10, %p1 : i32, i64), ^s4
@@ -282,6 +391,12 @@ func.func private @js_string(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
   %high = arith.andi %h1, %h2 : i1
   cf.cond_br %high, ^hi, ^lo
 ^lo:
+  // a low half alone is the fault Surrogate
+  %l1 = arith.cmpi uge, %hv, %kdc00 : i32
+  %l2 = arith.cmpi ule, %hv, %kdfff : i32
+  %lone = arith.andi %l1, %l2 : i1
+  cf.cond_br %lone, ^fail(%f12, %hp : i32, i64), ^lo2
+^lo2:
   %z0 = arith.constant 0 : i32
   %isz = arith.cmpi eq, %hv, %z0 : i32
   %isz64 = arith.extui %isz : i1 to i64
@@ -300,7 +415,13 @@ func.func private @js_string(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
   cf.cond_br %pair, ^hi2, ^fail(%f12, %hp : i32, i64)
 ^hi2:
   %lok, %lv, %lp = func.call @js_hex4(%src, %n, %hp2) : (!llvm.ptr, i64, i64) -> (i1, i32, i64)
-  cf.cond_br %lok, ^run(%lp, %nul : i64, i64), ^fail(%f11, %lp : i32, i64)
+  cf.cond_br %lok, ^hi3, ^fail(%f11, %lp : i32, i64)
+^hi3:
+  // the escape after a high half must be a low half
+  %m1 = arith.cmpi uge, %lv, %kdc00 : i32
+  %m2 = arith.cmpi ule, %lv, %kdfff : i32
+  %pairok = arith.andi %m1, %m2 : i1
+  cf.cond_br %pairok, ^run(%lp, %nul : i64, i64), ^fail(%f12, %lp : i32, i64)
 ^closed(%cp: i64, %cnul: i64):
   %anynul = arith.cmpi ne, %cnul, %c0 : i64
   // `end` set on entry: the store's reading of __json, where a NUL is a byte of the string
@@ -344,18 +465,20 @@ func.func private @js_number(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
   %digits = arith.subi %p1, %d0 : i64
   %c2 = func.call @js_at(%src, %n, %p1) : (!llvm.ptr, i64, i64) -> i32
   %isdot = arith.cmpi eq, %c2, %kdot : i32
-  %p2, %f1 = scf.if %isdot -> (i64, i1) {
+  // each part as nlohmann's scan_number reads it: a digit after '.', and one in an exponent (okd, oke)
+  %p2, %f1, %okd = scf.if %isdot -> (i64, i1, i1) {
     %q = arith.addi %p1, %c1 : i64
     %q2 = func.call @js_digits(%src, %n, %q) : (!llvm.ptr, i64, i64) -> i64
-    scf.yield %q2, %yes : i64, i1
+    %got = arith.cmpi ugt, %q2, %q : i64
+    scf.yield %q2, %yes, %got : i64, i1, i1
   } else {
-    scf.yield %p1, %no : i64, i1
+    scf.yield %p1, %no, %yes : i64, i1, i1
   }
   %c3 = func.call @js_at(%src, %n, %p2) : (!llvm.ptr, i64, i64) -> i32
   %ise = arith.cmpi eq, %c3, %ke : i32
   %isE = arith.cmpi eq, %c3, %kE : i32
   %isexp = arith.ori %ise, %isE : i1
-  %p3, %frac = scf.if %isexp -> (i64, i1) {
+  %p3, %frac, %oke = scf.if %isexp -> (i64, i1, i1) {
     %q = arith.addi %p2, %c1 : i64
     %c4 = func.call @js_at(%src, %n, %q) : (!llvm.ptr, i64, i64) -> i32
     %sp = arith.cmpi eq, %c4, %kplus : i32
@@ -364,10 +487,24 @@ func.func private @js_number(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
     %sgi = arith.extui %sg : i1 to i64
     %q2 = arith.addi %q, %sgi : i64
     %q3 = func.call @js_digits(%src, %n, %q2) : (!llvm.ptr, i64, i64) -> i64
-    scf.yield %q3, %yes : i64, i1
+    %got = arith.cmpi ugt, %q3, %q2 : i64
+    scf.yield %q3, %yes, %got : i64, i1, i1
   } else {
-    scf.yield %p2, %f1 : i64, i1
+    scf.yield %p2, %f1, %yes : i64, i1, i1
   }
+  // the integer part: a digit after '-', and a leading 0 alone (nlohmann ends the number there: "01" is two numbers)
+  %z64i = arith.constant 0 : i64
+  %hasint = arith.cmpi ugt, %digits, %z64i : i64
+  %lead = func.call @js_at(%src, %n, %d0) : (!llvm.ptr, i64, i64) -> i32
+  %k48i = arith.constant 48 : i32
+  %lz0 = arith.cmpi eq, %lead, %k48i : i32
+  %many = arith.cmpi ugt, %digits, %c1 : i64
+  %lz = arith.andi %lz0, %many : i1
+  %okz = arith.xori %lz, %yes : i1
+  %ok1 = arith.andi %hasint, %okz : i1
+  %ok2 = arith.andi %ok1, %okd : i1
+  %okn = arith.andi %ok2, %oke : i1
+  %bad = arith.xori %okn, %yes : i1
   %k0 = arith.constant 0 : i32
   %k1 = arith.constant 1 : i32
   %k2 = arith.constant 2 : i32
@@ -413,11 +550,45 @@ func.func private @js_number(%rec: !llvm.ptr, %src: !llvm.ptr, %n: i64, %from: i
   %z64 = arith.constant 0 : i64
   %evalw = arith.cmpi eq, %storew, %z64 : i64
   %isuns = arith.andi %anyuns, %evalw : i1
+<<<<<<< HEAD
   %f = scf.if %isuns -> (i32) {
     func.call @js_wr(%rec, %kat, %from) : (!llvm.ptr, i64, i64) -> ()
     func.call @js_wr(%rec, %kend, %p3) : (!llvm.ptr, i64, i64) -> ()
+||||||| fc2924b
+  %f = scf.if %isuns -> (i32) {
+    func.call @js_wr(%rec, %c14, %from) : (!llvm.ptr, i64, i64) -> ()
+    func.call @js_wr(%rec, %c15, %p3) : (!llvm.ptr, i64, i64) -> ()
+=======
+  // a Double strtod makes infinite is nlohmann's out_of_range.406, the fault Overflow; only an exponent or more than 300
+  // digits can make one
+  %isd0 = arith.cmpi eq, %kind, %k1 : i32
+  %c300 = arith.constant 300 : i64
+  %long = arith.cmpi ugt, %digits, %c300 : i64
+  %risky0 = arith.ori %isexp, %long : i1
+  %risky = arith.andi %isd0, %risky0 : i1
+  %inf = scf.if %risky -> (i1) {
+    %last = arith.subi %p3, %c1 : i64
+    %dv = func.call @js_strtod(%src, %from, %last) : (!llvm.ptr, i64, i64) -> f64
+    %dd = arith.subf %dv, %dv : f64
+    %zf = arith.constant 0.0 : f64
+    %fin = arith.cmpf oeq, %dd, %zf : f64
+    %nf = arith.xori %fin, %yes : i1
+    scf.yield %nf : i1
+  } else {
+    scf.yield %no : i1
+  }
+  %fault0 = arith.ori %isuns, %inf : i1
+  %fault = arith.ori %fault0, %bad : i1
+  %f = scf.if %fault -> (i32) {
+    func.call @js_wr(%rec, %c14, %from) : (!llvm.ptr, i64, i64) -> ()
+    func.call @js_wr(%rec, %c15, %p3) : (!llvm.ptr, i64, i64) -> ()
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
     %u = arith.constant 14 : i32
-    scf.yield %u : i32
+    %o = arith.constant 16 : i32
+    %m = arith.constant 17 : i32
+    %fu = arith.select %isuns, %u, %o : i32
+    %fm = arith.select %bad, %m, %fu : i32
+    scf.yield %fm : i32
   } else {
     scf.yield %k0 : i32
   }
@@ -854,22 +1025,6 @@ func.func @nixev_json_decode(%s: !llvm.ptr, %from: i64, %to: i64, %out: !llvm.pt
   return %r#1 : i64
 }
 
-// a syntax fault's words: their place in the blob, their length into *len
-func.func @nixev_json_what(%f: i64, %len: !llvm.ptr) -> !llvm.ptr {
-  %blob = llvm.mlir.addressof @js_what_blob : !llvm.ptr
-  %offs = llvm.mlir.addressof @js_what_off : !llvm.ptr
-  %lens = llvm.mlir.addressof @js_what_len : !llvm.ptr
-  %op = llvm.getelementptr %offs[%f] : (!llvm.ptr, i64) -> !llvm.ptr, i32
-  %o = llvm.load %op : !llvm.ptr -> i32
-  %lp = llvm.getelementptr %lens[%f] : (!llvm.ptr, i64) -> !llvm.ptr, i32
-  %l = llvm.load %lp : !llvm.ptr -> i32
-  %l64 = arith.extui %l : i32 to i64
-  llvm.store %l64, %len : i64, !llvm.ptr
-  %o64 = arith.extui %o : i32 to i64
-  %w = llvm.getelementptr %blob[%o64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  return %w : !llvm.ptr
-}
-
 // ---- the values of an index ----
 
 // the address of a buffer's first cell
@@ -886,8 +1041,8 @@ func.func private @js_addr64(%b: memref<?xi64>) -> !llvm.ptr {
   return %p : !llvm.ptr
 }
 
-// a Double: the bytes from..to read by strtod, which wants the NUL after them
-func.func private @js_mk_double(%src: !llvm.ptr, %v: !llvm.ptr, %from: i64, %to: i64) {
+// strtod of the bytes from..to, which wants the NUL after them
+func.func private @js_strtod(%src: !llvm.ptr, %from: i64, %to: i64) -> f64 {
   %c1 = arith.constant 1 : i64
   %len = arith.subi %to, %from : i64
   %len1 = arith.addi %len, %c1 : i64
@@ -908,6 +1063,11 @@ func.func private @js_mk_double(%src: !llvm.ptr, %v: !llvm.ptr, %from: i64, %to:
   %p = func.call @js_addr8(%buf) : (memref<?xi8>) -> !llvm.ptr
   %null = llvm.mlir.zero : !llvm.ptr
   %d = func.call @strtod(%p, %null) : (!llvm.ptr, !llvm.ptr) -> f64
+  return %d : f64
+}
+// a Double: the bytes from..to read by strtod
+func.func private @js_mk_double(%src: !llvm.ptr, %v: !llvm.ptr, %from: i64, %to: i64) {
+  %d = func.call @js_strtod(%src, %from, %to) : (!llvm.ptr, i64, i64) -> f64
   %t6 = arith.constant 6 : i8
   llvm.store %t6, %v : i8, !llvm.ptr
   %pay = llvm.getelementptr %v[8] : (!llvm.ptr) -> !llvm.ptr, i8

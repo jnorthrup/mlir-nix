@@ -142,6 +142,7 @@ SortedSet Store::queryReferrers(std::string_view path) {
   return res;
 }
 
+<<<<<<< HEAD
 // The build and add path is lowered/nixstore (StoreAdd.mlir: the paths added and the derivations realised; StoreRun.mlir: the builders;
 // StoreWalks.mlir: the trees; their messages StoreWords.mlir, the system's words StoreBuildDarwin.mlir.in / StoreBuildLinux.mlir.in).  A
 // lowered entry returns 1 with its error kept here, and what calls it throws it, once: no exception crosses the entry's frames, which hold
@@ -271,14 +272,113 @@ const SortedMap<composite::Text> *nixsb_input(Sb *c, const char *p, int64_t n, S
 }
 int64_t nixsb_ensure(Sb *c, const char *p, int64_t n) { return c->guard([&] { c->st->ensurePath(std::string_view(p, size_t(n))); }); }
 int64_t nixsb_closure(Sb *c, const SortedSet *in, SortedSet *out) { return c->guard([&] { *out = c->st->computeFSClosure(*in); }); }
+||||||| fc2924b
+/// Make a freshly created store object read-only with mtime 1, as Nix does.
+static void canonicalisePathMetaData(const composite::Text &path) {
+  struct stat st;
+  if (lstat(path.c_str(), &st) != 0) throw Error(composite::cat("getting attributes of '", path, "'"));
+  if (S_ISDIR(st.st_mode)) {
+    DIR *d = opendir(path.c_str());
+    if (d) {
+      composite::MutableSeries<composite::Text> names;
+      while (auto *e = readdir(d)) {
+        std::string_view n = e->d_name;
+        if (n != "." && n != "..") names.append(composite::Text(n));
+      }
+      closedir(d);
+      for (auto &n : names) canonicalisePathMetaData(path + "/" + n);
+    }
+  }
+  if (!S_ISLNK(st.st_mode)) {
+    mode_t mode = (st.st_mode & S_IXUSR) || S_ISDIR(st.st_mode) ? 0555 : 0444;
+    chmod(path.c_str(), mode);
+  }
+  struct timeval times[2] = {{1, 0}, {1, 0}};
+  lutimes(path.c_str(), times);
+=======
+/// Make a freshly created store object read-only with mtime 1, as Nix does.
+static void canonicalisePathMetaData(const composite::Text &path) {
+  struct stat st;
+  if (lstat(path.c_str(), &st) != 0) throw Error(composite::cat("getting attributes of '", path, "'"));
+  if (S_ISDIR(st.st_mode)) {
+    for (auto &n : dirNames(path)) canonicalisePathMetaData(path + "/" + n);
+  }
+  if (!S_ISLNK(st.st_mode)) {
+    mode_t mode = (st.st_mode & S_IXUSR) || S_ISDIR(st.st_mode) ? 0555 : 0444;
+    chmod(path.c_str(), mode);
+  }
+  struct timeval times[2] = {{1, 0}, {1, 0}};
+  lutimes(path.c_str(), times);
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 }
 
+<<<<<<< HEAD
 int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args, composite::Text *out, const composite::Text *input,
                std::string_view cwd) {
   Sb c;
   int64_t rc = nixsb_run(&c, prog.data(), prog.size(), args.data(), args.size(), out, input, cwd.data(), cwd.size());
   c.done(rc < 0);
   return int(rc);
+||||||| fc2924b
+static void copyRecursive(const composite::Text &from, const composite::Text &to, const PathFilter &filter,
+                          bool top = true) {
+  struct stat st;
+  if (lstat(from.c_str(), &st) != 0) throw Error(composite::cat("getting status of '", from, "': ", strerror(errno)));
+  if (S_ISREG(st.st_mode)) {
+    writeFile(to, readFile(from), (st.st_mode & S_IXUSR) ? 0755 : 0644);
+  } else if (S_ISDIR(st.st_mode)) {
+    if (mkdir(to.c_str(), 0755) != 0) throw Error(composite::cat("creating directory '", to, "': ", strerror(errno)));
+    DIR *d = opendir(from.c_str());
+    if (!d) throw Error(composite::cat("opening directory '", from, "'"));
+    composite::MutableSeries<composite::Text> names;
+    while (auto *e = readdir(d)) {
+      std::string_view n = e->d_name;
+      if (n != "." && n != "..") names.append(composite::Text(n));
+    }
+    closedir(d);
+    for (auto &n : names) {
+      composite::Text c = from + "/" + n;
+      if (filter && !filter(c, {})) continue;
+      copyRecursive(c, to + "/" + n, filter, false);
+    }
+  } else if (S_ISLNK(st.st_mode)) {
+    char buf[PATH_MAX + 1];
+    ssize_t n = readlink(from.c_str(), buf, PATH_MAX);
+    if (n < 0) throw Error(composite::cat("reading symlink '", from, "'"));
+    if (symlink(composite::Text(buf, size_t(n)).c_str(), to.c_str()) != 0)
+      throw Error(composite::cat("creating symlink '", to, "': ", strerror(errno)));
+  } else {
+    throw Error(composite::cat("file '", from, "' has an unsupported type"));
+  }
+  (void)top;
+=======
+static void copyRecursive(const composite::Text &from, const composite::Text &to, const PathFilter &filter,
+                          bool top = true) {
+  struct stat st;
+  if (lstat(from.c_str(), &st) != 0) throw Error(composite::cat("getting status of '", from, "': ", strerror(errno)));
+  if (S_ISREG(st.st_mode)) {
+    writeFile(to, readFile(from), (st.st_mode & S_IXUSR) ? 0755 : 0644);
+  } else if (S_ISDIR(st.st_mode)) {
+    if (mkdir(to.c_str(), 0755) != 0) throw Error(composite::cat("creating directory '", to, "': ", strerror(errno)));
+    bool ok;
+    composite::MutableSeries<composite::Text> names = dirNames(from, &ok);
+    if (!ok) throw Error(composite::cat("opening directory '", from, "'"));
+    for (auto &n : names) {
+      composite::Text c = from + "/" + n;
+      if (filter && !filter(c, {})) continue;
+      copyRecursive(c, to + "/" + n, filter, false);
+    }
+  } else if (S_ISLNK(st.st_mode)) {
+    char buf[PATH_MAX + 1];
+    ssize_t n = readlink(from.c_str(), buf, PATH_MAX);
+    if (n < 0) throw Error(composite::cat("reading symlink '", from, "'"));
+    if (symlink(composite::Text(buf, size_t(n)).c_str(), to.c_str()) != 0)
+      throw Error(composite::cat("creating symlink '", to, "': ", strerror(errno)));
+  } else {
+    throw Error(composite::cat("file '", from, "' has an unsupported type"));
+  }
+  (void)top;
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 }
 
 composite::Text Store::addToStore(std::string_view name, std::string_view srcPath, FileIngestionMethod method, HashAlgo algo, const PathFilter &filter,
@@ -570,6 +670,82 @@ SortedSet Store::computeFSClosure(const SortedSet &paths, bool includeOutputs) {
 // Building
 //===----------------------------------------------------------------------===//
 
+<<<<<<< HEAD
+||||||| fc2924b
+// The scan of an output's bytes for its references is BuilderOps.mlir's: the candidates' hash parts sorted once (refindex),
+// then each file's 32-digit nix32 windows bisected into them (refscan).  The walk and the reads stay here.
+extern "C" int64_t nixstore_ts_refindex(const GWin *w, int64_t n, int64_t *order);
+extern "C" int64_t nixstore_ts_refscan(const char *p, int64_t n, const GWin *w, const int64_t *order, int64_t nu, uint8_t *found);
+static SortedSet scanForReferences(const composite::Text &path, const SortedSet &candidates) {
+  composite::MutableSeries<composite::Text> hashes; // each candidate's hash part, in the candidates' order
+  for (auto &c : candidates) hashes.append(storePathHashPart(c));
+  composite::MutableSeries<GWin> w = wins(hashes);
+  composite::MutableSeries<int64_t> order(w.size());
+  composite::MutableSeries<uint8_t> found(w.size(), 0);
+  int64_t nu = nixstore_ts_refindex(w.data(), w.size(), order.data());
+  auto scan = [&](auto &self, const composite::Text &p) -> void { // a walk that calls itself: no std::function to hold it
+    struct stat st;
+    if (lstat(p.c_str(), &st) != 0) return;
+    composite::Text data;
+    if (S_ISREG(st.st_mode)) data = readFile(p);
+    else if (S_ISLNK(st.st_mode)) {
+      char buf[PATH_MAX + 1];
+      ssize_t n = readlink(p.c_str(), buf, PATH_MAX);
+      if (n > 0) data.assign(buf, n);
+    } else if (S_ISDIR(st.st_mode)) {
+      DIR *d = opendir(p.c_str());
+      if (!d) return;
+      composite::MutableSeries<composite::Text> names;
+      while (auto *e = readdir(d)) {
+        std::string_view n = e->d_name;
+        if (n != "." && n != "..") names.append(composite::Text(n));
+      }
+      closedir(d);
+      for (auto &n : names) self(self, p + "/" + n);
+      return;
+    }
+    nixstore_ts_refscan(data.data(), data.size(), w.data(), order.data(), nu, found.data());
+  };
+  scan(scan, path);
+  SortedSet refs; // the candidates are sorted, so the found ones are appended in order
+  for (uint32_t i = 0; i < found.size(); i++)
+    if (found[i]) refs.rows.append(candidates.rows[i].clone());
+  return refs;
+}
+=======
+// The scan of an output's bytes for its references is BuilderOps.mlir's: the candidates' hash parts sorted once (refindex),
+// then each file's 32-digit nix32 windows bisected into them (refscan).  The walk and the reads stay here.
+extern "C" int64_t nixstore_ts_refindex(const GWin *w, int64_t n, int64_t *order);
+extern "C" int64_t nixstore_ts_refscan(const char *p, int64_t n, const GWin *w, const int64_t *order, int64_t nu, uint8_t *found);
+static SortedSet scanForReferences(const composite::Text &path, const SortedSet &candidates) {
+  composite::MutableSeries<composite::Text> hashes; // each candidate's hash part, in the candidates' order
+  for (auto &c : candidates) hashes.append(storePathHashPart(c));
+  composite::MutableSeries<GWin> w = wins(hashes);
+  composite::MutableSeries<int64_t> order(w.size());
+  composite::MutableSeries<uint8_t> found(w.size(), 0);
+  int64_t nu = nixstore_ts_refindex(w.data(), w.size(), order.data());
+  auto scan = [&](auto &self, const composite::Text &p) -> void { // a walk that calls itself: no std::function to hold it
+    struct stat st;
+    if (lstat(p.c_str(), &st) != 0) return;
+    composite::Text data;
+    if (S_ISREG(st.st_mode)) data = readFile(p);
+    else if (S_ISLNK(st.st_mode)) {
+      char buf[PATH_MAX + 1];
+      ssize_t n = readlink(p.c_str(), buf, PATH_MAX);
+      if (n > 0) data.assign(buf, n);
+    } else if (S_ISDIR(st.st_mode)) {
+      for (auto &n : dirNames(p)) self(self, p + "/" + n);
+      return;
+    }
+    nixstore_ts_refscan(data.data(), data.size(), w.data(), order.data(), nu, found.data());
+  };
+  scan(scan, path);
+  SortedSet refs; // the candidates are sorted, so the found ones are appended in order
+  for (uint32_t i = 0; i < found.size(); i++)
+    if (found[i]) refs.rows.append(candidates.rows[i].clone());
+  return refs;
+}
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 
 void Store::ensurePath(std::string_view path) {
   if (isValidPath(path)) return;
@@ -590,8 +766,34 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath, SortedSet &v
 }
 
 void Store::addPermRoot(std::string_view storePath, std::string_view link) {
+<<<<<<< HEAD
   Sb c(this);
   c.done(nixsb_root(&c, storePath.data(), storePath.size(), link.data(), link.size()));
+||||||| fc2924b
+  nixsys::CStr linkC(link);
+  unlink(linkC);
+  if (symlink(toReal(storePath).c_str(), linkC) != 0)
+    throw Error(composite::cat("creating symlink '", link, "': ", strerror(errno)));
+  composite::Text rootDir = settings.stateDir + "/gcroots/auto";
+  createDirs(rootDir);
+  char absBuf[PATH_MAX];
+  composite::Text abs(link);
+  if (!link.starts_with('/') && getcwd(absBuf, sizeof absBuf)) abs = composite::cat(absBuf, "/", link);
+  composite::Text rootLink = rootDir + "/" + hashString(HashAlgo::SHA256, abs).to_string(HashFormat::Nix32, false).substr(0, 32);
+  unlink(rootLink.c_str());
+  symlink(abs.c_str(), rootLink.c_str());
+=======
+  nixsys::CStr linkC(link);
+  unlink(linkC);
+  if (symlink(toReal(storePath).c_str(), linkC) != 0)
+    throw Error(composite::cat("creating symlink '", link, "': ", strerror(errno)));
+  composite::Text rootDir = settings.stateDir + "/gcroots/auto";
+  createDirs(rootDir);
+  composite::Text abs = link.starts_with('/') ? composite::Text(link) : composite::cat(nixsys::cwd(), "/", link);
+  composite::Text rootLink = rootDir + "/" + hashString(HashAlgo::SHA256, abs).to_string(HashFormat::Nix32, false).substr(0, 32);
+  unlink(rootLink.c_str());
+  symlink(abs.c_str(), rootLink.c_str());
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 }
 bool Store::deletePath(std::string_view path) {
   if (!queryReferrers(path).empty()) return false;
@@ -601,8 +803,66 @@ bool Store::deletePath(std::string_view path) {
 }
 
 bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted) {
+<<<<<<< HEAD
   SortedSet roots; // the store paths the links under <stateDir>/gcroots lead to (StoreWalks.mlir)
   nixsb_roots(&settings, &roots);
+||||||| fc2924b
+  SortedSet roots;
+  auto scanRoots = [&](auto &self, const composite::Text &dir) -> void {
+    DIR *d = opendir(dir.c_str());
+    if (!d) return;
+    composite::MutableSeries<composite::Text> names;
+    while (auto *e = readdir(d)) {
+      std::string_view n = e->d_name;
+      if (n != "." && n != "..") names.append(composite::Text(n));
+    }
+    closedir(d);
+    for (auto &n : names) {
+      composite::Text p = dir + "/" + n;
+      struct stat st;
+      if (lstat(p.c_str(), &st) != 0) continue;
+      if (S_ISDIR(st.st_mode)) { self(self, p); continue; }
+      if (!S_ISLNK(st.st_mode)) continue;
+      char buf[PATH_MAX + 1];
+      ssize_t len = readlink(p.c_str(), buf, PATH_MAX);
+      if (len <= 0) continue;
+      composite::Text target(buf, size_t(len));
+      // Indirect root: a symlink to a symlink into the store.
+      char buf2[PATH_MAX + 1];
+      ssize_t len2 = readlink(target.c_str(), buf2, PATH_MAX);
+      if (len2 > 0) target.assign(buf2, len2);
+      const composite::Text &real = settings.realRoot;
+      if (!real.empty() && target.rfind(real, 0) == 0) target = composite::Text(target.substr(real.size()));
+      if (isInStore(settings.storeDir, target)) roots.insert(toStorePath(settings.storeDir, target));
+      else if (len2 <= 0 && !pathExists(target)) unlink(p.c_str());
+    }
+  };
+  scanRoots(scanRoots, settings.stateDir + "/gcroots");
+=======
+  SortedSet roots;
+  auto scanRoots = [&](auto &self, const composite::Text &dir) -> void {
+    for (auto &n : dirNames(dir)) {
+      composite::Text p = dir + "/" + n;
+      struct stat st;
+      if (lstat(p.c_str(), &st) != 0) continue;
+      if (S_ISDIR(st.st_mode)) { self(self, p); continue; }
+      if (!S_ISLNK(st.st_mode)) continue;
+      char buf[PATH_MAX + 1];
+      ssize_t len = readlink(p.c_str(), buf, PATH_MAX);
+      if (len <= 0) continue;
+      composite::Text target(buf, size_t(len));
+      // Indirect root: a symlink to a symlink into the store.
+      char buf2[PATH_MAX + 1];
+      ssize_t len2 = readlink(target.c_str(), buf2, PATH_MAX);
+      if (len2 > 0) target.assign(buf2, len2);
+      const composite::Text &real = settings.realRoot;
+      if (!real.empty() && target.rfind(real, 0) == 0) target = composite::Text(target.substr(real.size()));
+      if (isInStore(settings.storeDir, target)) roots.insert(toStorePath(settings.storeDir, target));
+      else if (len2 <= 0 && !pathExists(target)) unlink(p.c_str());
+    }
+  };
+  scanRoots(scanRoots, settings.stateDir + "/gcroots");
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
   composite::MutableSeries<composite::Text> valid = allValidPaths(); // before the closure: the list makes the index hold the directory, and the closure's infos are read from it
   SortedSet live = computeFSClosure(roots, true);
   Walk g{this, {}, {}, {}, dryRun, &deleted};

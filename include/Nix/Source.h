@@ -23,6 +23,7 @@ namespace nixfe {
 struct Pos {
   uint32_t line = 0, col = 0;
   bool valid() const { return line != 0; }
+  bool operator<(Pos o) const { return line < o.line || (line == o.line && col < o.col); }
 };
 
 /// The immutable bytes of one input.  A file is mapped read-only; anything else is owned.  Nothing
@@ -56,6 +57,8 @@ struct Origin {
 };
 /// A new origin, kept for the run (under the lock the sources are kept under: a prelowering helper makes them too).
 Origin *newOrigin();
+/// A new origin for the file `path` (its name and path), relative paths in it read against `baseDir`.
+Origin *newOrigin(composite::Chars path, composite::Chars baseDir);
 
 struct ParseError : std::runtime_error {
   Pos pos;
@@ -77,13 +80,21 @@ struct ParseOptions {
 void showSource(composite::Text &out, Origin *origin, const ParseOptions &opts);
 /// Parse a source and build nothing: its syntax errors, at the cost of the parse alone.  Throws ParseError.
 void skim(Origin *origin, const ParseOptions &opts);
+/// The computed names of the select at `pos` of `origin` (a source it has), each as Nix's show prints its expression, in
+/// order: the source parsed again from there (none when it does not parse).
+composite::MutableSeries<composite::Text> shownNames(Origin *origin, Pos pos, const ParseOptions &opts);
 
 /// A string literal with Nix escaping.
 void printLiteralString(composite::Text &out, std::string_view s);
 /// An identifier, quoted if necessary.
 void printIdentifier(composite::Text &out, std::string_view s);
+/// The same as a text of its own: a Symbol as Nix's SymbolStr prints it in a message.
+inline composite::Text identifier(std::string_view s) { composite::Text t; printIdentifier(t, s); return t; }
+/// Nix's forceNoNullByte message for a string that holds a NUL: the string shown with each NUL as U+2400.
+composite::Text nullByteMessage(std::string_view s);
 /// A float as a C++ stream writes one by default (%g: six significant digits), which is what Nix writes.
 void printFloat(composite::Text &out, double d);
+inline composite::Text floatText(double d) { composite::Text t; printFloat(t, d); return t; }
 /// A double as "%f" writes it, six decimals: what the standard library's to_string made of one.
 composite::Text fixedFloat(double d);
 bool isValidIdentifier(std::string_view s);

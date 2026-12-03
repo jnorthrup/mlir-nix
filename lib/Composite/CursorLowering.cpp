@@ -89,6 +89,18 @@ Value newSeriesBuffer(OpBuilder &b, Location loc, Type element, Value n) {
   return memref::CastOp::create(b, loc, seriesBuffer(element), fresh);
 }
 
+static Value toIndex(OpBuilder &b, Location loc, Value v) {
+  return v.getType().isIndex() ? v : arith::IndexCastOp::create(b, loc, b.getIndexType(), v).getResult();
+}
+Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
+Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
+Value load(OpBuilder &b, Location loc, Value buffer, Value i) {
+  return memref::LoadOp::create(b, loc, buffer, ValueRange{toIndex(b, loc, i)});
+}
+void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
+  memref::StoreOp::create(b, loc, v, buffer, ValueRange{toIndex(b, loc, i)});
+}
+
 namespace {
 
 /// The half type of a pair of two equal integers or floats (Join<T, T>, Twin<T>, TwinPacked<T>), else null.
@@ -141,18 +153,7 @@ struct CursorTypes : TypeConverter {
   }
 };
 
-Value toIndex(OpBuilder &b, Location loc, Value v) {
-  return v.getType().isIndex() ? v : arith::IndexCastOp::create(b, loc, b.getIndexType(), v).getResult();
-}
 Value length(OpBuilder &b, Location loc, Value buffer) { return memref::DimOp::create(b, loc, buffer, 0); }
-Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
-Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
-Value load(OpBuilder &b, Location loc, Value buffer, Value i) {
-  return memref::LoadOp::create(b, loc, buffer, ValueRange{toIndex(b, loc, i)});
-}
-void store(OpBuilder &b, Location loc, Value v, Value buffer, Value i) {
-  memref::StoreOp::create(b, loc, v, buffer, ValueRange{toIndex(b, loc, i)});
-}
 
 /// The bytes of one element of `t` where a block of them can be moved as bytes, every bit of each its value: an integer
 /// or a float of 1, 2, 4 or 8 bytes, or an index (a word).  Else 0: such an element is moved by a load and a store.
@@ -678,22 +679,27 @@ struct AtLowering : Lowering<AtOp> {
   }
 };
 
+/// A series of n elements (one buffer a component of op's element) filled by a loop over `region`, whose arguments at k are
+/// args(k): series(n) {k -> x} and alpha(xs) {x -> y}.
+LogicalResult fillSeries(ConversionPatternRewriter &rw, const TypeConverter &types, Operation *op, Value n, Region &region,
+                         function_ref<SmallVector<Value, 2>(Value)> args, StringRef what) {
+  Location loc = op->getLoc();
+  auto out = newSeriesBuffers(rw, loc, converted(types, cast<SeriesType>(op->getResult(0).getType()).getElement()), n);
+  auto loop = scf::ForOp::create(rw, loc, cIndex(rw, loc, 0), n, cIndex(rw, loc, 1));
+  rw.setInsertionPoint(loop.getBody()->getTerminator());
+  auto body = inlineBody(rw, types, region, args(loop.getInductionVar()));
+  if (failed(body) || out.empty() || body->size() != out.size()) return rw.notifyMatchFailure(op, what);
+  storeAll(rw, loc, *body, out, loop.getInductionVar());
+  rw.setInsertionPointAfter(loop);
+  replaceWith(rw, op, out);
+  return success();
+}
+
 /// series(n) {k -> x}: a buffer filled by a loop over the region.
 struct SeriesLowering : Lowering<SeriesOp> {
   using Lowering::Lowering;
   LogicalResult matchAndRewrite(SeriesOp op, OpAdaptor a, ConversionPatternRewriter &rw) const override {
-    Location loc = op.getLoc();
-    auto elements = converted(types(), cast<SeriesType>(op.getResult().getType()).getElement());
-    Value n = a.getSize();
-    auto out = newSeriesBuffers(rw, loc, elements, n);
-    auto loop = scf::ForOp::create(rw, loc, cIndex(rw, loc, 0), n, cIndex(rw, loc, 1));
-    rw.setInsertionPoint(loop.getBody()->getTerminator());
-    auto body = inlineBody(rw, types(), op.getAt(), ValueRange{loop.getInductionVar()});
-    if (failed(body) || out.empty() || body->size() != out.size()) return rw.notifyMatchFailure(op, "a series' region yields one element");
-    storeAll(rw, loc, *body, out, loop.getInductionVar());
-    rw.setInsertionPointAfter(loop);
-    replaceWith(rw, op, out);
-    return success();
+    return fillSeries(rw, types(), op, a.getSize(), op.getAt(), [](Value k) { return SmallVector<Value, 2>{k}; }, "a series' region yields one element");
   }
 };
 
@@ -701,20 +707,9 @@ struct SeriesLowering : Lowering<SeriesOp> {
 struct AlphaLowering : Lowering<AlphaOp> {
   using Lowering::Lowering;
   LogicalResult matchAndRewrite(AlphaOp op, OneToNOpAdaptor a, ConversionPatternRewriter &rw) const override {
-    Location loc = op.getLoc();
-    auto elements = converted(types(), cast<SeriesType>(op.getResult().getType()).getElement());
     ValueRange xs = a.getSeries();
-    Value n = length(rw, loc, xs[0]);
-    auto out = newSeriesBuffers(rw, loc, elements, n);
-    auto loop = scf::ForOp::create(rw, loc, cIndex(rw, loc, 0), n, cIndex(rw, loc, 1));
-    rw.setInsertionPoint(loop.getBody()->getTerminator());
-    auto x = loadAll(rw, loc, xs, loop.getInductionVar());
-    auto body = inlineBody(rw, types(), op.getXform(), x);
-    if (failed(body) || out.empty() || body->size() != out.size()) return rw.notifyMatchFailure(op, "α's region yields one element");
-    storeAll(rw, loc, *body, out, loop.getInductionVar());
-    rw.setInsertionPointAfter(loop);
-    replaceWith(rw, op, out);
-    return success();
+    return fillSeries(rw, types(), op, length(rw, op.getLoc(), xs[0]), op.getXform(), [&](Value k) { return loadAll(rw, op.getLoc(), xs, k); },
+                      "α's region yields one element");
   }
 };
 

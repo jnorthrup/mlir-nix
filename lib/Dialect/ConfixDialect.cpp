@@ -109,6 +109,7 @@ namespace {
 >>>>>>> 28ef7e733d74e0aed0388f68021a83495544162f
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 /// A call of `name`, a function of ConfixIndex.mlir (declared when the module does not define it): its results.
 ResultRange body(ConversionPatternRewriter &rw, Operation *op, StringRef name, ArrayRef<Type> results, ArrayRef<Value> args) {
   auto module = op->getParentOfType<ModuleOp>();
@@ -121,6 +122,12 @@ ResultRange body(ConversionPatternRewriter &rw, Operation *op, StringRef name, A
 ||||||| fc2924b
 Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
 Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
+||||||| fc2924b
+Value cIndex(OpBuilder &b, Location loc, int64_t v) { return arith::ConstantIndexOp::create(b, loc, v); }
+Value cInt(OpBuilder &b, Location loc, Type t, int64_t v) { return arith::ConstantOp::create(b, loc, t, b.getIntegerAttr(t, v)); }
+=======
+using composite::cIndex, composite::cInt; // CursorLowering.h's builder words; the reads below cast unsigned, Confix's own
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 Value asIndex(OpBuilder &b, Location loc, Value v) {
   return v.getType().isIndex() ? v : arith::IndexCastUIOp::create(b, loc, b.getIndexType(), v).getResult();
 }

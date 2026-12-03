@@ -11,13 +11,28 @@ namespace composite {
 // MutableSeries, ↺ and Cursor: where a Series is mutated, and says so
 //===----------------------------------------------------------------------===//
 
+/// The reads of a body whose cells lie in one row from its base(): at, first, last and count over base() and its count n
+/// (the growable, inline and borrowed bodies below).
+template <class B, class T> struct InRow {
+  static constexpr bool contiguous = true;
+  constexpr T &at(uint32_t i) { return b().base()[i]; }
+  constexpr const T &at(uint32_t i) const { return b().base()[i]; }
+  constexpr T *first() { return b().base(); }
+  constexpr T *last() { return b().base() + b().n; }
+  constexpr const T *first() const { return b().base(); }
+  constexpr const T *last() const { return b().base() + b().n; }
+  constexpr uint32_t count() const { return b().n; }
+private:
+  constexpr B &b() { return static_cast<B &>(*this); }
+  constexpr const B &b() const { return static_cast<const B &>(*this); }
+};
+
 /// The growable body: a pointer, a count and a capacity.  An append is a compare and a store; when the capacity is used up the buffer doubles
 /// through the language's own operator new.  Cells are relocated when it grows (a memcpy for plain data, a move for the rest), so they are
 /// never held by address across an append.  Move-only: the promotion of a built series to a const one is a move, and a copy would be a quiet
 /// materialization, so it does not compile.
-template <class T> struct Growable {
+template <class T> struct Growable : InRow<Growable<T>, T> {
   static constexpr bool growable = true;
-  static constexpr bool contiguous = true;
   T *p = nullptr;
   uint32_t n = 0, cap = 0;
 
@@ -37,13 +52,6 @@ template <class T> struct Growable {
 
   constexpr T *base() { return p; }
   constexpr const T *base() const { return p; }
-  constexpr T &at(uint32_t i) { return p[i]; }
-  constexpr const T &at(uint32_t i) const { return p[i]; }
-  constexpr T *first() { return p; }
-  constexpr T *last() { return p + n; }
-  constexpr const T *first() const { return p; }
-  constexpr const T *last() const { return p + n; }
-  constexpr uint32_t count() const { return n; }
   constexpr bool room() const { return true; }
   void put(T v) {
     if (n == cap) [[unlikely]] grow(n + 1);
@@ -108,20 +116,12 @@ template <class T, size_t N> constexpr auto freeze(Arr<T, N> a) { return Size<ui
 // reserved, be frozen) is not there to call.
 
 /// The inline body: N cells and a count, on the stack, no heap.  Full is full.
-template <class T, uint32_t N> struct Inline {
+template <class T, uint32_t N> struct Inline : InRow<Inline<T, N>, T> {
   static constexpr bool growable = false;
-  static constexpr bool contiguous = true;
   T cells[N]{};
   uint32_t n = 0;
   constexpr T *base() { return cells; }
   constexpr const T *base() const { return cells; }
-  constexpr T &at(uint32_t i) { return cells[i]; }
-  constexpr const T &at(uint32_t i) const { return cells[i]; }
-  constexpr T *first() { return cells; }
-  constexpr T *last() { return cells + n; }
-  constexpr const T *first() const { return cells; }
-  constexpr const T *last() const { return cells + n; }
-  constexpr uint32_t count() const { return n; }
   constexpr bool room() const { return n < N; }
   constexpr void put(T v) { cells[n++] = mv(v); }
   constexpr void dropLast() { --n; }
@@ -129,22 +129,14 @@ template <class T, uint32_t N> struct Inline {
 
 /// The borrowed body: cells over memory the caller owns (an arena, a stack array), a count and a capacity.  Full is full, and nothing is
 /// freed: the memory's owner decides its life, so a series that lives as long as an arena puts its cells there instead of on the heap.
-template <class T> struct Over {
+template <class T> struct Over : InRow<Over<T>, T> {
   static constexpr bool growable = false;
-  static constexpr bool contiguous = true;
   T *p = nullptr;
   uint32_t n = 0, cap = 0;
   constexpr Over() = default;
   constexpr Over(T *mem, uint32_t capacity) : p(mem), cap(capacity) {}
   constexpr T *base() { return p; }
   constexpr const T *base() const { return p; }
-  constexpr T &at(uint32_t i) { return p[i]; }
-  constexpr const T &at(uint32_t i) const { return p[i]; }
-  constexpr T *first() { return p; }
-  constexpr T *last() { return p + n; }
-  constexpr const T *first() const { return p; }
-  constexpr const T *last() const { return p + n; }
-  constexpr uint32_t count() const { return n; }
   constexpr bool room() const { return n < cap; }
   constexpr void put(T v) { ::new (At{p + n}) T(mv(v)); ++n; }
   constexpr void dropLast() { p[--n].~T(); }

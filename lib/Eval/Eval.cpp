@@ -262,6 +262,7 @@ void EvalState::copyContext(const Value &v, NixStringContext &ctx) {
 
 EvalState::EvalState(EvalSettings st, nixstore::Store *store) : settings(std::move(st)), store(store) {
   statsEnabled = getenv("MLNIX_STATS") != nullptr;
+  callLimit = settings.showTrace ? 0 : settings.maxCallDepth + 1; // callLambdaIn: a call past it is checked
   composite::todoSink = [](const char *what) { llvm::errs() << "TODO: " << what << "\n"; };
   settings.deferBodies = getenv("MLNIX_DEFER") != nullptr; // sea-of-nodes schedule: mint bodies on first call
   // The evaluator is single-threaded.  With threading enabled every attribute
@@ -330,6 +331,19 @@ void EvalState::printStats() {
   uint64_t vals[8]; StatsWin wins[8]; char fbuf[8][32];
   auto V = [&](std::initializer_list<uint64_t> vs) { size_t i = 0; for (uint64_t v : vs) vals[i++] = v; };
   auto F = [&](const char *fmt, std::initializer_list<double> vs) { size_t i = 0; for (double v : vs) { wins[i] = {fbuf[i], (uint64_t)snprintf(fbuf[i], 32, fmt, v)}; ++i; } };
+  struct { uint64_t bandRows = 0, bandBytes = 0, ends = 0, openingEntries = 0, openingBytes = 0, poolRows = 0, poolRowBytes = 0, nameBytes = 0,
+           freeBytes = 0, seenBytes = 0, names = 0, seen = 0, free = 0, minted = 0; } pt; // the per-file pools, in one walk
+  for (auto &p : pools) {
+    if (!p) continue;
+    pt.bandRows += p->bands.rows.size(); pt.bandBytes += uint64_t(p->bands.rows.size()) * (sizeof(::join::TwInt) + 1 + sizeof(::join::TwInt));
+    pt.ends += p->bands.ends.size();
+    pt.openingEntries += p->bands.opening.size(); pt.openingBytes += p->bands.opening.getMemorySize();
+    pt.poolRows += p->rows.size(); pt.poolRowBytes += uint64_t(p->rows.size()) * (sizeof(uint32_t) + sizeof(nixfe::Pos) + sizeof(void *) + sizeof(uint32_t) + sizeof(::join::TwInt) + sizeof(void *));
+    pt.nameBytes += p->nameCol.size() * sizeof(llvm::StringRef), pt.names += p->nameCol.size();
+    pt.freeBytes += p->freeCol.capacity() * sizeof(nixfe::FreeName), pt.free += p->freeCol.size();
+    pt.seenBytes += p->seen.getMemorySize(), pt.seen += p->seen.size();
+    for (nixev::RegionInfo *ri : p->rows.col<nixfe::PoolCol::Body>().view()) pt.minted += ri != nullptr;
+  }
   char room[512];
   auto out = [&](int32_t kind, const StatsRow *rows = nullptr, int64_t nrows = 0) {
     int64_t w = nixev_ts_stats(kind, vals, wins, rows, nrows, room, sizeof room);
@@ -378,20 +392,9 @@ void EvalState::printStats() {
 #endif
   if (!pools.empty()) {
     // What the per-file pools keep for deferred bodies: the Confix band tables, the lambda rows and their names, outside the arena.
-    uint64_t bandRows = 0, bandBytes = 0, ends = 0, openingEntries = 0, openingBytes = 0, poolRows = 0, poolRowBytes = 0, nameBytes = 0, freeBytes = 0, seenBytes = 0;
-    for (auto &p : pools) {
-      if (!p) continue;
-      bandRows += p->bands.rows.size(); bandBytes += uint64_t(p->bands.rows.size()) * (sizeof(::join::TwInt) + 1 + sizeof(::join::TwInt));
-      ends += p->bands.ends.size();
-      openingEntries += p->bands.opening.size(); openingBytes += p->bands.opening.getMemorySize();
-      poolRows += p->rows.size(); poolRowBytes += uint64_t(p->rows.size()) * (sizeof(uint32_t) + sizeof(nixfe::Pos) + sizeof(void *) + sizeof(uint32_t) + sizeof(::join::TwInt) + sizeof(void *));
-      nameBytes += p->nameCol.size() * sizeof(llvm::StringRef);
-      freeBytes += p->freeCol.capacity() * sizeof(nixfe::FreeName);
-      seenBytes += p->seen.getMemorySize();
-    }
     auto mb = [](uint64_t b) { return b / 1048576.0; };
-    V({pools.size(), bandRows, ends, openingEntries, poolRows});
-    F("%.1f", {mb(bandBytes), mb(ends * 4), mb(openingBytes), mb(poolRowBytes), mb(nameBytes), mb(freeBytes), mb(seenBytes)}); out(8);
+    V({pools.size(), pt.bandRows, pt.ends, pt.openingEntries, pt.poolRows});
+    F("%.1f", {mb(pt.bandBytes), mb(pt.ends * 4), mb(pt.openingBytes), mb(pt.poolRowBytes), mb(pt.nameBytes), mb(pt.freeBytes), mb(pt.seenBytes)}); out(8);
   }
   if (nReturns) {
     V({nSonDeadBodies, nBodies, nReturns, nRunDead, nSonDead, nSonWrong});
@@ -461,28 +464,13 @@ void EvalState::printStats() {
   V({total}); out(21);
   V({nUpdMerged, nUpdTop}); out(22);
   F("%.0f", {nsLower / 1e6, nsMint / 1e6}); out(23);
-  if (!pools.empty()) {
-    size_t names = 0, seen = 0, free = 0;
-    for (auto &p : pools) {
-      if (!p) continue;
-      names += p->nameCol.size();
-      seen += p->seen.size();
-      free += p->freeCol.size();
-    }
-    V({names, seen, free}); out(24);
-  }
+  if (!pools.empty()) { V({pt.names, pt.seen, pt.free}); out(24); }
   if (!pools.empty()) {
     // The pools are Cursors: print them by their own column names.  A row is deferred when lowering
     // meets the lambda and drained when its first call mints the body; the rest is what never ran.
-    size_t rows = 0, minted = 0;
-    for (auto &p : pools) {
-      if (!p) continue;
-      rows += p->rows.size();
-      for (nixev::RegionInfo *ri : p->rows.col<nixfe::PoolCol::Body>().view()) minted += ri != nullptr;
-    }
     size_t nm = pools[0]->rows.meta.size();
     for (size_t i = 0; i < nm; i++) wins[i] = {pools[0]->rows.meta[i], strlen(pools[0]->rows.meta[i])};
-    V({pools.size(), rows, minted, rows - minted, nm}); out(25);
+    V({pools.size(), pt.poolRows, pt.minted, pt.poolRows - pt.minted, nm}); out(25);
   }
   auto section = [&](int32_t kind, cp::TextTable<uint64_t> &m) {
     auto g = ranked(m, [](auto &e) { return e.v; });
@@ -523,7 +511,8 @@ void EvalState::addPrimOp(std::string_view name, PrimFn fn) {
   const auto &declared = ctx.getLoadedDialect<nd::NixDialect>()->prims;
   auto it = declared.find(name);
   if (it == declared.end()) llvm::report_fatal_error(cp::cat("the primop '", name, "' is registered but not declared in NixPrims.irdl.mlir").c_str());
-  registerPrimOp(name, new PrimOp{primOpName(name), it->second.arity, fn});
+  cp::Text n = primOpName(name);
+  registerPrimOp(name, new PrimOp{n.clone(), it->second.arity, fn, {cp::cat("the built-in function '", n, "'"), cp::cat("the partially applied built-in function '", n, "'")}});
 }
 
 void EvalState::registerPrimOp(std::string_view name, PrimOp *p) {
@@ -554,19 +543,32 @@ cp::Text EvalState::showPos(PosPtr pos) const {
   return cp::cat(f->file, ':', f->line, ':', f->col);
 }
 
+/// A position's file as Nix gives it in data (unsafeGetAttrPos, toXML's path=): its source accessor's path, so a corepkg
+/// (shown in errors as <nix/X> or «nix-internal»/X) is /X.
+std::string_view dataFile(std::string_view f) {
+  return f.starts_with("<nix/") ? f.substr(4, f.size() - 5) : f.starts_with("«nix-internal»/") ? f.substr(f.find('/')) : f;
+}
 
-void EvalState::warn(std::string_view msg) {
-  cp::Text line = cp::cat("warning: ", msg);
+
+void EvalState::warn(std::string_view msg, std::string_view what) {
+  // builtins.warn's goes through Nix's showErrorInfo, indent(chomp(text)) as ErrorText.mlir writes a parse error (an empty
+  // text prints nothing, not even the prefix); the others are plain
+  cp::Text line = what == "warning: " ? cp::cat(what, msg)
+                  : msg.find_last_not_of(" \n\r\t") == msg.npos ? cp::Text()
+                                                                : formatParseError(nixfe::ParseError(msg, nixfe::Pos{}, nullptr), "evaluation warning");
   nixsys::lineToStderr(line.data(), line.size());
   if (settings.abortOnWarn) throw EvalError(msg);
 }
 
-// EvalState::showType is hollowed out to MLIR: lowered/nixeval/ShowType.mlir, built into NixEval by lib/CMakeLists.txt.
+// EvalState::showType is hollowed out to MLIR: lowered/nixeval/ShowType.mlir, built into NixEval by lib/CMakeLists.txt.  Its
+// words for a primop name it (Nix's "the built-in function 'add'"), made when the primop is registered.
+extern "C" const char *nixev_primop_shown(PrimOp *p, int64_t partial) { return p->shown[partial].c_str(); }
 
 // EvalState::typeOf is hollowed out to MLIR: lowered/nixeval/TypeOps.mlir, built into NixEval by lib/CMakeLists.txt.
 
 void EvalState::throwTypeError(const char *expected, Value &v, PosPtr pos, std::string_view ctx) {
-  TypeError e(cp::cat("expected ", expected, " but found ", showType(v), ": ", printValueForTrace(v)), pos);
+  std::string_view x = expected; // Nix's forceAttrs and forceList put the position on the context alone, the other forces on both
+  TypeError e(cp::cat("expected ", x, " but found ", showType(v), ": ", printValueForTrace(v)), x == "a set" || x == "a list" ? nullptr : pos);
   if (!ctx.empty()) e.addTrace(pos, cp::Text(ctx));
   throw e;
 }
@@ -577,6 +579,17 @@ void EvalState::throwTypeError(const char *expected, Value &v, PosPtr pos, std::
 
 static Node::How howOf(Operation *op);
 static EvalFn evalFnOf(NodeKind k);
+/// Whether a formal's default is a variable bound before the formals are (an outer value, the @-argument, a sibling
+/// formal named before it: Nix's order of symbols, approximated by the source), whose cell Nix's ExprVar::maybeThunk
+/// shares with the formal when the argument lacks it (makeCell).  The default's own expression is not.
+static uint8_t sharedDefault(nd::FormalOp f) {
+  mlir::Value d = f.getDefaultValue();
+  if (!d || !d.getDefiningOp() || d.getParentRegion() != f->getParentRegion()) return d ? 1 : 0;
+  auto sib = d.getDefiningOp<nd::FormalOp>();
+  nd::LambdaOp lam = f->getParentOfType<nd::LambdaOp>(); // the names' positions, in the formals' order
+  auto at = [&](nd::FormalOp x) { auto fs = *lam.getFormals(); return (*lam.getFormalLocs())[llvm::find_if(fs, [&](Attribute a) { return cast<StringAttr>(a).getValue() == x.getName().str(); }) - fs.begin()]; };
+  return sib && lam.getFormalLocs() && at(sib) < at(f);
+}
 /// What evaluating `op` is, read once from the op: its kind, and what its operand segments say.
 static void describe(Node *n, Operation *op, const nd::NixDialect *core) {
   n->how = howOf(op);
@@ -601,9 +614,9 @@ static void describe(Node *n, Operation *op, const nd::NixDialect *core) {
       .Case<nd::StringOp>([](auto) { return NodeKind::String; })
       .Case<nd::AndOp>([](auto) { return NodeKind::And; })
       .Case<nd::OrOp>([](auto) { return NodeKind::Or; })
-      .Case<nd::UpdateOp>([](auto) { return NodeKind::Update; })
+      .Case<nd::UpdateOp>([&](auto u) { n->flags = u->hasAttr("nix.overrides"); return NodeKind::Update; })
       .Case<nd::NotOp>([](auto) { return NodeKind::Not; })
-      .Case<nd::FormalOp>([](auto) { return NodeKind::Formal; })
+      .Case<nd::FormalOp>([&](nd::FormalOp f) { n->flags = sharedDefault(f); return NodeKind::Formal; })
       .Case<nd::NeqOp>([](auto) { return NodeKind::Neq; })
       .Case<nd::ConcatListsOp>([](auto) { return NodeKind::ConcatLists; })
       .Case<nd::ConcatStringsOp>([&](auto) { n->flags = 0; return NodeKind::ConcatStrings; })
@@ -932,31 +945,26 @@ Value *EvalState::makeCell(Frame *f, Node *s, bool forced) {
   if (slot) return slot;
   if (s->kind == NodeKind::Arg) throw EvalError("internal error: unbound block argument");
   if (s->how == Node::Const || s->how == Node::Builtin) return slot = makeFixed(s);
+  if (s->kind == NodeKind::Formal) // Nix binds a formal to the argument's attribute, or to its default variable's cell (sharedDefault)
+    if (Value *arg = lookupImpl(f, s->operands[0], false); arg->type == VType::Attrs) {
+      if (const Attr *a = arg->attrs->getGuess(symbolOf(cast<nd::FormalOp>(s->def).getName()), s->rowGuess)) return slot = a->value;
+      if (s->flags) return slot = lookupImpl(f, s->operands[1], false);
+    }
   Value *nv = allocValue();
   bool eager = forced && s->how == Node::Thunk && (idx != kNoSlot || s->promo == Promotion::Once || s->promo == Promotion::InPlace);
   if (eager) {
     slot = nv;
     return evalNow(f, s, nv);
   }
-  nv->type = s->how == Node::Lambda ? VType::Lambda : VType::Thunk;
+  nv->type = s->how == Node::Lambda && forced ? VType::Lambda : VType::Thunk; // a lambda reached lazily is a thunk (Nix's maybeThunk)
   nv->thunk.node = s;
   nv->thunk.env = f;
   if (statsEnabled) [[unlikely]] statCell(f, nv);
   return slot = nv;
 }
 
-/// Evaluates the defining op of an in-place value straight into `dest`.  Lambdas are
-/// closures, built where lookup() would build them.
-void EvalState::evalDefinition(Node *def, Frame *f, Value &dest) {
-  if (def->kind == NodeKind::Lambda) {
-    dest.type = VType::Lambda;
-    dest.thunk.node = def;
-    dest.thunk.env = f;
-    if (statsEnabled && f) [[unlikely]] markPinned(f);
-  } else {
-    evalOp(def, f, dest);
-  }
-}
+/// Evaluates the defining op of an in-place value straight into `dest` (a lambda's is its closure: kEvalFns' Lambda).
+void EvalState::evalDefinition(Node *def, Frame *f, Value &dest) { evalOp(def, f, dest); }
 
 Value &EvalState::operand(Frame *f, Node *v, Value &tmp) {
   if (v && v->inPlace() && f && f->info == v->ri) {
@@ -1013,28 +1021,22 @@ void EvalState::forceCell(Value &v, PosPtr pos) {
       throw;
     }
   } else if (v.type == VType::App) {
-    Value *l = v.app.left, *r = v.app.right;
+    Value saved = v, *r = v.app.right; // put back whole when the call throws
     v.type = VType::Blackhole;
     try {
-      callFunction(*l, 1, &r, v, pos);
+      callFunction(*saved.app.left, 1, &r, v, pos);
     } catch (...) {
-      v.type = VType::App;
-      v.app.left = l;
-      v.app.right = r;
+      v = saved;
       throw;
     }
   } else if (v.type == VType::AttrApp) {
-    Value *f = v.app.left, *x = v.app.right;
-    Symbol name = Symbol(v.aux);
+    Value saved = v; // f (app.left), the name (aux), x (app.right): put back whole when the call throws
     v.type = VType::Blackhole;
     try {
-      Value *args[2] = {newStringWindow(symbols[name]), x}; // the name's own bytes, in the symbol table
-      callFunction(*f, 2, args, v, pos);
+      Value *args[2] = {newStringWindow(symbols[Symbol(saved.aux & ~kForcedFn)]), saved.app.right}; // the name's own bytes, in the symbol table
+      callFunction(*saved.app.left, 2, args, v, pos);
     } catch (...) {
-      v.type = VType::AttrApp;
-      v.aux = name;
-      v.app.left = f;
-      v.app.right = x;
+      v = saved;
       throw;
     }
   } else if (v.type == VType::Failed) {
@@ -1050,8 +1052,8 @@ void EvalState::fail(Value &v) {
 }
 
 template <class E> [[noreturn]] static void throwCopy(const E &e) {
-  E c(e.msg.clone(), e.pos);
-  for (const Trace &t : e.traces) c.traces.append(Trace{t.pos, t.msg.clone()});
+  E c(e.msg.clone(), e.pos, e.hint.clone());
+  for (const Trace &t : e.traces) c.traces.append(Trace{t.pos, t.msg.clone(), t.always});
   throw c;
 }
 
@@ -1065,15 +1067,16 @@ void EvalState::rethrowFailed(const Value &v) {
   catch (TypeError &e) { throwCopy(e); }
   catch (InfiniteRecursionError &e) { throwCopy(e); }
   catch (StackOverflowError &e) { throwCopy(e); }
+  catch (UsageError &e) { throwCopy(e); }
   catch (EvalError &e) { throwCopy(e); }
 }
 
 void EvalState::forceValueDeep(Value &v) {
   cp::WordTable<char> seen; // a set: the cells walked, by address
   auto rec = [&](auto &self, Value &v) -> void {
-    if (callDepth >= settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded");
+    if (callDepth > settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded"); // Nix's addCallDepth
     DepthGuard g(callDepth);
-    forceValue(v);
+    forceValue(v, determinePos(v, nullptr)); // Nix forces at v.determinePos(noPos): an application's call has its function's place
     if (!seen.insert(uint64_t(uintptr_t(&v)), 1)) return;
     if (v.type == VType::Attrs) {
       for (auto &a : *v.attrs) {
@@ -1085,52 +1088,45 @@ void EvalState::forceValueDeep(Value &v) {
         }
       }
     } else if (v.type == VType::List) {
-      for (size_t i = 0; i < v.listSize(); i++) self(self, *v.list.elems[i]);
+      for (size_t i = 0; i < v.listSize(); i++)
+        try { self(self, *v.list.elems[i]); } catch (EvalError &e) { e.addTrace(nullptr, cp::cat("while evaluating list element at index ", i)); throw; }
     }
   };
   rec(rec, v);
 }
 
-int64_t EvalState::forceInt(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
-  if (v.type != VType::Int) throwTypeError("an integer", v, pos, c);
-  return v.integer;
+// Nix's forceInt, forceFloat, forceBool, forceFunction and forceString put their context on any error the forcing throws
+// (eval.cc: a try around forceValue); forceAttrs and forceList on their own type error alone (eval-inline.hh).
+void EvalState::forceIn(Value &v, PosPtr pos, std::string_view c) {
+  if (!v.isThunk() || c.empty()) return forceValue(v, pos); // a value, or no context: nothing to catch
+  try { forceCell(v, pos); } catch (EvalError &e) { e.addTrace(pos, cp::Text(c)); throw; }
 }
 
+// Nix's force-and-check: forced (with the context on a thunk's error, as Nix's forces have it, but for forceAttrs and
+// forceList, which put it on the type error alone), then the type or Nix's type error
+template <VType T> static Value &forced(EvalState &st, Value &v, PosPtr pos, std::string_view c, const char *expected, bool ctxOnForce = true) {
+  ctxOnForce ? st.forceIn(v, pos, c) : st.forceValue(v, pos);
+  if (v.type != T) st.throwTypeError(expected, v, pos, c);
+  return v;
+}
+int64_t EvalState::forceInt(Value &v, PosPtr pos, std::string_view c) { return forced<VType::Int>(*this, v, pos, c, "an integer").integer; }
 double EvalState::forceFloat(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
+  forceIn(v, pos, c);
   if (v.type == VType::Int) return (double)v.integer;
   if (v.type != VType::Float) throwTypeError("a float", v, pos, c);
   return v.fpoint;
 }
-
-bool EvalState::forceBool(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
-  if (v.type != VType::Bool) throwTypeError("a Boolean", v, pos, c);
-  return v.boolean;
-}
-
-void EvalState::forceAttrs(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
-  if (v.type != VType::Attrs) throwTypeError("a set", v, pos, c);
-}
-
-void EvalState::forceList(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
-  if (v.type != VType::List) throwTypeError("a list", v, pos, c);
-}
+bool EvalState::forceBool(Value &v, PosPtr pos, std::string_view c) { return forced<VType::Bool>(*this, v, pos, c, "a Boolean").boolean; }
+void EvalState::forceAttrs(Value &v, PosPtr pos, std::string_view c) { forced<VType::Attrs>(*this, v, pos, c, "a set", false); }
+void EvalState::forceList(Value &v, PosPtr pos, std::string_view c) { forced<VType::List>(*this, v, pos, c, "a list", false); }
 
 void EvalState::forceFunction(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
+  forceIn(v, pos, c);
   if (!v.isFunction() && !(v.type == VType::Attrs && v.attrs->get(s.functor)))
     throwTypeError("a function", v, pos, c);
 }
 
-std::string_view EvalState::forceString(Value &v, PosPtr pos, std::string_view c) {
-  forceValue(v, pos);
-  if (v.type != VType::String) throwTypeError("a string", v, pos, c);
-  return v.sv();
-}
+std::string_view EvalState::forceString(Value &v, PosPtr pos, std::string_view c) { return forced<VType::String>(*this, v, pos, c, "a string").sv(); }
 
 std::string_view EvalState::forceString(Value &v, NixStringContext &ctx, PosPtr pos, std::string_view c) {
   auto s = forceString(v, pos, c);
@@ -1144,7 +1140,8 @@ std::string_view EvalState::forceStringNoCtx(Value &v, PosPtr pos, std::string_v
     std::string_view first = v.str.ctx->elems[0];
     char head = first.empty() ? '\0' : first[0]; // first[0] of a standard string was the NUL of an empty one
     std::string_view what = head == '=' ? first.substr(1) : head == '!' ? first.substr(first.find('!', 1) + 1) : first;
-    throw EvalError(cp::cat("the string '", s, "' is not allowed to refer to a store path (such as '", nixstore::baseNameOf(what), "')"), pos);
+    throw EvalError(cp::cat("the string '", s, "' is not allowed to refer to a store path (such as '", nixstore::baseNameOf(what), "')"), pos)
+        .addTrace(pos, cp::Text(c)); // Nix's withTrace(pos, errorCtx); an empty one prints nothing
   }
   return s;
 }
@@ -1204,23 +1201,19 @@ RegionInfo *EvalState::infoOfSlow(nd::LambdaOp lam) {
 // Error paths: the messages are built here, in functions of their own, and the compiler decides what to inline.
 //===----------------------------------------------------------------------===//
 
-static cp::Text lambdaDesc(nd::LambdaOp lam) {
-  if (auto n = lam.getName()) return cp::cat("function '", *n, "'");
-  return "function 'anonymous lambda'";
-}
-[[noreturn]] static void throwMissingArg(nd::LambdaOp lam, llvm::StringRef formal, PosPtr pos) {
-  throw EvalError(cp::cat(lambdaDesc(lam), " called without required argument '", formal, "'"), pos).addTrace(nd::posOfOp(lam), "from call site");
-}
-[[noreturn]] static void throwUnexpectedArg(nd::LambdaOp lam, llvm::StringRef name, PosPtr pos) {
-  throw EvalError(cp::cat(lambdaDesc(lam), " called with unexpected argument '", name, "'"), pos).addTrace(nd::posOfOp(lam), "from call site");
+/// A call's argument that the formals refuse: at the lambda, as Nix has it, the call site its frame.
+[[noreturn]] static void throwArgError(nd::LambdaOp lam, const char *what, llvm::StringRef name, PosPtr pos, cp::Text hint = {}) {
+  auto n = lam.getName();
+  throw EvalError(cp::cat("function '", n ? *n : llvm::StringRef("anonymous lambda"), what, name, "'"), nd::posOfOp(lam), cp::mv(hint)).addTrace(pos, "from call site");
 }
 [[noreturn]] static void throwUndefinedVariable(const nixfe::Name &n, PosPtr pos) { throw EvalError(cp::cat("undefined variable '", n.str(), "'"), pos); }
 [[noreturn]] static void throwMissingFormal(const nixfe::Name &n, PosPtr pos) { throw EvalError(cp::cat("missing formal argument '", n.str(), "'"), pos); }
 [[noreturn]] static void throwCannotEvaluate(mlir::Operation *o, PosPtr pos) {
   throw EvalError(cp::cat("internal error: cannot evaluate operation '", o->getName().getStringRef(), "'"), pos);
 }
-[[noreturn]] static void throwAssertFailed(nd::AssertOp a, PosPtr pos) {
-  auto txt = a.getText();
+[[noreturn]] static void throwAssertFailed(EvalState &st, Node *n, Frame *env, PosPtr pos) {
+  auto txt = cast<nd::AssertOp>(n->def).getText();
+  if (txt && n->operands[0]->kind == NodeKind::Eq) st.explainEq(n->operands[0], env, *txt, pos); // Nix's assertEqValues
   throw AssertionError(cp::cat("assertion '", txt ? *txt : llvm::StringRef("?"), "' failed"), pos);
 }
 [[noreturn]] static void throwIntOverflow(int64_t n, int64_t m, PosPtr pos) {
@@ -1229,15 +1222,14 @@ static cp::Text lambdaDesc(nd::LambdaOp lam) {
 [[noreturn]] static void throwCannotAdd(const char *type, const char *to, PosPtr pos) {
   throw EvalError(cp::cat("cannot add ", type, " to ", to), pos);
 }
-[[noreturn]] static void throwAttrMissing(llvm::StringRef name, PosPtr pos) { throw EvalError(cp::cat("attribute '", name, "' missing"), pos); }
 
 void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out, PosPtr pos) {
   auto lam = cast<nd::LambdaOp>(fun.thunk.node->def);
   if (ri->hasFormals) { // what the formals are was read once, at indexing: the op's attributes are read here only at a first call and on errors
-    try {
-      forceAttrs(*arg, pos, "while evaluating the value passed for the lambda argument");
+    try { // Nix forces the argument at the lambda and names the call site
+      forceAttrs(*arg, nd::posOfOp(lam), "while evaluating the value passed for the lambda argument");
     } catch (EvalError &e) {
-      e.addTrace(nd::posOfOp(lam), cp::cat("while calling ", lambdaDesc(lam)));
+      if (pos) e.addTrace(pos, "from call site");
       throw;
     }
     if (ri->formalsOf != lam.getOperation()) {
@@ -1254,22 +1246,15 @@ void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out,
     for (uint32_t i = 0, n = ri->nFormals; i < n; i++) {
       if (arg->attrs->get(formalSyms[i])) nFound++;
       else if (!defs[i])
-        throwMissingArg(lam, cast<StringAttr>((*lam.getFormals())[i]).getValue(), pos);
+        throwArgError(lam, "' called without required argument '", cast<StringAttr>((*lam.getFormals())[i]).getValue(), pos);
     }
-    if (!ri->ellipsis && nFound != arg->attrs->size()) {
-      auto formals = *lam.getFormals();
-      for (auto &a : *arg->attrs) {
-        bool known = false;
-        for (Attribute fa : formals)
-          if (cast<StringAttr>(fa).getValue() == symbols[a.name]) { known = true; break; }
-        if (!known) throwUnexpectedArg(lam, symbols[a.name], pos);
-      }
-    }
+    if (!ri->ellipsis && nFound != arg->attrs->size())
+      for (auto &a : *arg->attrs) // the first argument that is none of the formals
+        if (!cp::fold(cp::series(formalSyms, ri->nFormals), false, [&](bool, Symbol s) { return s == a.name; }, [](bool k) { return k; }))
+          throwArgError(lam, "' called with unexpected argument '", symbols[a.name], pos, didYouMean(symbols[a.name], formalSyms, sizeof(Symbol), ri->nFormals));
   }
-  if (callDepth >= settings.maxCallDepth)
-    throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
   DepthGuard g(callDepth);
-  auto interpret = [&] {
+  auto interpret = [&]() __attribute__((always_inline)) { // both paths below inline it: a frame a call would cost every call
     if (stackFrameOK(ri)) {
       // a body of strict ops over its one argument: the frame is two words and the argument, on the stack
       alignas(Frame) char buf[sizeof(Frame) + sizeof(Value *)];
@@ -1284,6 +1269,19 @@ void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out,
     evalTail(f, ri->resultNode, out, pos);
     if (statsEnabled) [[unlikely]] statReturn(f);
   };
+  // One compare a call, the depth check's: past callLimit (the depth limit, or 0 under --show-trace) a call is checked, and
+  // when it fails gets Nix's two frames of a call.  A catch in every call would make every throw pay a rethrow a frame.
+  // The depth is this call's, counted above; Nix's addCallDepth compares the one before it, hence the + 1.
+  if (callDepth > callLimit) [[unlikely]] {
+    if (callDepth > settings.maxCallDepth + 1) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
+    try {
+      return interpret();
+    } catch (EvalError &e) {
+      e.addTrace(nd::posOfOp(lam), lam.getName() ? cp::cat("while calling '", *lam.getName(), "'") : cp::Text("while calling anonymous lambda"));
+      if (pos) e.addTrace(pos, "from call site");
+      throw;
+    }
+  }
   interpret();
 }
 
@@ -1306,17 +1304,19 @@ void EvalState::checkResultKind(mlir::Operation *op, const Value &out) {
   }
 }
 
+// A builtin runs at its own position, which it has none of (Nix calls `fn->impl` with `vCur.determinePos(noPos)`): its errors
+// and its argument contexts carry no position, and the call's position goes on the "while calling" frame alone.  A store's
+// error is the builtin's own too (Nix's are one Error type): it becomes an evaluation error here, once, not in each builtin.
 void EvalState::callPrimOp(const PrimOp &op, Value **args, Value &out, PosPtr pos) {
+  // Nix's callFunction counts a builtin's call as it counts a lambda's (addCallDepth: compared, then counted)
+  if (callDepth > settings.maxCallDepth) throw StackOverflowError("stack overflow; max-call-depth exceeded", pos);
+  DepthGuard g(callDepth);
   try {
-    op.call(*this, args, out, pos);
+    try { op.call(*this, args, out, nullptr); } catch (nixstore::Error &e) { throw EvalError(e.what()); }
   } catch (EvalError &e) {
-    tracePrimOp(op, e, pos);
+    if (op.name != "addErrorContext") e.addTrace(pos, "while calling the '" + op.name + "' builtin");
     throw;
   }
-}
-
-void EvalState::tracePrimOp(const PrimOp &op, EvalError &e, PosPtr pos) {
-  if (op.name != "throw" && op.name != "abort" && op.name != "addErrorContext") e.addTrace(pos, "while calling the '" + op.name + "' builtin");
 }
 
 const PrimOp *EvalState::primOpByKey(llvm::StringRef key) {
@@ -1627,7 +1627,8 @@ void EvalState::evalAttrsDynamic(Node *node, Frame *env, Value &out) {
     seen.insert(uint64_t(symbolOf(names[i])) + 1, nullptr);
   for (size_t j = 0; j < nDynNames; j++) {
     Value *nv = lookupForced(env, dynNames[j]); // forced next: a cell made here is made evaluated
-    PosPtr p = dynNames[j]->pos();
+    // Nix's DynamicAttrDef pos (where its attribute path begins), after the names' positions; else the name's own
+    PosPtr p = names.size() + j < positions.size() ? nd::posOfWord(uint64_t(positions[names.size() + j])) : dynNames[j]->pos();
     forceValue(*nv, p);
     if (nv->type == VType::Null) continue;
     auto name = forceStringNoCtx(*nv, p, "while evaluating the name of a dynamic attribute");
@@ -1646,16 +1647,18 @@ void EvalState::evalAttrsDynamic(Node *node, Frame *env, Value &out) {
 // throwIntOverflow) stay C++ callbacks; the int add + overflow test, the int->float promotion, the float adds and the
 // window collection (views[nv], total) are MLIR.  The PATH case's concat is a combineAll drained once into the Text;
 // canonPath and mkPath stay here.  ConcatRec / ConcatResult layouts are the .mlir's record / result (asserted below).
-struct ConcatCtx { EvalState *st; Frame *env; Node **parts; NixStringContext *context; cp::Text *scratch; PieceContexts *own; };
+struct ConcatCtx { EvalState *st; Frame *env; Node **parts; NixStringContext *context; cp::Text *scratch; PieceContexts *own; llvm::ArrayRef<int64_t> at; };
 struct ConcatRec { uint8_t ft, kind; int64_t payload; composite::Chars w; };
 struct ConcatResult { int64_t firstType, n; double nf; int64_t nv, total; };
 static_assert(offsetof(ConcatRec, payload) == 8 && offsetof(ConcatRec, w) == 16 && sizeof(ConcatRec) == 32);
 static_assert(offsetof(ConcatResult, nf) == 16 && offsetof(ConcatResult, nv) == 24 && offsetof(ConcatResult, total) == 32 && sizeof(ConcatResult) == 40);
+// a part's place, as Nix's parser recorded it (part_pos: `+`'s operand's first token, an antiquotation's `${`)
+static PosPtr partPos(ConcatCtx *c, int64_t k) { return size_t(k) < c->at.size() ? nd::posOfWord(uint64_t(c->at[k])) : c->parts[k]->pos(); }
 extern "C" {
 void nixev_ts_concat_parts(ConcatCtx *ctx, int64_t np, int64_t forceString, composite::Chars *views, ConcatResult *res);
 int64_t nixev_ts_path_concat(const composite::Chars *pieces, int64_t np, char *into);
 void nixev_cc_part(ConcatCtx *c, int64_t k, int64_t ft, int64_t isFirst, ConcatRec *rec) {
-  Node *pv = c->parts[k]; PosPtr ppos = pv->pos();
+  Node *pv = c->parts[k]; PosPtr ppos = partPos(c, k);
   Value *v = c->st->lookupForced(c->env, pv); c->st->forceValue(*v, ppos);
   VType ftt = isFirst ? v->type : VType(ft); rec->ft = uint8_t(ftt);
   if (ftt == VType::Int || ftt == VType::Float) {
@@ -1670,7 +1673,7 @@ void nixev_cc_part(ConcatCtx *c, int64_t k, int64_t ft, int64_t isFirst, ConcatR
     rec->kind = 0; rec->payload = w.size(); rec->w = w;
   }
 }
-[[noreturn]] void nixev_cc_overflow(ConcatCtx *c, int64_t k, int64_t n, int64_t x) { throwIntOverflow(n, x, c->parts[k]->pos()); }
+[[noreturn]] void nixev_cc_overflow(ConcatCtx *c, int64_t k, int64_t n, int64_t x) { throwIntOverflow(n, x, partPos(c, k)); }
 }
 
 void EvalState::evalConcatStrings(Node *node, Frame *env, Value &out) {
@@ -1685,7 +1688,8 @@ void EvalState::evalConcatStrings(Node *node, Frame *env, Value &out) {
   composite::Chars *views = np <= 16 ? stackViews : static_cast<composite::Chars *>(alloc.Allocate(np * sizeof(composite::Chars), alignof(composite::Chars)));
   cp::Text scratch;
   PieceContexts own; // the string pieces' own contexts: shared as the result's when there is one, merged only when there are several
-  ConcatCtx ctx{this, env, node->operands, &context, &scratch, &own};
+  ConcatCtx ctx{this, env, node->operands, &context, &scratch, &own,
+                forceString ? cast<nd::InterpolateOp>(node->def).getPartPos() : cast<nd::ConcatStringsOp>(node->def).getPartPos()};
   ConcatResult r;
   nixev_ts_concat_parts(&ctx, int64_t(np), int64_t(forceString), views, &r);
   PosPtr pos = node->pos();
@@ -1703,25 +1707,32 @@ void EvalState::evalConcatStrings(Node *node, Frame *env, Value &out) {
 }
 
 Symbol EvalState::pathSymbol(const nixfe::Name &comp, Node *const *dyn, unsigned &nextDyn, Frame *env,
-                             PosPtr pos) {
+                             PosPtr pos, llvm::ArrayRef<int64_t> dynAt) { // a computed key at its own place (dyn_pos), as Nix's getName
   if (!comp.isNull()) return symbolOf(comp);
-  return symbolOfString(forceStringNoCtx(*lookupForced(env, dyn[nextDyn++]), pos, "while evaluating an attribute name"));
+  PosPtr at = nextDyn < dynAt.size() ? nd::posOfWord(uint64_t(dynAt[nextDyn])) : pos;
+  return symbolOfString(forceStringNoCtx(*lookupForced(env, dyn[nextDyn++]), at, "while evaluating an attribute name"));
 }
 
-Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess) {
+const Attr *EvalState::selectField(Value &base, Symbol key, PosPtr pos, uint32_t &guess, bool must) {
   forceValue(base, pos);
-  if (base.type != VType::Attrs)
+  if (base.type != VType::Attrs) {
+    if (!must) return nullptr;
     throwTypeError("a set", base, pos, "while selecting an attribute");
-  if (const Attr *attr = base.attrs->getGuess(key, guess)) return attr->value;
-  throwAttrMissing(symbols[key], pos);
+  }
+  const Attr *attr = base.attrs->getGuess(key, guess);
+  if (!attr && must)
+    throw EvalError(cp::cat("attribute '", nixfe::identifier(symbols[key]), "' missing"), pos, didYouMean(symbols[key], base.attrs->begin(), sizeof(Attr), base.attrs->size()));
+  return attr;
 }
 
-Value *EvalState::selectField(Value &base, Symbol key, PosPtr pos) {
-  forceValue(base, pos);
-  if (base.type != VType::Attrs)
-    throwTypeError("a set", base, pos, "while selecting an attribute");
-  if (const Attr *attr = base.attrs->get(key)) return attr->value;
-  throwAttrMissing(symbols[key], pos);
+extern "C" int64_t nixev_ts_suggest(const char *q, int64_t qn, const void *syms, int64_t stride, int64_t n, const llvm::StringRef *names, char *into, int64_t cap);
+cp::Text EvalState::didYouMean(llvm::StringRef q, const void *syms, size_t stride, size_t n) { // lowered/nixeval/Suggest.mlir
+  return cp::drainText([&](char *p, int64_t c) { return nixev_ts_suggest(q.data(), int64_t(q.size()), syms, int64_t(stride), int64_t(n), symbols.names.data(), p, c); });
+}
+
+const Attr *EvalState::getAttr(const Bindings *attrs, Symbol name, llvm::StringRef errorCtx) {
+  if (const Attr *a = attrs->get(name)) return a;
+  throw EvalError(cp::cat("attribute '", nixfe::identifier(symbols[name]), "' missing")).addTrace(nullptr, cp::Text(errorCtx));
 }
 
 void EvalState::statEval(Node *n, Frame *env) {
@@ -1752,37 +1763,62 @@ void evalApply(EvalState &st, Node *n, Frame *env, Value &out) {
   st.callFunction(*f, na, args, out, n->pos());
 }
 
+// Nix's ExprSelect frame on any error after an attribute was found (its pos2): "while evaluating the attribute 'a.b'", the
+// whole path (a computed name by its value, or when that is no string by its expression as Nix's show prints it: the
+// select's source parsed again), at the last attribute found; none in derivation-internal.nix
+[[gnu::cold, gnu::noinline]] static void selectFrame(EvalState &st, EvalError &e, nd::SelectOp sel, Node *const *dyn, Frame *env, PosPtr at) {
+  if (auto f = nd::decodePos(at); !f || f->file == "«nix-internal»/derivation-internal.nix") return;
+  cp::Text path;
+  cp::MutableSeries<cp::Text> shown; // the computed names' expressions, read once if one is needed
+  unsigned k = 0, i = 0;
+  for (const nixfe::Name &comp : sel.getPath()) {
+    Value *v = comp.isNull() ? st.lookup(env, dyn[k++]) : nullptr;
+    if (i++) path.put('.');
+    if (v) try { st.forceValue(*v, at); } catch (EvalError &) {} // Nix's getName: the name evaluated, its error dropped
+    if (v && v->type != VType::String) {
+      auto s = shown.empty() ? nd::decodePos(nd::posOfWord(nd::getPos(sel))) : cp::Maybe<nd::SrcPos>();
+      for (nixfe::Origin *o : st.origins)
+        if (s && o->name == s->file && o->text) shown = nixfe::shownNames(o, nixfe::Pos{s->line, s->col}, st.parseOptions());
+      path.put("\"${").put(k <= shown.size() ? std::string_view(shown.begin()[k - 1]) : "...").put("}\"");
+    } else nixfe::printIdentifier(path, v ? llvm::StringRef(v->sv()) : comp.str()); // a name as Nix's SymbolStr prints it
+  }
+  e.addTrace(at, cp::cat("while evaluating the attribute '", path, "'"));
+}
+
 void evalSelect(EvalState &st, Node *n, Frame *env, Value &out) {
   Node **x = n->operands;
   PosPtr pos = n->pos();
   Node *const *dyn = x + 1;
   Node *def = n->flags & Node::kDefault ? x[1 + n->nDyn] : nullptr;
-  bool dynamic = n->nDyn != 0;
   Value tb;
-  Value *cur = dynamic ? st.lookup(env, x[0]) : &st.operand(env, x[0], tb);
+  Value *cur = n->nDyn ? st.lookup(env, x[0]) : &st.operand(env, x[0], tb);
   unsigned nextDyn = 0;
-  bool first = true; // the first name has the node's row guess
-  for (const nixfe::Name &comp : cast<nd::SelectOp>(n->def).getPath()) {
-    Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos);
-    if (!def) {
-      cur = first ? st.selectField(*cur, sym, pos, n->rowGuess) : st.selectField(*cur, sym, pos);
-      first = false;
-      continue;
+  uint32_t other = 0; // the first name has the node's row guess
+  auto sel = cast<nd::SelectOp>(n->def);
+  const Attr *found = nullptr; // Nix's pos2: the last attribute found
+  try {
+    for (const nixfe::Name &comp : sel.getPath()) {
+      Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos, sel.getDynPos());
+      const Attr *a = st.selectField(*cur, sym, pos, found ? other : n->rowGuess, !def);
+      if (!a) return copyFrom(st, st.lookupImpl(env, def, true), out, pos);
+      cur = (found = a)->value;
     }
-    st.forceValue(*cur, pos);
-    if (cur->type != VType::Attrs) return copyFrom(st, st.lookupImpl(env, def, true), out, pos);
-    const Attr *a = first ? cur->attrs->getGuess(sym, n->rowGuess) : cur->attrs->get(sym);
-    first = false;
-    if (!a) return copyFrom(st, st.lookupImpl(env, def, true), out, pos);
-    cur = a->value;
+    copyFrom(st, cur, out, found->pos ? st.positionOf(*found) : pos); // Nix forces the value at pos2
+  } catch (EvalError &e) {
+    if (found && found->pos) selectFrame(st, e, sel, dyn, env, st.positionOf(*found));
+    throw;
   }
-  copyFrom(st, cur, out, pos);
+}
+
+// Nix's evalBool: a condition's or operand's context goes on any error its evaluation throws, not only on its type error
+static bool evalBool(EvalState &st, Frame *env, Node *v, PosPtr pos, const char *ctx) {
+  Value t;
+  try { return st.forceBool(st.operand(env, v, t), pos, ""); } catch (EvalError &e) { e.addTrace(pos, cp::Text(ctx)); throw; }
 }
 
 void evalIf(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value tc;
   PosPtr pos = n->pos();
-  bool c = st.forceBool(st.operand(env, n->operands[0], tc), pos, "while evaluating a branch condition");
+  bool c = evalBool(st, env, n->operands[0], pos, "while evaluating a branch condition");
   st.evalTail(env, n->operands[c ? 1 : 2], out, pos);
 }
 
@@ -1806,15 +1842,14 @@ void evalHasAttr(EvalState &st, Node *n, Frame *env, Value &out) {
   Value tb;
   Value *cur = n->nDyn ? st.lookup(env, x[0]) : &st.operand(env, x[0], tb);
   unsigned nextDyn = 0;
-  bool first = true; // the first name has the node's row guess
-  for (const nixfe::Name &comp : cast<nd::HasAttrOp>(n->def).getPath()) {
-    st.forceValue(*cur, pos);
-    Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos);
-    if (cur->type != VType::Attrs) return st.mkBool(out, false);
-    const Attr *a = first ? cur->attrs->getGuess(sym, n->rowGuess) : cur->attrs->get(sym);
-    first = false;
+  uint32_t other = 0, *guess = &n->rowGuess; // the first name has the node's row guess
+  auto has = cast<nd::HasAttrOp>(n->def);
+  for (const nixfe::Name &comp : has.getPath()) {
+    st.forceValue(*cur, pos); // Nix's order: the set, then the name
+    Symbol sym = st.pathSymbol(comp, dyn, nextDyn, env, pos, has.getDynPos());
+    const Attr *a = st.selectField(*cur, sym, pos, *guess, false);
     if (!a) return st.mkBool(out, false);
-    cur = a->value;
+    cur = a->value, guess = &other;
   }
   st.mkBool(out, true);
 }
@@ -1823,35 +1858,41 @@ void evalList(EvalState &st, Node *n, Frame *env, Value &out) { st.mkList(out, n
 void evalString(EvalState &st, Node *n, Frame *, Value &out) { st.mkStringWindow(out, cast<nd::StringOp>(n->def).getValue().str()); }
 
 void evalAnd(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value t1, t2;
   PosPtr pos = n->pos();
-  if (!st.forceBool(st.operand(env, n->operands[0], t1), pos, "in the left operand of the AND (&&) operator")) return st.mkBool(out, false);
-  st.mkBool(out, st.forceBool(st.operand(env, n->operands[1], t2), pos, "in the right operand of the AND (&&) operator"));
+  if (!evalBool(st, env, n->operands[0], pos, "in the left operand of the AND (&&) operator")) return st.mkBool(out, false);
+  st.mkBool(out, evalBool(st, env, n->operands[1], pos, "in the right operand of the AND (&&) operator"));
 }
 void evalOr(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value t1, t2;
   PosPtr pos = n->pos();
-  if (st.forceBool(st.operand(env, n->operands[0], t1), pos, "in the left operand of the OR (||) operator")) return st.mkBool(out, true);
-  st.mkBool(out, st.forceBool(st.operand(env, n->operands[1], t2), pos, "in the right operand of the OR (||) operator"));
+  if (evalBool(st, env, n->operands[0], pos, "in the left operand of the OR (||) operator")) return st.mkBool(out, true);
+  st.mkBool(out, evalBool(st, env, n->operands[1], pos, "in the right operand of the OR (||) operator"));
 }
 void evalImpl(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value t1, t2;
   PosPtr pos = n->pos();
-  if (!st.forceBool(st.operand(env, n->operands[0], t1), pos, "in the left operand of the IMPL (->) operator")) return st.mkBool(out, true);
-  st.mkBool(out, st.forceBool(st.operand(env, n->operands[1], t2), pos, "in the right operand of the IMPL (->) operator"));
+  if (!evalBool(st, env, n->operands[0], pos, "in the left operand of the IMPL (->) operator")) return st.mkBool(out, true);
+  st.mkBool(out, evalBool(st, env, n->operands[1], pos, "in the right operand of the IMPL (->) operator"));
 }
 void evalNot(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value t;
-  st.mkBool(out, !st.forceBool(st.operand(env, n->operands[0], t), n->pos(), "in the argument of the not operator"));
+  st.mkBool(out, !evalBool(st, env, n->operands[0], n->pos(), "in the argument of the not operator"));
 }
 
 void evalUpdate(EvalState &st, Node *n, Frame *env, Value &out) {
+  // Nix's evalForUpdate: the right operand first, each forced as Nix's evalAttrs does (its context on any error, at the
+  // operand's own place: Expr::getPos, which is also where a variable is forced)
   Value tl, tr;
-  PosPtr pos = n->pos();
-  Value *l = &st.operand(env, n->operands[0], tl);
-  st.forceAttrs(*l, pos, "in the left operand of the update (//) operator");
-  Value *r = &st.operand(env, n->operands[1], tr);
-  st.forceAttrs(*r, pos, "in the right operand of the update (//) operator");
+  auto u = cast<nd::UpdateOp>(n->def);
+  auto side = [&](unsigned k, Value &t, const char *ctx) -> Value * {
+    if (Value *x = k && n->flags & Node::kOverrides ? &st.operand(env, n->operands[1], t) : nullptr) // a rec set's `__overrides`:
+      return st.forceAttrs(*x, st.determinePos(*x, nullptr), "while evaluating the `__overrides` attribute"), x; // the set's own attribute, as Nix's ExprAttrs::eval
+    auto at = [&] { return nd::posOfWord(uint64_t(k ? u.getRhsPos() : u.getLhsPos())); }; // read off the op only when needed
+    try {
+      Value *x = &st.operand(env, n->operands[k], t);
+      if (x->type != VType::Attrs) st.forceAttrs(*x, at(), "");
+      return x;
+    } catch (EvalError &e) { e.addTrace(at(), cp::Text(ctx)); throw; }
+  };
+  Value *r = side(1, tr, "in the right operand of the update (//) operator");
+  Value *l = side(0, tl, "in the left operand of the update (//) operator");
   if (l->attrs->empty()) { out = *r; return; }
   if (r->attrs->empty()) { out = *l; return; }
   st.mkAttrs(out, st.updateAttrs(l->attrs, r->attrs));
@@ -1860,10 +1901,11 @@ void evalUpdate(EvalState &st, Node *n, Frame *env, Value &out) {
 void evalConcatLists(EvalState &st, Node *n, Frame *env, Value &out) {
   Value tl, tr;
   PosPtr pos = n->pos();
-  Value *l = &st.operand(env, n->operands[0], tl);
-  st.forceList(*l, pos, "in the left operand of the list concatenation operator");
-  Value *r = &st.operand(env, n->operands[1], tr);
-  st.forceList(*r, pos, "in the right operand of the list concatenation operator");
+  Value *l = &st.operand(env, n->operands[0], tl), *r; // Nix's ExprOpConcatLists: both operands evaluated, then each a list
+  st.forceValue(*l, pos);
+  st.forceValue(*(r = &st.operand(env, n->operands[1], tr)), pos);
+  st.forceList(*l, pos, "while evaluating one of the elements to concatenate");
+  st.forceList(*r, pos, "while evaluating one of the elements to concatenate");
   if (l->listSize() == 0) { out = *r; return; }
   if (r->listSize() == 0) { out = *l; return; }
   st.concatLists(*l, *r, out);
@@ -1883,21 +1925,20 @@ void evalFormal(EvalState &st, Node *n, Frame *env, Value &out) {
 
 void evalWithVar(EvalState &st, Node *n, Frame *env, Value &out) {
   auto w = cast<nd::WithVarOp>(n->def);
-  PosPtr pos = n->pos();
   Symbol sym = st.symbolOf(w.getName());
-  for (Node *sc : n->args()) {
+  for (unsigned k = 0; Node *sc : n->args()) { // each scope framed at its `with` keyword (with_pos, read off the op only when needed)
     Value *sv = st.lookup(env, sc);
-    st.forceAttrs(*sv, sc->pos(), "while evaluating the first subexpression of a with expression");
-    if (const Attr *a = sv->attrs->get(sym)) return copyFrom(st, a->value, out, pos);
+    if (sv->type != VType::Attrs) st.forceAttrs(*sv, nd::posOfWord(uint64_t(w.getWithPos()[k])), "while evaluating the first subexpression of a with expression");
+    k++;
+    if (const Attr *a = sv->attrs->get(sym)) return copyFrom(st, a->value, out, n->pos());
   }
-  throwUndefinedVariable(w.getName(), pos);
+  throwUndefinedVariable(w.getName(), n->pos());
 }
 
 void evalAssert(EvalState &st, Node *n, Frame *env, Value &out) {
-  Value tc;
   PosPtr pos = n->pos();
-  bool c = st.forceBool(st.operand(env, n->operands[0], tc), pos, "in the condition of the assert statement");
-  if (!c) throwAssertFailed(cast<nd::AssertOp>(n->def), pos);
+  bool c = evalBool(st, env, n->operands[0], pos, "in the condition of the assert statement");
+  if (!c) throwAssertFailed(st, n, env, pos);
   st.evalTail(env, n->operands[1], out, pos);
 }
 
@@ -1912,8 +1953,9 @@ void evalPrim(EvalState &st, Node *n, Frame *env, Value &out) { // an op of a co
     }
     try {
       args[i] = st.lookupForced(env, n->operands[i]);
-    } catch (EvalError &e) { // where the primop would have forced it: under the frame callPrimOp gives the primop's own errors
-      st.tracePrimOp(*n->prim, e, n->pos());
+    } catch (EvalError &) { // the primop forces it first: run it on the failed cell, so its own context and frame go on
+      for (unsigned j = i; j < n->nOperands; j++) args[j] = st.lookup(env, n->operands[j]);
+      st.callPrimOp(*n->prim, args, out, n->pos());
       throw;
     }
   }
@@ -1943,7 +1985,11 @@ void evalOther(EvalState &st, Node *n, Frame *env, Value &out) {
 constexpr EvalFn kEvalFns[] = {
     /* Arg */ evalOther, evalList, evalAttrsNode, evalSelect, evalHasAttr, evalApply, evalIf, evalAssert, evalNot, evalAnd, evalOr, evalImpl,
     evalEq<true>, evalEq<false>, evalUpdate, evalConcatLists, evalConcatStringsNode, evalWithVar, evalFormal, evalInt, evalBool, evalNull,
-    evalFloat, evalString, evalPath, evalBuiltin, /* Lambda */ evalOther, evalPrim, evalOther};
+    evalFloat, evalString, evalPath, evalBuiltin, /* Lambda: its closure (where lookup() would build it, or a lambda thunk forced) */
+    [](EvalState &st, Node *n, Frame *env, Value &out) {
+      out.type = VType::Lambda, out.thunk.node = n, out.thunk.env = env;
+      if (st.statsEnabled && env) [[unlikely]] st.markPinned(env);
+    }, evalPrim, evalOther};
 static_assert(sizeof(kEvalFns) / sizeof(kEvalFns[0]) == unsigned(NodeKind::Other) + 1, "one evaluation function a node kind");
 } // namespace
 
@@ -2010,8 +2056,9 @@ const Attr *nixev_attr_get(EvalState *st, Value *v, int64_t which) {
   return v->attrs->get(which == 0 ? st->s.outPath : st->s.toString);
 }
 [[noreturn]] void nixev_coerce_throw(EvalState *st, Value *v, PosPtr pos, const char *errorCtx, int64_t errorCtxLen) {
-  TypeError e(cp::cat("cannot coerce ", EvalState::showType(*v), " to a string: ", st->printValueForTrace(*v)), pos);
-  if (errorCtxLen) e.addTrace(pos, cp::Text(std::string_view(errorCtx, size_t(errorCtxLen))));
+  // Nix's withTrace(pos, errorCtx): the position on the context alone (a trace with no text never prints)
+  TypeError e(cp::cat("cannot coerce ", EvalState::showType(*v), " to a string: ", st->printValueForTrace(*v)));
+  e.addTrace(pos, cp::Text(std::string_view(errorCtx, size_t(errorCtxLen))));
   throw e;
 }
 void nixev_text_set(cp::Text *out, const char *p, int64_t n) { *out = cp::Text(p, size_t(n)); }
@@ -2021,16 +2068,15 @@ void nixev_float_text(cp::Text *out, double d) { *out = nixfe::fixedFloat(d); }
 void nixev_copy_path(EvalState *st, NixStringContext *ctx, const char *p, int64_t n, cp::Text *out) {
   *out = st->copyPathToStore(*ctx, std::string_view(p, size_t(n)));
 }
-// one list element: the recursion (canonicalizePath true, the default argument the C++ loop gave it), its piece
-// appended to the result and freed here; the EvalError keeps its trace
+// one list element: the recursion (canonicalizePath true, the default argument the C++ loop gave it) under Nix's context
+// for an element, its piece appended to the result and freed here; any error it throws takes the list's own context
 void nixev_coerce_elem(EvalState *st, Value *e, NixStringContext *ctx, int64_t coerceMore, int64_t copyToStore,
                        PosPtr pos, const char *errorCtx, int64_t errorCtxLen, cp::Text *result) {
   try {
-    cp::Text piece = st->coerceToString(*e, *ctx, coerceMore != 0, copyToStore != 0, pos,
-                                        std::string_view(errorCtx, size_t(errorCtxLen)));
+    cp::Text piece = st->coerceToString(*e, *ctx, coerceMore != 0, copyToStore != 0, pos, "while evaluating one element of the list");
     result->put(piece.data(), piece.size());
   } catch (EvalError &err) {
-    err.addTrace(pos, "while evaluating one element of the list");
+    err.addTrace(pos, cp::Text(errorCtx, size_t(errorCtxLen)));
     throw;
   }
 }
@@ -2094,25 +2140,57 @@ extern "C" {
 int64_t nixev_ts_eq(EvalState *st, Value *v1, Value *v2, PosPtr pos, CmpError *err);
 int64_t nixev_ts_lt(EvalState *st, Value *v1, Value *v2, PosPtr pos, CmpError *err);
 }
-// the one throw of a comparison's Left: Nix's wording, with the two values' types
-[[noreturn]] void throwCmpError(const CmpError &e, PosPtr pos) {
-  if (e.code == 0)
-    throw EvalError(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b)), pos);
-  throw EvalError(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b),
-                          "; values of that type are incomparable"), pos);
+// the one throw of a comparison's Left: Nix's wording (CompareValues in primops.cc), with the two values' types and values,
+// and its "while comparing two list elements" once a list level the Left came up through (the code's bits from 8)
+[[noreturn]] void throwCmpError(EvalState &st, const CmpError &e, PosPtr pos) {
+  EvalError x(cp::cat("cannot compare ", EvalState::showType(*e.a), " with ", EvalState::showType(*e.b), e.code & 0xff ? "; values of that type are incomparable (values are " : "; values are ",
+                      st.printValueForTrace(*e.a), " and ", st.printValueForTrace(*e.b), e.code & 0xff ? ")" : ""), pos);
+  for (int64_t k = e.code >> 8; k > 0; k--) x.addTrace(nullptr, "while comparing two list elements");
+  throw cp::mv(x);
 }
 
 bool EvalState::eqValues(Value &v1, Value &v2, PosPtr pos) {
   CmpError err{};
   int64_t r = nixev_ts_eq(this, &v1, &v2, pos, &err);
-  if (r == kCmpLeft) throwCmpError(err, pos);
+  if (r == kCmpLeft) throwCmpError(*this, err, pos);
   return r != 0;
+}
+
+// assertEqValues (CmpOps.mlir's eq walk with an explanation): the error is made first and the walk adds its steps as it
+// comes back up (nixev_ceq_step); the Left's code says the difference (CmpOps.mlir's @ceq_why), in Nix's wording.  The
+// steps carry no position: Nix's ExprOpEq has none (parser.y).
+extern "C" void nixev_ceq_step(EvalState *st, AssertionError *e, int64_t n, const Attr *a, const Attr *b) {
+  if (n < 0) return void(e->addTrace(nullptr, "while comparing a derivation by its 'outPath' attribute"));
+  if (!a) return void(e->addTrace(nullptr, cp::cat("while comparing list element ", n)));
+  if (b->pos) e->addTrace(st->positionOf(*b), "where right hand side is");
+  if (a->pos) e->addTrace(st->positionOf(*a), "where left hand side is");
+  e->addTrace(nullptr, cp::cat("while comparing attribute '", st->symbols[a->name], "'"));
+}
+extern "C" int64_t nixev_ts_why(EvalState *st, Value *v1, Value *v2, PosPtr pos, AssertionError *ex, CmpError *err);
+void EvalState::explainEq(Node *eq, Frame *env, llvm::StringRef text, PosPtr pos) {
+  Value &a = *lookupForced(env, eq->operands[0]), &b = *lookupForced(env, eq->operands[1]);
+  AssertionError e("");
+  CmpError why{};
+  if (nixev_ts_why(this, &a, &b, eq->pos(), &e, &why) != kCmpLeft || why.code < 2 || why.code > 11) return;
+  Value &l = *why.a, &r = *why.b;
+  // Nix's wording by code (CmpOps.mlir's @ceq_why): before the left value, between the two, after the right
+  static constexpr const char *w[][3] = {{"", " with value '", "' is not equal to "}, {"", " of value '", "' is not equal to "},
+    {"boolean '", "' is not equal to boolean '", "'"}, {"string '", "' is not equal to string '", "'"}, {"path '", "' is not equal to path '", "'"},
+    {"', left hand side is '", "', right hand side is '", "'"}, {"attribute names of attribute set '", "' differs from attribute set '", "'"},
+    {"' is contained in '", "', but not in '", "'"}, {"' is missing in '", "', but is contained in '", "'"}};
+  int64_t c = why.code & 0xffffffff;
+  if (c == 11) e.msg = "distinct functions and immediate comparisons of identical functions compare as unequal";
+  else if (c <= 3) e.msg = cp::cat(showType(l), w[c - 2][1], printValueForTrace(l), w[c - 2][2], showType(r), w[c - 2][1], printValueForTrace(r), "'");
+  else e.msg = cp::cat(c == 7 ? cp::cat("list of size '", l.listSize(), "' is not equal to list of size '", r.listSize()) : c >= 9 ? cp::cat("attribute name '", symbols[uint32_t(why.code >> 32)]) : cp::Text(),
+                         w[c - 2][0], printValueForTrace(l), w[c - 2][1], printValueForTrace(r), w[c - 2][2]);
+  e.addTrace(pos, cp::cat("while evaluating the condition of the assertion '", text, "'"));
+  throw std::move(e);
 }
 
 bool EvalState::lessThan(Value &v1, Value &v2, PosPtr pos) {
   CmpError err{};
   int64_t r = nixev_ts_lt(this, &v1, &v2, pos, &err);
-  if (r == kCmpLeft) throwCmpError(err, pos);
+  if (r == kCmpLeft) throwCmpError(*this, err, pos);
   return r != 0;
 }
 
@@ -2132,8 +2210,7 @@ extern "C" size_t nixev_ts_pv(int32_t kind, int64_t a, int64_t b, char *into, si
 enum PvWord : int32_t { PV_true, PV_false, PV_null, PV_repeated, PV_setOpen, PV_eq, PV_semi, PV_setClose, PV_listOpen, PV_space, PV_listClose,
   PV_code, PV_infinite, PV_lambda, PV_primop, PV_primopApp, PV_error, PV_guilClose, PV_derivation, PV_setElide, PV_listElide, PV_lambdaTrace,
   PV_at, PV_primopTrace, PV_primopAppTrace, PV_thunk, PV_semiTrace, PV_guilOpen, PV_elidedTail, PV_question = 35, PV_setOpenTrace, PV_setCloseTrace, PV_listOpenTrace, PV_listCloseTrace };
-static void tsPv(cp::Text &o, int32_t kind, int64_t a, int64_t b, size_t cap) { size_t at = o.size();
-  o.resize(at + cap); o.truncate(at + nixev_ts_pv(kind, a, b, o.begin() + at, cap)); }
+static void tsPv(cp::Text &o, int32_t kind, int64_t a, int64_t b, size_t cap) { cp::writeAt(o, o.size(), cap, [&](char *p, size_t n) { return nixev_ts_pv(kind, a, b, p, n); }); }
 
 // The Attrs/List composition is hollowed into lowered/nixeval/PrintCompOps.mlir: a trikeshed.combineAll of the
 // per-attr/element pieces with the separators and brackets, drained once into the Text.  The recursion into child
@@ -2148,8 +2225,7 @@ extern "C" void nixev_pv_piece(void *p, int64_t j, void **pp, int64_t *nn) {
     else if (j & 1) c.st->printValue(t, *(*c.rows)[uint32_t(j / 2)]->value, c.seen, c.depth + 1);
     else nixfe::printIdentifier(t, c.st->symbols[(*c.rows)[uint32_t(j / 2)]->name]); }
   *pp = (void *)t.data(); *nn = int64_t(t.size()); }
-static void tsComp(cp::Text &o, PvComp &c, int32_t k, int64_t n) { size_t at = o.size(), need = nixev_ts_pv_comp(&c, k, n, nullptr, 0);
-  o.resize(at + need); nixev_ts_pv_comp(&c, k, n, o.begin() + at, need); o.truncate(at + need); } // size pass renders, drain writes
+static void tsComp(cp::Text &o, PvComp &c, int32_t k, int64_t n) { cp::drainInto(o, [&](char *p, int64_t m) { return nixev_ts_pv_comp(&c, k, n, p, m); }); } // size pass renders, drain writes
 
 void EvalState::printValue(cp::Text &out, Value &v, cp::WordTable<char> *seen, size_t depth) {
   if (depth > settings.maxCallDepth) throw StackOverflowError("stack overflow");
@@ -2330,8 +2406,8 @@ nixfe::ParseOptions EvalState::parseOptions() {
   po.lintAbsolutePaths = settings.lintAbsolutePaths;
   po.lintShortPaths = settings.lintShortPaths;
   po.lintUrls = settings.lintUrls;
-  po.onWarning = [](const nixfe::ParseError &e) {
-    cp::Text line = formatParseError(e, "warning");
+  po.onWarning = [](const nixfe::ParseError &e) { // a lint's, or a plain warn() with no origin (the parser's cursed or)
+    cp::Text line = e.origin ? formatParseError(e, "warning") : cp::cat("warning: ", e.what());
     nixsys::lineToStderr(line.data(), line.size());
   };
   return po;
@@ -2355,6 +2431,8 @@ static cp::Own<mlir::PassManager> makeOptimizer(mlir::MLIRContext &ctx, const Ev
     throw EvalError(cp::cat("invalid pass pipeline '", text, "': ", err));
   return pm;
 }
+// the optimization pipeline over an expression, made once an evaluator
+static void optimize(EvalState &st, nd::ExprOp op) { if (!st.optimizer) st.optimizer = makeOptimizer(st.ctx, st.settings); if (mlir::failed(st.optimizer->run(op))) throw EvalError("the optimization pipeline failed"); }
 
 nd::ExprOp EvalState::lowerToMLIR(nixfe::Origin *origin, const composite::MutableSeries<composite::Text> *scopeNames) {
   nixfe::ParseOptions po = parseOptions();
@@ -2381,10 +2459,7 @@ nd::ExprOp EvalState::lowerToMLIR(nixfe::Origin *origin, const composite::Mutabl
   nd::ExprOp op = nixfe::genExpr(*module, origin, po, sym, go);
   // The expression is IsolatedFromAbove and not yet referenced by any frame,
   // so it can be rewritten freely before evaluation starts.
-  if (settings.optimize) {
-    if (!optimizer) optimizer = makeOptimizer(ctx, settings);
-    if (mlir::failed(optimizer->run(op))) throw EvalError("the optimization pipeline failed");
-  }
+  if (settings.optimize) optimize(*this, op);
   if (statsEnabled) {
     op->walk([&](mlir::Operation *o) { ++countOf(opStats, o->getName()).n[0]; });
     nsLower += nixsys::monotonicNs() - t0;
@@ -2440,10 +2515,7 @@ void EvalState::prelowerLoop() {
       pl = newPrelowered(path);
     }
     try {
-      nixfe::Origin *origin = nixfe::newOrigin();
-      origin->name = path.clone();
-      origin->path = path.clone();
-      origin->baseDir = nixstore::dirOf(path);
+      nixfe::Origin *origin = nixfe::newOrigin(path, nixstore::dirOf(path));
       origin->text = nixfe::Source::mapFile(path);
       if (origin->text) {
         nixfe::GenOptions go;
@@ -2519,10 +2591,7 @@ nd::ExprOp EvalState::takePrelowered(std::string_view resolved) {
   op.setSymName(cp::cat("expr", exprCounter++));
   module->push_back(op);
   pl->mod = nullptr;
-  if (settings.optimize && !pl->optimized) {
-    if (!optimizer) optimizer = makeOptimizer(ctx, settings);
-    if (mlir::failed(optimizer->run(op))) throw EvalError("the optimization pipeline failed");
-  }
+  if (settings.optimize && !pl->optimized) optimize(*this, op);
   if (pl->index) { // indexed by the helper: its regions and the captures of the bodies minted later become the evaluator's
     for (auto &[r, ri] : pl->index->regions) regionInfos.at(uint64_t(uintptr_t(r))) = ri;
     for (auto &[key, n] : pl->index->captures) setNode(key, n);
@@ -2537,87 +2606,13 @@ Value *EvalState::evalExprOp(nd::ExprOp op) {
   return lookup(f, ri->resultNode);
 }
 
-static const char *corepkgsFetchurl = R"NIX({
-  system ? "", # obsolete
-  url,
-  hash ? "", # an SRI hash
-
-  # Legacy hash specification
-  md5 ? "",
-  sha1 ? "",
-  sha256 ? "",
-  sha512 ? "",
-  outputHash ?
-    if hash != "" then
-      hash
-    else if sha512 != "" then
-      sha512
-    else if sha1 != "" then
-      sha1
-    else if md5 != "" then
-      md5
-    else
-      sha256,
-  outputHashAlgo ?
-    if hash != "" then
-      ""
-    else if sha512 != "" then
-      "sha512"
-    else if sha1 != "" then
-      "sha1"
-    else if md5 != "" then
-      "md5"
-    else
-      "sha256",
-
-  executable ? false,
-  unpack ? false,
-  name ? baseNameOf (toString url),
-  impure ? false,
-}:
-
-derivation (
-  {
-    builder = "builtin:fetchurl";
-
-    # New-style output content requirements.
-    outputHashMode = if unpack || executable then "recursive" else "flat";
-
-    inherit
-      name
-      url
-      executable
-      unpack
-      ;
-
-    system = "builtin";
-
-    # No need to double the amount of network traffic
-    preferLocalBuild = true;
-
-    # This attribute does nothing; it's here to avoid changing evaluation results.
-    impureEnvVars = [
-      "http_proxy"
-      "https_proxy"
-      "ftp_proxy"
-      "all_proxy"
-      "no_proxy"
-    ];
-
-    # To make "nix-prefetch-url" work.
-    urls = [ url ];
-  }
-  // (if impure then { __impure = true; } else { inherit outputHashAlgo outputHash; })
-)
-)NIX";
 
 // The Nix sources lib/Corepkgs/*.nix, embedded by lib/Corepkgs/Embed.cmake: <nix/flake.nix> and the like.
 static const struct { const char *path, *text; } corepkgsTable[] = {
 #include "Corepkgs.inc"
 };
 
-static cp::Text readSource(std::string_view path) {
-  if (path == "/__corepkgs__/fetchurl.nix") return cp::Text(corepkgsFetchurl);
+cp::Text readSource(std::string_view path) {
   for (auto &c : corepkgsTable)
     if (path == c.path) return cp::Text(c.text);
   try {
@@ -2627,14 +2622,16 @@ static cp::Text readSource(std::string_view path) {
   }
 }
 
-cp::Text EvalState::resolveExprPath(std::string_view pathIn) {
-  cp::Text path(pathIn);
-  if (path.starts_with("/__corepkgs__/")) return path;
-  // Follow symlinks (to the final target), then use default.nix for dirs.
+// A path with its symlinks followed to the final target (Nix's SymlinkResolution::Full); a missing one throws when it must
+// exist, else stays as it is.
+cp::Text followLinks(cp::Text path, bool mustExist) {
   for (int i = 0; i < 1024; i++) {
     struct stat st;
     nixprefetch::note('L', path.c_str());
-    if (lstat(path.c_str(), &st) != 0) throw EvalError(cp::cat("path '", path, "' does not exist"));
+    if (lstat(path.c_str(), &st) != 0) {
+      if (mustExist) throw EvalError(cp::cat("path '", path, "' does not exist"));
+      break;
+    }
     if (!S_ISLNK(st.st_mode)) break;
     char buf[PATH_MAX + 1];
     ssize_t n = readlink(path.c_str(), buf, PATH_MAX);
@@ -2643,6 +2640,12 @@ cp::Text EvalState::resolveExprPath(std::string_view pathIn) {
     if (tgt.empty() || tgt[0] != '/') tgt = cp::cat(nixstore::dirOf(path), '/', tgt); // (tgt[0] of an empty standard string was its NUL)
     path = nixfe::canonPath(tgt);
   }
+  return path;
+}
+
+cp::Text EvalState::resolveExprPath(std::string_view pathIn) {
+  if (pathIn.starts_with("/__corepkgs__/")) return cp::Text(pathIn);
+  cp::Text path = followLinks(cp::Text(pathIn), true); // then default.nix for a directory
   struct stat st;
   nixprefetch::note('S', path.c_str());
   if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) path += "/default.nix";
@@ -2668,10 +2671,8 @@ Value *EvalState::evalFile(std::string_view pathIn) {
   if (resolved.size() > 5 && resolved.ends_with(".mlir")) {
     result = evalMLIRFile(resolved, "");
   } else {
-    nixfe::Origin *origin = nixfe::newOrigin();
-    origin->name = logical.clone();
-    origin->path = logical.clone();
-    origin->baseDir = nixstore::dirOf(logical);
+    nixfe::Origin *origin = nixfe::newOrigin(logical, nixstore::dirOf(logical));
+    if (logical.starts_with("/__corepkgs__/")) origin->name = cp::cat("<nix", logical.substr(13), ">"); // as Nix shows its corepkgs
     nixprefetch::note('F', resolved.c_str());
     origin->text = nixfe::Source::mapFile(resolved); // mapped read-only (77de09c:docs/IO.md); read and copied when it cannot be
     if (!origin->text) origin->text = nixfe::Source::fromString(readSource(resolved));
@@ -2727,35 +2728,50 @@ cp::Text EvalState::realisePath(std::string_view path, PosPtr pos) {
   return cp::Text(path);
 }
 
-void EvalState::realiseContext(const NixStringContext &ctx, PosPtr pos) {
+void EvalState::realiseContext(const NixStringContext &ctx, PosPtr pos) { // a store's error is the calling builtin's (callPrimOp)
   for (const char *c : ctx) {
-    try {
-      if (c[0] == '!') {
-        const char *drv = c + 1;
-        while (*drv && *drv != '!') ++drv;
-        store->buildDerivation(*drv ? drv + 1 : drv);
-      } else if (c[0] == '=') {
-        store->buildDerivation(c + 1);
-      } else if (!store->isValidPath(c)) {
-        throw EvalError(cp::cat("path '", c, "' is not valid"), pos);
-      }
-    } catch (nixstore::Error &e) {
-      throw EvalError(e.what(), pos);
+    if (c[0] == '!') {
+      const char *drv = c + 1;
+      while (*drv && *drv != '!') ++drv;
+      store->buildDerivation(*drv ? drv + 1 : drv);
+    } else if (c[0] == '=') {
+      store->buildDerivation(c + 1);
+    } else if (!store->isValidPath(c)) {
+      throw EvalError(cp::cat("path '", c, "' is not valid"), pos);
     }
   }
 }
 
-cp::Text EvalState::findFile(Value &searchPath, std::string_view name, PosPtr pos) {
-  forceList(searchPath, pos);
-  for (Value &e : searchPath.values()) {
-    forceAttrs(e, pos);
-    cp::Text prefix;
-    if (const Attr *a = e.attrs->get(s.prefix)) prefix = cp::Text(forceStringNoCtx(*a->value, pos));
-    const Attr *pa = e.attrs->get(s.path);
-    if (!pa) throw EvalError("attribute 'path' missing", pos);
-    NixStringContext ctx;
-    cp::Text p = coerceToString(*pa->value, ctx, false, false, pos);
+cp::Text EvalState::realisedPath(Value &v, PosPtr pos) {
+  NixStringContext ctx;
+  cp::Text p = coerceToPath(v, ctx, pos, "while realising the context of a path");
+  try {
     realiseContext(ctx, pos);
+  } catch (EvalError &e) {
+    e.addTrace(nullptr, cp::cat("while realising the context of path '", p, "'"));
+    throw;
+  } catch (nixstore::Error &se) { // a store's error, made the builtin's here (callPrimOp's rule) to take the frame
+    throw EvalError(se.what()).addTrace(nullptr, cp::cat("while realising the context of path '", p, "'"));
+  }
+  return p;
+}
+
+cp::Text EvalState::findFile(Value &searchPath, Value &nameV, PosPtr pos) {
+  // Nix's prim_findFile: every element forced and its path realised, then the name, then the lookup
+  forceList(searchPath, pos, "while evaluating the first argument passed to builtins.findFile");
+  cp::MutableSeries<cp::Join<cp::Text, cp::Text>> elems; // prefix |j| path
+  for (Value &e : searchPath.values()) {
+    forceAttrs(e, pos, "while evaluating an element of the list passed to builtins.findFile");
+    cp::Text prefix;
+    if (const Attr *a = e.attrs->get(s.prefix)) prefix = cp::Text(forceStringNoCtx(*a->value, pos, "while evaluating the `prefix` attribute of an element of the list passed to builtins.findFile"));
+    const Attr *pa = getAttr(e.attrs, s.path, "in an element of the __nixPath");
+    NixStringContext ctx;
+    cp::Text p = coerceToString(*pa->value, ctx, false, false, pos, "while evaluating the `path` attribute of an element of the list passed to builtins.findFile");
+    realiseContext(ctx, pos);
+    elems.append(cp::mv(prefix) |cp::j| cp::mv(p));
+  }
+  std::string_view name = forceStringNoCtx(nameV, pos, "while evaluating the second argument passed to builtins.findFile");
+  for (auto &[prefix, p] : elems) {
     cp::Text rest;
     if (!prefix.empty()) {
       if (name.substr(0, prefix.size()) != prefix) continue;
@@ -2793,9 +2809,9 @@ static cp::Text sourceFor(EvalState *state, std::string_view file) {
 
 // formatError and formatParseError are lowered/nixeval/ErrorText.mlir's nixev_et_error, one fill-drain over records: a
 // trace, the error or a parse error, its message and its position (with the code lines when its source is known).  The
-// bridge decodes the positions, reads the sources and sizes the room; every byte of the composition is made there.
+// bridge decodes the positions and reads the sources; which traces print, and every byte of the text, is decided there.
 struct ErrRec {
-  uint64_t kind; // 0 a trace, 1 the error, 2 the error after traces, 3 a parse error (label ": " message), 4 "error:"
+  uint64_t kind; // 0 a trace, 1 the error, 2 the error after traces, 3 a parse error (label ": " message), 4 "error:", 5 a note
   const char *msg;
   uint64_t mn;
   const char *label;
@@ -2803,36 +2819,42 @@ struct ErrRec {
   const char *file;
   uint64_t fn, line, col, indent, with;
   const char *text;
-  uint64_t tn;
+  uint64_t tn, flags; // flags: a trace's 1 prints past the cut; the header's (kind 4) 1 is --show-trace
 };
 extern "C" int64_t nixev_et_error(const ErrRec *recs, uint64_t n, char *into, uint64_t cap);
 
+// The text as Nix's logger writes it where stderr is no terminal (filterANSIEscapes): '\r' and '\a' dropped, a tab out to
+// the next multiple of 8 columns of all written before it (a newline, a control byte and a UTF-8 continuation take none)
 static cp::Text errorText(const cp::MutableSeries<ErrRec> &rs) {
-  size_t room = 64;
-  for (const ErrRec &r : rs) room += 8 * r.mn + r.ln + r.fn + r.tn + 5 * r.indent + r.col + 128; // always enough
-  cp::Text out;
-  out.resize(room);
-  out.truncate(size_t(nixev_et_error(rs.data(), rs.size(), out.begin(), room)));
-  return out;
+  cp::Text s = cp::drainText([&](char *p, int64_t n) { return nixev_et_error(rs.data(), rs.size(), p, uint64_t(n)); }), t;
+  size_t w = 0;
+  for (char c : s)
+    if (c == '\t') do t.put(' '); while (++w % 8);
+    else if (c != '\r' && c != '\a') t.put(c), w += uint8_t(c) >= 0x20 && (uint8_t(c) & 0xc0) != 0x80;
+  return t;
 }
 
 cp::Text formatError(EvalState *state, const EvalError &e) {
-  // Traces are printed outermost first, then the error; each position's source is read here and kept for the call.
-  size_t nt = state && state->settings.showTrace ? e.traces.size() : 0;
+  // The header, every trace outermost first, the note that traces were cut, then the error; each position's source is
+  // read here and kept for the call.
+  size_t nt = state ? e.traces.size() : 0;
   cp::MutableSeries<cp::Maybe<nd::SrcPos>> at;
   for (size_t i = nt; i > 0; i--) at.append(nd::decodePos(e.traces.begin()[i - 1].pos));
-  at.append(nd::decodePos(e.pos));
+  at.append(nullptr), at.append(nd::decodePos(e.pos)); // the note has no position
   cp::MutableSeries<cp::Text> srcs;
   for (auto &f : at) srcs.append(f ? sourceFor(state, f->file) : cp::Text());
   cp::MutableSeries<ErrRec> rs;
-  if (nt) rs.append(ErrRec{4});
-  for (size_t k = 0; k <= nt; k++) {
-    const cp::Text &m = k == nt ? e.msg : e.traces.begin()[nt - 1 - k].msg;
+  rs.append(ErrRec{.kind = 4, .flags = uint64_t(state && state->settings.showTrace)});
+  cp::Text note("(stack trace truncated; use '--show-trace' to show the full, detailed trace)");
+  for (size_t k = 0; k <= nt + 1; k++) {
+    const Trace *t = k < nt ? &e.traces.begin()[nt - 1 - k] : nullptr;
+    const cp::Text &m = t ? t->msg : k == nt ? note : e.msg;
     const auto &f = at.begin()[k];
     const cp::Text &src = srcs.begin()[k];
-    rs.append(ErrRec{k < nt ? 0u : nt ? 2u : 1u, m.data(), m.size(), nullptr, 0, f.has_value(), f ? f->file.data() : nullptr,
-                     f ? f->file.size() : 0, f ? f->line : 0, f ? f->col : 0, 7, !src.empty(), src.data(), src.size()});
+    rs.append(ErrRec{t ? 0u : k == nt ? 5u : 2u, m.data(), m.size(), nullptr, 0, f.has_value(), f ? f->file.data() : nullptr,
+                     f ? f->file.size() : 0, f ? f->line : 0, f ? f->col : 0, 7, !src.empty(), src.data(), src.size(), t && t->always});
   }
+  if (!e.hint.empty()) rs.append(ErrRec{.kind = 6, .msg = e.hint.data(), .mn = e.hint.size()});
   return errorText(rs);
 }
 

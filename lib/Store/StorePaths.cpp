@@ -24,6 +24,7 @@ namespace nixstore {
 // File utilities
 //===----------------------------------------------------------------------===//
 
+<<<<<<< HEAD
 // The store's files are lowered/nixstore/FileOps.mlir: the system calls (through the C library, the system's words in
 // FileOs<System>.mlir.in), a directory's names filled and folded over, and the wording of what fails.  A forward makes
 // the path a C string and throws the message an entry leaves; nixstore_text_sized is how an entry sizes a Text once.
@@ -44,17 +45,52 @@ void deletePathRecursive(std::string_view path) { composite::Text e; if (nixstor
 <<<<<<< HEAD
 <<<<<<< HEAD
 void writeFile(std::string_view path, std::string_view data, mode_t mode) {
+||||||| fc2924b
+composite::Text readFile(std::string_view path) {
+=======
+composite::Text readFile(std::string_view path) {
+  composite::Text s;
+  readChunks(path, [&](auto b) { s.put(b); });
+  return s;
+}
+
+void readChunks(std::string_view path, Sink each) {
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
   nixsys::CStr file(path);
+<<<<<<< HEAD
   int fd = open(file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
   if (fd < 0) throw Error(composite::cat("creating file '", path, "': ", strerror(errno)));
   size_t off = 0;
   while (off < data.size()) {
     ssize_t n = write(fd, data.data() + off, data.size() - off);
+||||||| fc2924b
+  nixprefetch::note('F', file);
+  int fd = open(file, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) throw Error(composite::cat("opening file '", path, "': ", strerror(errno)));
+  composite::Text s;
+  char buf[65536];
+  while (true) {
+    ssize_t n = read(fd, buf, sizeof buf);
+=======
+  nixprefetch::note('F', file);
+  int fd = open(file, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) throw Error(errno == ENOENT ? composite::cat("path '", path, "' does not exist") // Nix's source accessor
+                                          : composite::cat("opening file '", path, "': ", strerror(errno)));
+  char buf[65536];
+  for (ssize_t n; (n = read(fd, buf, sizeof buf)) != 0;) {
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
     if (n < 0) {
       close(fd);
       throw Error(composite::cat("writing file '", path, "': ", strerror(errno)));
     }
+<<<<<<< HEAD
     off += n;
+||||||| fc2924b
+    if (n == 0) break;
+    s.put(buf, size_t(n));
+=======
+    each({buf, size_t(n)});
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
   }
   close(fd);
 }
@@ -328,21 +364,24 @@ void createDirs(std::string_view path) {
     throw Error(composite::cat("creating directory '", path, "': ", strerror(errno)));
 }
 
+composite::MutableSeries<composite::Text> dirNames(std::string_view path, bool *ok) {
+  composite::MutableSeries<composite::Text> names;
+  DIR *d = opendir(nixsys::CStr(path));
+  if (ok) *ok = d != nullptr;
+  if (!d) return names;
+  while (auto *e = readdir(d))
+    if (std::string_view n = e->d_name; n != "." && n != "..") names.append(composite::Text(n));
+  closedir(d);
+  return names;
+}
+
 void deletePathRecursive(std::string_view path) {
   struct stat st;
   nixsys::CStr file(path);
   if (lstat(file, &st) != 0) return;
   if (S_ISDIR(st.st_mode)) {
     chmod(file, st.st_mode | S_IRWXU);
-    if (DIR *d = opendir(file)) {
-      composite::MutableSeries<composite::Text> names;
-      while (auto *e = readdir(d)) {
-        std::string_view n = e->d_name;
-        if (n != "." && n != "..") names.append(composite::Text(n));
-      }
-      closedir(d);
-      for (auto &n : names) deletePathRecursive(composite::cat(path, '/', n));
-    }
+    for (auto &n : dirNames(path)) deletePathRecursive(composite::cat(path, '/', n));
     if (rmdir(file) != 0) throw Error(composite::cat("removing '", path, "': ", strerror(errno)));
   } else {
     if (unlink(file) != 0) throw Error(composite::cat("removing '", path, "': ", strerror(errno)));
@@ -356,19 +395,14 @@ extern "C" size_t nixstore_ts_basename(const char *p, size_t n, char *out);
 extern "C" size_t nixstore_ts_dirname(const char *p, size_t n, char *out);
 
 composite::Text baseNameOf(std::string_view p) {
-  composite::Text t;
-  t.resize(p.size());
-  t.truncate(nixstore_ts_basename(p.data(), p.size(), t.begin()));
-  return t;
+  return composite::written(p.size(), [&](char *o, size_t) { return nixstore_ts_basename(p.data(), p.size(), o); });
 }
 
-composite::Text dirOf(std::string_view p) {
-  composite::Text t;
-  t.resize(p.size() + 1); // "." when there is no slash
-  t.truncate(nixstore_ts_dirname(p.data(), p.size(), t.begin()));
-  return t;
+composite::Text dirOf(std::string_view p) { // room for "." when there is no slash
+  return composite::written(p.size() + 1, [&](char *o, size_t) { return nixstore_ts_dirname(p.data(), p.size(), o); });
 }
 
+<<<<<<< HEAD
 // jsonFloat is lowered/nixstore/JsonFloat.mlir (the shortest round-tripping digits, format_buffer's layout, one combine
 // drained once); the snprintf, a variadic call, is this callback.
 extern "C" int64_t nixstore_jf_sci(double d, int64_t prec, char *buf) { return snprintf(buf, 64, "%.*e", int(prec - 1), d); }
@@ -400,6 +434,25 @@ composite::Text baseNameOf(std::string_view p) { composite::Text t; nixstore_tx_
 composite::Text dirOf(std::string_view p) { composite::Text t; nixstore_tx_dirname(p.data(), p.size(), &t); return t; }
 composite::Text jsonFloat(double d) { composite::Text t; nixstore_tx_jsonfloat(d, &t); return t; }
 >>>>>>> 9dafbf31a29ff8041c7cd027ebb48f808120f26f
+||||||| fc2924b
+// jsonFloat is lowered/nixstore/JsonFloat.mlir (the shortest round-tripping digits, format_buffer's layout, one combine
+// drained once); the snprintf, a variadic call, is this callback.
+extern "C" int64_t nixstore_jf_sci(double d, int64_t prec, char *buf) { return snprintf(buf, 64, "%.*e", int(prec - 1), d); }
+extern "C" int64_t nixstore_ts_jsonfloat(double, char *, char *);
+
+composite::Text jsonFloat(double d) {
+  char buf[64];
+  composite::Text out;
+  out.resize(32);
+  out.truncate(size_t(nixstore_ts_jsonfloat(d, out.begin(), buf)));
+  return out;
+}
+=======
+// jsonFloat is lowered/nixstore/JsonFloat.mlir (nlohmann's grisu2 digits, format_buffer's layout, one combine drained
+// once): the text at the start of 64 bytes of room, the digits at 40.
+extern "C" int64_t nixstore_ts_jsonfloat(double, char *);
+composite::Text jsonFloat(double d) { return composite::written(64, [&](char *o, size_t) { return nixstore_ts_jsonfloat(d, o); }); }
+>>>>>>> c13b7d4c4475f3d8b498b9b4d4293a5e3ab11d6a
 
 <<<<<<< HEAD
 composite::Text jsonFloat(double d) {
@@ -574,21 +627,6 @@ struct Prehash {
 /// The trees by root, filtered or not; built before the helper starts and only read after, so the tries need no lock.
 composite::Patricia<Prehash *> *prehashes = nullptr; // [2]
 
-char typeOf(std::string_view path) {
-  struct stat st;
-  if (lstat(nixsys::CStr(path), &st) != 0) return 0;
-  return S_ISREG(st.st_mode) ? 'r' : S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 's' : 'u';
-}
-std::string_view typeName(char t) {
-  switch (t) {
-  case 'r': return "regular";
-  case 'd': return "directory";
-  case 's': return "symlink";
-  case 'u': return "unknown";
-  default: return {}; // the filter finds it itself
-  }
-}
-
 /// A tree being hashed is waited for here (the evaluator asks for one now and then): the helper signals after each tree it finishes.
 nixsys::Lock prehashLock;
 nixsys::Signal prehashDone;
@@ -608,6 +646,15 @@ Prehash *takePrehash(std::string_view path, bool filtered) {
   return p->ok ? p : nullptr;
 }
 } // namespace
+
+char typeOf(std::string_view path) {
+  struct stat st;
+  if (lstat(nixsys::CStr(path), &st) != 0) return 0;
+  return S_ISREG(st.st_mode) ? 'r' : S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 's' : 'u';
+}
+std::string_view typeName(char t) { // none for 0: the caller finds it itself
+  return t == 'r' ? "regular" : t == 'd' ? "directory" : t == 's' ? "symlink" : t == 'u' ? "unknown" : std::string_view();
+}
 
 void startPrehash() {
   if (prehashes || nixprefetch::replayHashes.empty()) return;
@@ -778,17 +825,18 @@ extern "C" bool nixstore_ts_isstorepath(const char *sd, size_t ss, const char *p
 extern "C" size_t nixstore_ts_storename(const char *p, size_t n, char *out);
 extern "C" size_t nixstore_ts_storehash(const char *p, size_t n, char *out);
 
-void checkName(std::string_view name) {
+void checkName(std::string_view name, std::string_view path) {
   size_t bad = 0;
   int r = nixstore_ts_checkname(name.data(), name.size(), &bad);
   if (r == 0) return;
-  auto q = [&](std::string_view n) { return composite::cat("'", n, "'"); };
-  if (r == 1) throw Error("name must not be empty");
-  if (r == 2) throw Error(composite::cat("name ", q(name), " must be no longer than 211 characters"));
-  if (r == 3 || r == 5) throw Error(composite::cat("name ", q(name), " is not valid"));
-  if (r == 4) throw Error(composite::cat("name ", q(name), " is not valid: first dash-separated component must not be '.'"));
-  if (r == 6) throw Error(composite::cat("name ", q(name), " is not valid: first dash-separated component must not be '..'"));
-  throw Error(composite::cat("name ", q(name), " contains illegal character '", name[bad], "'"));
+  // a path already made is refused by its name, as Nix's StorePath refuses it: "path '<hash>-<name>' is not a valid store path: "
+  composite::Text pre = path.empty() ? composite::Text() : composite::cat("path '", path, "' is not a valid store path: "), q = composite::cat(pre, "name '", name, "'");
+  if (r == 1) throw Error(composite::cat(pre, "name must not be empty"));
+  if (r == 2) throw Error(composite::cat(q, " must be no longer than 211 characters"));
+  if (r == 3 || r == 5) throw Error(composite::cat(q, " is not valid"));
+  if (r == 4) throw Error(composite::cat(q, " is not valid: first dash-separated component must not be '.'"));
+  if (r == 6) throw Error(composite::cat(q, " is not valid: first dash-separated component must not be '..'"));
+  throw Error(composite::cat(q, " contains illegal character '", name[bad], "'"));
 }
 =======
 // The store's path names are lowered/nixstore/StorePathMake.mlir: checkName's wording over StoreName.mlir's scan; a
@@ -879,7 +927,6 @@ composite::Text makeStorePath(std::string_view storeDir, std::string_view type, 
 
 composite::Text makeStorePath(std::string_view storeDir, std::string_view type, const Hash &hash,
                               std::string_view name) {
-  checkName(name);
   std::string_view algo = algoName(hash.algo);
   size_t hn = hash.size();
   composite::Text s;
@@ -892,6 +939,7 @@ composite::Text makeStorePath(std::string_view storeDir, std::string_view type, 
   path.resize(storeDir.size() + 34 + name.size());
   path.truncate(size_t(nixstore_ts_storepath(storeDir.data(), storeDir.size(),
       reinterpret_cast<const char *>(h.bytes), 20, name.data(), name.size(), path.begin(), path.size())));
+  checkName(name, {path.data() + storeDir.size() + 1, path.size() - storeDir.size() - 1});
   return path;
 =======
 composite::Text makeTextPath(std::string_view storeDir, std::string_view name, const Hash &hash, const SortedSet &refs) {

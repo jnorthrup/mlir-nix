@@ -502,7 +502,7 @@ struct SonExportPass : PassWrapper<SonExportPass, OperationPass<ModuleOp>> {
     os << "],\"attrs\":{";
     bool first = true;
     auto field = [&](StringRef k, Attribute v) {
-      if (k == "pos" || k == "formal_locs" || k == "positions") return; // packed source positions: meaningless outside this process
+      if (k == "pos" || k == "formal_locs" || k == "positions" || k == "part_pos" || k == "dyn_pos") return; // packed source positions: meaningless outside this process
       if (!first) os << ',';
       first = false;
       string(os, k);
