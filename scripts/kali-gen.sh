@@ -9,6 +9,8 @@
 #   NIX_BIN   reference nix-instantiate, the oracle      (required for gates, bench)
 #   LIX_BIN   second reference nix-instantiate           (optional)
 #   BENCH_OVER  fraction past a pinned record at which an mlnix run is stopped (default 0.2; raise it when the host drifts)
+#   BENCH_REFS  how the references are had (default "--reuse-refs --auto-pin": the accepted records, never run); empty: every
+#               evaluator timed live in the same rounds, the comparison to make after the host has changed since its records
 #
 # Each benchmark job stays under 180 s of wall time; results land in $GEN_OUT/summary.txt.
 set -uo pipefail
@@ -31,7 +33,8 @@ stage_build() {
       -DLLVM_DIR=$LLVM_PREFIX/lib/cmake/llvm -DMLIR_DIR=$LLVM_PREFIX/lib/cmake/mlir ${CMAKE_EXTRA:-} > "$OUT/configure.log" 2>&1 \
       || { say "configure failed"; tail -20 "$OUT/configure.log"; return 1; }
   fi
-  cmake --build $b --target mlnix mlnix-opt -j8 ${BUILD_KEEP_GOING:+-- -k 0} > "$OUT/build.log" 2>&1
+  # every target: the dialect tests need mlnix-kif and TrikeShedRuntime too (built mlnix and mlnix-opt alone, 6 failed)
+  cmake --build $b -j8 ${BUILD_KEEP_GOING:+-- -k 0} > "$OUT/build.log" 2>&1
   local rc=$?
   say "build rc=$rc, error lines: $(grep -c 'error:' "$OUT/build.log")"
   [ $rc -eq 0 ] || { grep -m10 'error:' "$OUT/build.log" | cut -c1-260; return 1; }
@@ -79,10 +82,10 @@ stage_bench() {
   local w rc failed=0
   for w in nixos-toplevel nixpkgs-73; do
     say "bench $w"
-    # Reuse accepted same-host Nix/Lix timings without invoking those binaries. Missing records fail the comparison.
-    # An mlnix run past 1.2x a pinned record is stopped, its state kept
+    # By default accepted same-host Nix/Lix timings are reused without invoking those binaries (missing records fail the
+    # comparison); BENCH_REFS= times them live in the same rounds.  An mlnix run past 1.2x a pinned record is stopped, its state kept
     # on disk: a core is the size of the run (3 GB), and /tmp is RAM on kali, where two of them slowed the rounds after them
-    timeout 180 python3 scripts/vs-nix.py --native --demand --budget 165 --reuse-refs --auto-pin --cap --over "${BENCH_OVER:-0.2}" --diag "$HOME/kb-diag/$(basename "$OUT")" \
+    timeout 180 python3 scripts/vs-nix.py --native --demand --budget 165 ${BENCH_REFS---reuse-refs --auto-pin} --cap --over "${BENCH_OVER:-0.2}" --diag "$HOME/kb-diag/$(basename "$OUT")" \
       --workload $w "${refs[@]}" \
       > "$OUT/$w.txt" 2>&1
     rc=$?
