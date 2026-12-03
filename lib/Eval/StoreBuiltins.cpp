@@ -558,7 +558,8 @@ void registerStoreBuiltins(EvalState &state) {
       mustBeDir = (sv.size() >= 1 && sv.back() == '/') || (sv.size() >= 2 && sv.substr(sv.size() - 2) == "/.");
     }
     composite::Text p = st.realisedPath(*args[0], pos); // its errors propagate, as Nix's (it catches a restricted path alone)
-    composite::Text real = st.realisePath(nixfe::canonPath(p), pos);
+    composite::Text real;
+    try { real = st.realisePath(nixfe::canonPath(p), pos); } catch (RestrictedPathError &) { return st.mkBool(v, false); } // Nix's: false
     struct stat sb;
     nixprefetch::note('S', real.c_str());
     bool ok = mustBeDir ? (stat(real.c_str(), &sb) == 0 && S_ISDIR(sb.st_mode)) : (stat(real.c_str(), &sb) == 0 || nixstore::pathExists(real));

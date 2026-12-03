@@ -103,7 +103,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B74 | `nix-store --delete` deletes only what Nix's would: a path no root keeps (Nix's gcDeleteSpecific), refused otherwise with Nix's words and report | pass 71, Kali against Nix 2.35.4 (scratch gaps/p49/store-forms.sh): mlnix's --delete removed a GC-rooted path (Nix: "Cannot delete path ... since it is still alive", rc 1); it checked referrers only, printed none of Nix's progress lines or its "N store paths deleted, X freed", and a derivation went without its outputs | store-forms.sh's delete forms (a rooted path, a referenced one, an output, a derivation with an output left, all named together, an invalid path, a path outside the store) | **closed** (pass 71): --delete is the GC restricted to the named paths: the roots' closure is live, each path goes with its referrers and a derivation with its outputs, all named and none live, or the command fails with Nix's message; the report as the GC's (after an error too) |
 | B75 | mlnix builds into a chroot store (`--store ROOT`), as Nix does by building in a sandbox whose /nix/store is ROOT's | pass 71: `nix-store --store ROOT -r DRV` builds with Nix; mlnix refuses ("the store directory '/nix/store' is not physically accessible (chroot store ...)"): 7 of store-forms.sh's 37 forms (the queries of a built output, realise) differ for that alone | store-forms.sh with the build done on both sides | open: needs a build sandbox (mount namespace on Linux) that mlnix does not have |
 | B76 | `nix eval` (the new CLI, lib/Corepkgs/cli.nix) as Nix 2.35.4's: its printer, -f/--file, --apply, options before the command, pure --expr, and its usage errors | pass 72, Kali against Nix 2.35.4 with nix-command and flakes on (scratch gaps/p49/neweval-forms.sh, 50 forms): 24/50.  `-f`, `--apply` and `--extra-experimental-features` were refused ("unsupported option"), an option before the command was taken for the command, `path:./rel` was not resolved, the printer was nix-instantiate's (<LAMBDA>, a derivation as its attributes, a nested throw fatal where Nix prints «error: ...»), `--expr` ran impure, every error carried cli.nix's own frames | neweval-forms.sh | **closed** (pass 72): 54/59 (forms added for pure mode); left: --version's "(mlnix)" by design and B77's four |
-| B77 | pure evaluation forbids what Nix's forbids: an absolute path outside the store read, imported or tested (`access to absolute path '...' is forbidden in pure evaluation mode`) | pass 72: under `nix eval --expr` (pure, as Nix's) mlnix reads /etc/hostname, imports ./f.nix, answers pathExists /etc true; Nix refuses the first two and answers false | neweval-forms.sh's pure forms (4) | open: every path-reading builtin and import need the check, with Nix's allowed set (the store, the flake's source, the expression's own file's directory for -f) |
+| B77 | pure evaluation forbids what Nix's forbids: an absolute path outside the store read, imported or tested (`access to absolute path '...' is forbidden in pure evaluation mode`) | pass 72: under `nix eval --expr` (pure, as Nix's) mlnix reads /etc/hostname, imports ./f.nix, answers pathExists /etc true; Nix refuses the first two and answers false | neweval-forms.sh's pure forms (4) | **closed** (pass 73): realisePath refuses outside Nix's allowed set (corepkgs; a realised context's closure); pathExists false; neweval-forms 58/59 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2036,3 +2036,22 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   unchanged.
 - Paid: mlnix.cpp's realMain answers help, --version and `derivation` in one statement each, useHugePages' second-image
   branch one statement.  C++ 22,191 -> 22,190.
+
+### Pass 73 (2026-12-03, from `36477f3`): pure evaluation refuses paths as Nix's (B77 closed)
+
+- Done: EvalState::realisePath, the one place every path-reading builtin and import find a path's physical place, now
+  refuses in pure evaluation a path outside the allowed set with Nix's RestrictedPathError ("access to absolute path
+  '...' is forbidden in pure evaluation mode (use '--impure' to override)").  The set is Nix's: the corepkgs, and each
+  store path a string context realised, with its closure (Nix's allowClosure: `readFile (toFile "t" "x")` reads).
+  pathExists answers false to a restricted path, as Nix's catches RestrictedPathError alone; realisedPath's force of a
+  thunk takes Nix's "while realising the context of a path" frame.  nix-instantiate --pure-eval of a file outside the
+  store is refused as Nix's is.
+- Measured: neweval-forms.sh 58/59 (was 54/59; left: --version's "(mlnix)", by design), including readFile, import
+  ./f.nix, pathExists /etc (false), the store file read through its context, `-f` (impure, as Nix's), and a flake that
+  reads its own source (its flake.nix's directory is a store path with context).  store-forms 30/37, gc-ab2 3/3,
+  hash-forms 51/53, version-forms 10/10, cli-forms 72/72 still; the language suite exact 488/488 on both schedules (no
+  test runs pure); Mac gate unchanged (the parse corpus IDENTICAL; its +9.5% time is the Mac's load, 7-8, not this
+  change, which does not touch the parser).
+- Paid: SonDialect's and KifLean's two JSON string escapes are llvm::json's (`os << json::Value(...)`): the son-export
+  of every test/mlir/son-*.mlir byte-identical, the Lean export of test/kif's certify cases (66,297 bytes) and of a
+  file with a control character and a quote byte-identical.  C++ 22,190 -> 22,179.

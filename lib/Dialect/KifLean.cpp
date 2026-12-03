@@ -104,17 +104,7 @@ struct Writer {
        << R"("lean":{"githash":"","version":""}}})" << '\n';
     os << R"({"il":1,"succ":0})" << '\n'; // level 1; level 0 is zero
   }
-  void string(StringRef s) {
-    Text fixed;
-    if (!llvm::json::isUTF8(s)) s = fixed = Text(llvm::json::fixUTF8(s));
-    os << '"';
-    for (unsigned char c : s) {
-      if (c == '"' || c == '\\') os << '\\' << char(c);
-      else if (c < 0x20) os << llvm::format("\\u%04x", c);
-      else os << char(c);
-    }
-    os << '"';
-  }
+  void string(StringRef s) { os << llvm::json::Value(llvm::json::isUTF8(s) ? s.str() : llvm::json::fixUTF8(s)); } // JSON's escapes, llvm's
   uint32_t name(StringRef s, uint32_t pre = 0) {
     uint32_t text = texts.try_emplace(s, uint32_t(texts.size())).first->second;
     auto [it, fresh] = names.try_emplace((pre |j| text).raw, nNames);

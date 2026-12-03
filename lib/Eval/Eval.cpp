@@ -2726,6 +2726,9 @@ cp::Text EvalState::realisePath(std::string_view path, PosPtr pos) {
   // Store paths are realised through string context (realiseContext); here we
   // only map logical store paths to their physical location.
   const cp::Text &sd = store->storeDir();
+  if (settings.pureEval && !path.starts_with("/__corepkgs__/") &&
+      !cp::anyOf(allowedPaths, [&](const cp::Text &a) { return path.starts_with(a) && (path.size() == a.size() || path[a.size()] == '/'); }))
+    throw RestrictedPathError(cp::cat("access to absolute path '", path, "' is forbidden in pure evaluation mode (use '--impure' to override)"));
   if (path == sd || path == sd + "/" || nixstore::isInStore(sd, path)) return store->toReal(path);
   return cp::Text(path);
 }
@@ -2741,11 +2744,14 @@ void EvalState::realiseContext(const NixStringContext &ctx, PosPtr pos) { // a s
     } else if (!store->isValidPath(c)) {
       throw EvalError(cp::cat("path '", c, "' is not valid"), pos);
     }
+    if (settings.pureEval && c[0] != '!' && c[0] != '=') // Nix's allowClosure: the path and what it refers to
+      for (auto &p : store->computeFSClosure(nixstore::SortedSet::of(c))) allowedPaths.append(p.clone());
   }
 }
 
 cp::Text EvalState::realisedPath(Value &v, PosPtr pos) {
   NixStringContext ctx;
+  if (v.isThunk()) try { forceValue(v, pos); } catch (EvalError &e) { e.addTrace(nullptr, "while realising the context of a path"); throw; } // Nix's: at noPos
   cp::Text p = coerceToPath(v, ctx, pos, "while realising the context of a path");
   try {
     realiseContext(ctx, pos);
