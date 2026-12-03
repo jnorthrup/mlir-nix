@@ -235,9 +235,12 @@ func.func @nixstore_ts_maketype(%tp: !llvm.ptr, %tn: i64, %refs: !llvm.ptr, %nre
   return %r : i64
 }
 
-// runProgram's argv: into[0] = prog, into[k+1] = args[k].c_str() (a Text row's data ptr@0, NUL-terminated), into[n+1]
-// = null.  A pointer fill into the caller's room, allocation-free (it runs in the fork child).  Returns the count n+2.
+// runProgram's and procExec's argv: into[0] = prog, into[k+1] = args[k].c_str() (a Text row's data ptr@0, NUL-
+// terminated; an empty Text's is null, so it is "" here, as its c_str() is), into[n+1] = null.  A pointer fill into the
+// caller's room, allocation-free (it runs in the fork child).  Returns the count n+2.
+llvm.mlir.global internal constant @nixstore_ts_argv_empty("\00") : !llvm.array<1 x i8>
 func.func @nixstore_ts_argv(%prog: !llvm.ptr, %args: !llvm.ptr, %nargs: i64, %into: !llvm.ptr) -> i64 {
+  %empty = llvm.mlir.addressof @nixstore_ts_argv_empty : !llvm.ptr
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
   %c8 = arith.constant 8 : i64
@@ -251,7 +254,9 @@ func.func @nixstore_ts_argv(%prog: !llvm.ptr, %args: !llvm.ptr, %nargs: i64, %in
     %k64 = arith.index_cast %k : index to i64
     %off = arith.muli %k64, %c16 : i64
     %rp = llvm.getelementptr %args[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-    %p = llvm.load %rp : !llvm.ptr -> !llvm.ptr
+    %p0 = llvm.load %rp : !llvm.ptr -> !llvm.ptr
+    %none = llvm.icmp "eq" %p0, %null : !llvm.ptr
+    %p = llvm.select %none, %empty, %p0 : i1, !llvm.ptr
     %slot = arith.addi %k64, %c1 : i64
     %so = arith.muli %slot, %c8 : i64
     %dst = llvm.getelementptr %into[%so] : (!llvm.ptr, i64) -> !llvm.ptr, i8

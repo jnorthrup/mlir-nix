@@ -3,7 +3,7 @@
 # evaluating are mlnix's own commands, reached with procExec / procRun; a profile version is a store path of links
 # with a manifest.json, as Nix's.  Embedded as <nix/cli.nix>.
 #
-#   nix build|eval|run REF#ATTR    nix profile add|list|remove|upgrade|history|... REF#ATTR    nix derivation|store ...
+#   nix build|eval|run|shell REF#ATTR    nix profile add|list|remove|upgrade|history|... REF#ATTR    nix derivation|store ...
 { args, cwd ? /. }:
 let
   inherit (builtins)
@@ -27,16 +27,20 @@ let
   kept0 = [ "--raw" "--json" "--strict" "--show-trace" "--print-out-paths" "--dry-run" ];
   kept1 = [ "-o" "--out-link" "-I" "--store" "--store-dir" "--system" "--apply" ];
   kept2 = [ "--arg" "--argstr" "--option" ];
-  arity = a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" "--priority" "--regex" "--to" "--older-than" ]) then 1 else if elem a kept2 then 2 else 0;
+  envFlags = cmd: cmd == "run" || cmd == "shell"; # Nix's MixEnvironment: -i, -k NAME, -u NAME, -s NAME VALUE
+  arity = cmd: a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" "--priority" "--regex" "--to" "--older-than" ])
+    || envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" "-u" "--unset-env-var" "--unset" ] then 1
+    else if elem a kept2 || envFlags cmd && elem a [ "-s" "--set-env-var" ] then 2 else 0;
   # Nix's usage error: its words, then "Try 'nix --help'", status 1 (mlnix's __usage prints them)
   usageError = msg: procExec { prog = self; args = [ "__usage" msg ]; };
 
   parse = cmd: acc: xs:
     if xs == [ ] then acc
     else
-      let a = head xs; r = tail xs; n = arity a; in
+      let a = head xs; r = tail xs; n = arity cmd a; in
       if acc.dashes then parse cmd (acc // { after = acc.after ++ [ a ]; }) r
       else if a == "--" then parse cmd (acc // { dashes = true; }) r
+      else if cmd == "shell" && (a == "-c" || a == "--command") then (if r == [ ] then usageError "--command requires at least one argument" else acc // { command = r; })
       else if n > length r then usageError "flag '${a}' requires ${toString n} argument(s), but only ${toString (length r)} were given"
       else if a == "--no-substitute" then parse cmd (acc // { noSubstitute = true; kept = acc.kept ++ [ a ]; }) r
       else if a == "--no-link" then parse cmd (acc // { kept = acc.kept ++ [ "--no-out-link" ]; }) r
@@ -52,13 +56,22 @@ let
       else if elem a [ "--profile" "--priority" "--to" "--older-than" ] then parse cmd (acc // { ${if a == "--older-than" then "olderThan" else substring 2 9 a} = head r; }) (tail r)
       else if a == "--regex" then parse cmd (acc // { regex = acc.regex ++ [ (head r) ]; }) (tail r)
       else if a == "--all" then parse cmd (acc // { all = true; }) r
+      else if envFlags cmd && elem a [ "-i" "--ignore-env" "--ignore-environment" ] then parse cmd (acc // { ignoreEnv = true; }) r
+      else if envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" ] then parse cmd (acc // { keep = acc.keep ++ [ (head r) ]; }) (tail r)
+      else if envFlags cmd && elem a [ "-u" "--unset-env-var" "--unset" ] then
+        (if acc.set ? ${head r} then usageError "Cannot unset environment variable '${head r}' that is set with '--set-env-var'"
+        else parse cmd (acc // { unset = acc.unset ++ [ (head r) ]; }) (tail r))
+      else if envFlags cmd && elem a [ "-s" "--set-env-var" ] then
+        (if elem (head r) acc.unset then usageError "Cannot set environment variable '${head r}' that is unset with '--unset-env-var'"
+        else if acc.set ? ${head r} then usageError "Duplicate definition of environment variable '${head r}' with '--set-env-var' is ambiguous"
+        else parse cmd (acc // { set = acc.set // { ${head r} = elemAt r 1; }; }) (tail (tail r)))
       else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
       else parse cmd (acc // { positional = acc.positional ++ [ a ]; }) r;
-  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; olderThan = null; regex = [ ]; all = false; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
+  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; olderThan = null; regex = [ ]; all = false; ignoreEnv = false; keep = [ ]; unset = [ ]; set = { }; command = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
   # the command: the first argument that is neither an option nor an option's argument; the options before it go after it
   splitCommand = pre: xs:
     if xs == [ ] then usageError "no subcommand specified"
-    else let a = head xs; n = arity a; in
+    else let a = head xs; n = arity null a; in
       if a == "--version" || !(hasPrefix "-" a) then { cmd = a; rest = pre ++ tail xs; }
       else if n >= length xs then usageError "flag '${a}' requires ${toString n} argument(s), but only ${toString (length xs - 1)} were given"
       else splitCommand (pre ++ genList (i: elemAt xs i) (n + 1)) (genList (i: elemAt xs (i + n + 1)) (length xs - n - 1));
@@ -70,19 +83,48 @@ let
     let pm = match "path:([^/?#][^?#]*)(.*)" r; in # path:REL: relative to the working directory, as Nix resolves it
     if pm != null then "path:${toString (cwd + "/${head pm}")}${elemAt pm 1}"
     else if match "[a-zA-Z][a-zA-Z0-9_-]*(/[a-zA-Z0-9@][a-zA-Z0-9_./@+-]*)?|[a-zA-Z][a-zA-Z0-9+.-]*:.*" r != null then r
-    else toString (if hasPrefix "/" r then /. + r else cwd + "/${r}");
-  installable = s: let m = match "([^#]*)#?(.*)" s; in { ref = refOf (if head m == "" then "." else head m); attr = elemAt m 1; original = s; };
+    else flakePath (toString (if hasPrefix "/" r then /. + r else cwd + "/${r}"));
+  # Nix's parsePathFlakeRefWithFragment: a flake.nix names its directory (warned), a directory without one is searched up
+  # from (a .git there refuses), up to but not including /
+  flakePath = path:
+    let
+      st = fsLstat path;
+      dir = if isNull st then say "" "error: getting status of \"${path}\": No such file or directory\n" 1
+        else if st.type == "directory" then path
+        else if baseNameOf path == "flake.nix" then note "warning: Path \"${path}\" should point at the directory containing the 'flake.nix' file, not the file itself. Pretending that you meant \"${builtins.dirOf path}\"\n" (builtins.dirOf path)
+        else say "" "error: path \"${path}\" is not a flake (because it's not a directory)\n" 1;
+      up = d: if d == "/" then say "" "error: could not find a flake.nix file\n" 1 else if pathExists "${d}/flake.nix" then d
+        else if pathExists "${d}/.git" then say "" "error: path \"${d}\" is not part of a flake (neither it nor its parent directories contain a 'flake.nix' file)\n" 1
+        else up (builtins.dirOf d);
+    in if pathExists "${dir}/flake.nix" then dir else note "path \"${dir}\" does not contain a 'flake.nix', searching up\n" (up dir);
+  installable = s:
+    let o = match "(.*)\\^([^^]*)" s; m = match "([^#]*)#?(.*)" (if isNull o then s else head o); in
+    { ref = refOf (if head m == "" then "." else head m); attr = elemAt m 1; original = s;
+      outputs = if isNull o then null else if elemAt o 1 == "*" then "*" else uniq (filter builtins.isString (split "," (elemAt o 1))); };
   drvOf = i: (import <nix/installable.nix>) ({ inherit (i) ref; } // (if i.attr == "" then { } else { inherit (i) attr; }));
-  exprOf = i: "((import <nix/installable.nix>) { ref = ${quote i.ref}; ${if i.attr == "" then "" else "attr = ${quote i.attr};"} })";
+  # an installable's expression: each wanted output of its derivation, marked outputSpecified, in name order (Nix's set).
+  # Wanted: ^OUTPUTS (* for all; one the derivation lacks refused in Nix's words), else Nix's InstallableFlake default:
+  # an outputSpecified one's outputName, else meta.outputsToInstall, else out
+  exprOf = i:
+    let
+      drv = "((import <nix/installable.nix>) { ref = ${quote i.ref}; ${if i.attr == "" then "" else "attr = ${quote i.attr};"} })";
+      d = drvOf i; all = d.outputs or [ "out" ];
+      want = builtins.sort builtins.lessThan (if i.outputs == "*" then all else if !(isNull i.outputs) then i.outputs
+        else if d ? outputSpecified then (if d.outputSpecified then [ d.outputName ] else [ "out" ]) else d.meta.outputsToInstall or [ "out" ]);
+      missing = filter (o: !(elem o all)) want;
+    in
+    if d.type or null != "derivation" then drv
+    else if missing != [ ] then say "" "error: derivation '${builtins.unsafeDiscardStringContext d.drvPath}' does not have wanted outputs '${head missing}'\n" 1
+    else "(let d = ${drv}; in map (o: d.\${o} // { outputSpecified = true; }) [ ${concatStringsSep " " (map quote want)} ])";
   installablesOf = p: if p.positional == [ ] then [ (installable ".") ] else map installable p.positional;
   # -E for an expression or each installable; with -f the file itself (its function called with --arg, as Nix's
   # autoCallFunction); with either, the positionals are attribute paths into it (`nix eval` takes one: a second is
   # "unexpected").  An expression is evaluated in pure mode unless --impure, as Nix 2.35 evaluates it; a file is not.
-  exprArgs = p:
+  exprArgs = p: is:
     let attrs = concatMap (a: [ "-A" a ]) p.positional; in
     if !isNull p.expr then (if p.impure then [ ] else [ "--pure-eval" ]) ++ [ "-E" p.expr ] ++ attrs
     else if !isNull p.file then [ p.file ] ++ attrs
-    else concatMap (i: [ "-E" (exprOf i) ]) (installablesOf p);
+    else concatMap (i: [ "-E" (exprOf i) ]) is;
   oneInstallable = p: if length p.positional > 1 then usageError "unexpected argument '${elemAt p.positional 1}'" else p;
 
   # the substituter: caches are used unless --no-substitute; ensure fetches what a cache holds of a derivation's closure
@@ -90,7 +132,7 @@ let
 
   runSelf = a:
     let r = procRun { prog = self; args = a; }; in
-    if r.status == 0 then r.stdout else throw "mlnix ${head a} failed (status ${toString r.status})";
+    if r.status == 0 then r.stdout else procExec { prog = self; args = [ "__say" (toString r.status) "" ]; };
   # fetch from the caches what they hold of installable i, before it is built
   fetched = p: i: (substituter p.noSubstitute).ensure (builtins.unsafeDiscardStringContext (drvOf i).drvPath);
   lines = s: filter (l: l != "" && !builtins.isList l) (split "\n" s);
@@ -104,6 +146,9 @@ let
   init = xs: genList (elemAt xs) (length xs - 1);
   reverse = xs: genList (i: elemAt xs (length xs - 1 - i)) (length xs);
   uniq = xs: attrNames (builtins.listToAttrs (map (x: { name = x; value = null; }) xs));
+  # where a path is (a store path's in a chroot store at its real place), and a link followed to what it names
+  real = p: if hasPrefix "${builtins.storeDir}/" p then storeReal p else p;
+  resolveLink = p: let l = fsLstat (real p); in if isNull l || isNull l.target then p else resolveLink (if hasPrefix "/" l.target then l.target else "${builtins.dirOf p}/${l.target}");
   esc = fromJSON "\"\\u001b\"";
   storeOpts = p: let k = p.kept; in concatMap (i: if elem (elemAt k i) [ "--store" "--store-dir" ] then [ (elemAt k i) (elemAt k (i + 1)) ] else [ ]) (genList (i: i) (length k));
   pathName = p: substring 33 (builtins.stringLength (baseNameOf p)) (baseNameOf p);
@@ -220,9 +265,7 @@ let
       p = parsed "profile ${op}" rest;
       path = if isNull p.profile then "${stateHome}/nix/profiles/profile" else if hasPrefix "/" p.profile then p.profile else "${toString cwd}/${p.profile}";
       pr = { inherit path; dir = builtins.dirOf path; name = baseNameOf path; } // generationsOf (builtins.dirOf path) (baseNameOf path);
-      # a version's manifest, read where its store path really is (links into a chroot store resolve only inside it)
-      resolve = g: let l = fsLstat g; in if isNull l || isNull l.target then g else resolve (if hasPrefix "/" l.target then l.target else "${builtins.dirOf g}/${l.target}");
-      manifestOf = g: let r = resolve g; f = "${if hasPrefix "${builtins.storeDir}/" r then storeReal r else r}/manifest.json"; in if pathExists f then (fromJSON (builtins.unsafeDiscardStringContext (readFile f))).elements else { };
+      manifestOf = g: let f = "${real (resolveLink g)}/manifest.json"; in if pathExists f then (fromJSON (builtins.unsafeDiscardStringContext (readFile f))).elements else { };
       els = manifestOf path;
       dry = elem "--dry-run" p.kept;
       cur = if isNull pr.cur then 0 else pr.cur;
@@ -596,23 +639,73 @@ let
     if !(inClosure ? ${dep}) then say "" "'${pkg}' does not depend on '${dep}'\n" 0
     else (printNode { out = if precise then "" else "${pkg}\n"; visited = { }; bail = false; } pkg "" "").out;
 
+  # -- run, shell: a program from the store, its environment as Nix's MixEnvironment makes it --------------------------
+  # Nix's setEnviron: the environment cleared but for -k's (with -i), -s's set, -u's unset; its two checks, which Nix
+  # makes once the installables are built
+  environ = p: removeAttrs ((if p.ignoreEnv then builtins.intersectAttrs (builtins.listToAttrs (map (k: { name = k; value = null; }) p.keep)) env0 else env0) // p.set) p.unset;
+  env0 = builtins.procEnviron null;
+  checkEnv = p: if p.ignoreEnv && p.unset != [ ] then usageError "--unset-env-var does not make sense with --ignore-env"
+    else if !p.ignoreEnv && p.keep != [ ] then usageError "--keep-env-var does not make sense without --ignore-env" else null;
+  multiUsage = name: subs: usageError "nix ${name} requires a sub-command. Available sub-commands:\n\n${concatStringsSep "\n" (map (c: "         · ${c}") subs)}";
+  # nix run: the app (apps.SYSTEM.NAME's type "app", its program; else a derivation's bin/mainProgram) built, then
+  # run with the arguments after the installable
+  run = rest:
+    let
+      p = parsed "run" rest;
+      i = head (installablesOf p);
+      r = (import <nix/installable.nix>) ({ inherit (i) ref; apps = true; withPath = true; } // (if i.attr == "" then { } else { inherit (i) attr; }));
+      v = r.value;
+      expected = if elem (head (split "\\." r.attrPath)) [ "apps" "defaultApp" ] then "app" else "derivation";
+      ctx = builtins.getContext v.program;
+      prog = builtins.unsafeDiscardStringContext v.program;
+      program =
+        if (v.type or null) != expected then say "" "error: attribute '${r.attrPath}' should have type '${expected}'\n" 1
+        else if expected == "app" then
+          # the program's context realised (Nix's UnresolvedApp::build), rooted only while it is (no GC warning, as Nix's)
+          let tmp = head (lines (procRun { prog = "mktemp"; args = [ "-d" ]; }).stdout); in
+          seq (seqAll (map (d: runSelf ([ "store" ] ++ storeOpts p ++ [ "-r" d "--add-root" "${tmp}/r" ])) (filter (d: ctx.${d} ? outputs || ctx.${d}.allOutputs or false) (attrNames ctx))))
+            (seq (builtins.fsUnlink tmp)
+            (if hasPrefix "${builtins.storeDir}/" prog then prog else say "" "error: app program '${prog}' is not in the Nix store\n" 1))
+        else "${head (lines (seq (fetched p i) (runSelf ([ "build" ] ++ storeOpts p ++ [ "--no-out-link" "-E" (exprOf i) ]))))}/bin/${v.meta.mainProgram or v.pname or (builtins.parseDrvName v.name).name}";
+    in seq program (seq (checkEnv p) (procExec { prog = storeReal program; args = (if p.positional == [ ] then [ ] else tail p.positional) ++ p.after; env = environ p; }));
+  # nix shell (nix env shell): the installables' outputs built, PATH their bin directories (links followed) and those of
+  # the packages they propagate, breadth first, before the PATH there was; then the command (-c), else $SHELL or bash
+  shell = rest:
+    let
+      p = parsed "shell" rest;
+      is = installablesOf p;
+      # each installable built in turn, its outputs in store path order (Nix's toStorePaths: a StorePathSet each)
+      built = seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then is else [ ]))
+        (concatMap (a: builtins.sort builtins.lessThan (lines (runSelf ([ "build" "--nix-cli" "--no-out-link" "--print-out-paths" ] ++ storeOpts p ++ a))))
+          (if isNull p.expr && isNull p.file then map (i: exprArgs p [ i ]) is # with -E or -f each attribute path is one
+          else if p.positional == [ ] then [ (exprArgs p [ ]) ] else map (x: exprArgs (p // { positional = [ x ]; }) [ ]) p.positional));
+      walk = done: todo: if todo == [ ] then [ ] else
+        let
+          x = head todo; f = "${real x}/nix-support/propagated-user-env-packages"; st = fsLstat f;
+          bin = resolveLink "${x}/bin";
+          more = if !isNull st && st.type == "regular" then filter (w: builtins.isString w && w != "") (split "[ \t\n]+" (builtins.unsafeDiscardStringContext (readFile f))) else [ ];
+        in
+        if elem x done then walk done (tail todo)
+        else if !(hasPrefix "${builtins.storeDir}/" bin) then say "" "error: path '${bin}' is not in the Nix store\n" 1
+        else [ (real bin) ] ++ walk (done ++ [ x ]) (tail todo ++ more);
+      env = environ p;
+      cmd = if isNull p.command then [ (env0.SHELL or "bash") ] else p.command;
+    in
+    seq (deepSeq built (checkEnv p))
+      (procExec { prog = head cmd; args = tail cmd; env = env // { PATH = concatStringsSep ":" (walk [ ] built ++ (if (env.PATH or "") == "" then [ ] else [ env.PATH ])); }; });
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
     else if cmd == "build" then
-      let p = parsed cmd rest; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then installablesOf p else [ ])) (procExec { prog = self; args = [ "build" "--nix-cli" ] ++ p.kept ++ exprArgs p; })
+      let p = parsed cmd rest; is = installablesOf p; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then is else [ ])) (procExec { prog = self; args = [ "build" "--nix-cli" ] ++ p.kept ++ exprArgs p is; })
     else if cmd == "eval" then
-      let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = [ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p; }
-    else if cmd == "run" then
-      let
-        p = parsed cmd rest;
-        i = head (installablesOf p);
-        d = drvOf i;
-        out = seq (fetched p i) (head (lines (runSelf [ "build" "--no-out-link" "-E" (exprOf i) ])));
-      in
-      procExec { prog = "${storeReal out}/bin/${d.meta.mainProgram or d.pname or (builtins.parseDrvName d.name).name}"; args = p.after; }
+      let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = [ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p (installablesOf p); }
+    else if cmd == "run" then run rest
+    else if cmd == "shell" then shell rest
+    else if cmd == "env" then (if rest == [ ] then multiUsage "env" [ "shell" ] else if head rest == "shell" then shell (tail rest) else usageError "'${head rest}' is not a recognised command")
     else if cmd == "profile" then
-      (if rest == [ ] then usageError "'nix profile' requires a sub-command." else profile (head rest) (tail rest))
+      (if rest == [ ] then multiUsage "profile" [ "add" "diff-closures" "history" "list" "remove" "rollback" "upgrade" "wipe-history" ] else profile (head rest) (tail rest))
     else if cmd == "derivation" then
       (if rest == [ ] || head rest != "show" then usageError "'nix derivation' requires a sub-command: show"
       else

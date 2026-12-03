@@ -109,6 +109,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B80 | the nix command's store commands as Nix 2.35.4's: `nix store` and its sub-commands (path-info, ls, cat, dump-path, path-from-hash-part, info, verify, delete, gc, add, add-file, add-path, diff-closures), `nix path-info` (-r, -s, -S, -h, --json) and `nix log` (the build log, which mlnix now keeps where Nix keeps it) | pass 77, Kali against Nix 2.35.4 (scratch gaps/p49/nstore-forms.sh, 40 forms on chroot stores holding the same paths): every form refused ("no operation specified": cli.nix handed `nix store X` to nix-store), `nix path-info` and `nix log` "not a recognised command"; mlnix kept no build log at all | nstore-forms.sh | **closed** (pass 77): 40/40 |
 | B81 | the programs and sub-commands left: nix-prefetch-url, nix-collect-garbage, `nix why-depends`, `nix flake metadata` and `nix flake show` (a flake in a local directory) as Nix 2.35.4's | pass 78, Kali against Nix 2.35.4 (scratch gaps/p49/misc-forms.sh: 39 forms on chroot stores holding the same paths, file:// URLs only): nix-prefetch-url and nix-collect-garbage ran mlnix's usage, why-depends and flake metadata/show were "not a recognised command" | misc-forms.sh | **closed** (pass 78): 39/39 but nix-prefetch-url --version's "(mlnix)", as every program's (B57) |
 | B82 | `nix profile` as Nix 2.35.4's: a version is a store path (`profile`: Nix's buildProfile tree of links and manifest.json, referring to its packages) rooted by PROFILE-N-link, so a GC keeps what a profile holds; add (names, --priority, conflicts in Nix's words), list (--json), remove (names, store paths, --regex, --all), upgrade, history, diff-closures, rollback (--to, --dry-run), wipe-history (--older-than, --dry-run) | pass 79, Kali against Nix 2.35.4 (scratch gaps/p49/profile-forms.sh: each side in its own user and mount namespace with its own store at /nix, scratch HOME and profiles; 33 forms): 3/33 at 44c8b88 — mlnix wrote a profile as a plain directory of links outside the store, no GC root, so `nix-store --gc` deleted every installed package (the profile's links dangled); history, diff-closures, rollback, wipe-history and upgrade "not supported"; the manifest kept the installable's text, not its flake attribute and locked URL | profile-forms.sh | **closed** (pass 79): 33/33 |
+| B83 | `nix shell` / `nix env shell` and `nix run` as Nix 2.35.4's: PATH, outputs, apps, arguments and the environment flags | pass 80, Kali against Nix 2.35.4 (scratch gaps/p49/shell-forms.sh, each side in its own namespace with its own /nix; 56 forms): 2/56 at b82867f — `nix shell` and `nix env` were "not a recognised command"; `nix run` ignored apps (type "app", program), its arguments, and refused -i/-k/-u/-s; an installable's `^OUTPUTS` was read as part of the attribute name; a plain flake installable built every output where Nix builds `out` (or meta.outputsToInstall); a directory without flake.nix was not searched up; an empty argument ended a child's argv (nixstore_ts_argv took an empty Text's null pointer for the end) | shell-forms.sh | **closed** (pass 80): 56/56 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2241,3 +2242,40 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   fsUnlink's bodies one statement each; storeImportNar's existence check before a removal that tolerates absence.
   C++ 22,146 -> 22,145.  docs/NIX-CLI.md updated (its parts table had storeValid and lacked passes 77-79).
 - Probe environment: Kali gained busybox-static (sudo, as authorized) so the flake can carry a static builder.
+
+### Pass 80 (2026-12-03, from `b82867f`): `nix shell` and `nix run` as Nix 2.35.4's (B83)
+- Found by listing Nix 2.35.4's commands (`nix --help`) against cli.nix's dispatch: `nix shell` and `nix env` were
+  missing, `nix run` handled only a package's bin/NAME.  Measured with a new probe set, scratch
+  gaps/p49/shell-forms.sh: 56 forms, each side in its own user and mount namespace with its own store at /nix,
+  scratch HOME, a local flake (packages with one and two outputs, one propagating another, one whose bin is a link,
+  apps of type "app" and a bad one) built by a static busybox it carries.  2/56 at b82867f.
+- Done, in cli.nix from Nix's src/nix/env.cc, run.cc, app.cc, libcmd/installables.cc, installable-flake.cc,
+  outputs-spec.cc and flakeref.cc:
+  - `nix shell` / `nix env shell`: the installables built one by one, each one's outputs in store path order (Nix's
+    toStorePaths: a StorePathSet each, appended), PATH their bin directories (links followed, checked to be in the
+    store) and those of propagated-user-env-packages breadth first, before the PATH there was; --command (all the
+    rest), else $SHELL or bash; with -E or -f each attribute path is one installable.
+  - `nix run`: apps first (apps.SYSTEM.NAME, then packages...), Nix's type check ("should have type 'app'"), an app's
+    program context realised and its program checked to be in the store, a derivation's bin/mainProgram; the
+    arguments after the installable (with or without --).
+  - Nix's MixEnvironment for both: -i/--ignore-env, -k, -u, -s NAME VALUE, its five usage errors (the parse-time
+    three, the two checked after the build), the environment handed to the program.
+  - Installables: REF#ATTR^OUTPUTS (the last ^; * for all; an output the derivation lacks in Nix's words); a flake
+    installable's default outputs are Nix's InstallableFlake rule (outputSpecified's name, else
+    meta.outputsToInstall, else out) and `nix build` now builds just those; a path that is a flake.nix names its
+    directory (warned) and a directory without one is searched up (notice; a .git or / ends the search, in Nix's
+    words).  `nix env` and `nix profile` without a sub-command list theirs as Nix's usage error does.
+  - A child command's failure is the command's: its own words already on stderr, its status returned (runSelf no
+    longer throws "mlnix X failed").
+- The boundary: `procEnviron` (this process's environment) is new; `procExec` takes an `env` and reports a failed exec
+  in Nix's words ("unable to execute"), status 1.  nixstore_ts_argv (lowered, StorePathOps.mlir) now gives an empty
+  argument as "" (an empty Text's pointer is null, which ended argv early: `procRun` lost every argument after an
+  empty one too); procExec builds argv and envp with it.
+- Measured on Kali against Nix 2.35.4: shell-forms 56/56 (from 2/56); profile-forms 33/33, misc-forms 38/39,
+  cli-forms 72/72, version-forms 10/10, hash-forms 52/53, store-forms 37/37, gc 3/3, build-forms 28/29, nstore-forms
+  40/40, drvshow-forms 7/7, neweval-forms 58/59, as before.  On the Mac: the language suite exact 488/488 both
+  schedules, mlir 64/0, prims 126/126, the gate's sets unchanged, the parse corpus IDENTICAL.
+- Paid: kif-chase and kif-lean resolved a theory's ontology with the same lines; now eachOntologyEdge in KifTerms.h
+  (and KifLean's now redundant SymbolTable include); fsMkdir's EEXIST check folded into its call.  C++ 22,145 ->
+  22,142.
+- Found and left for its own pass: `import` of a .drv file (Nix gives the derivation's outputs) is not supported.

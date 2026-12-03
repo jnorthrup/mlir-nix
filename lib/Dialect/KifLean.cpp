@@ -45,7 +45,6 @@
 //===----------------------------------------------------------------------===//
 
 
-#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/JSON.h"
@@ -163,7 +162,7 @@ struct Writer {
 struct Certificate {
   Terms T;
   TheoryOp theory;
-  // the ontology: (child, parent) edges by class name, as kif-chase reads them (readOntology)
+  // the ontology: (child, parent) edges by class name, as kif-chase reads them (eachOntologyEdge)
   bool hasOntology = false;
   SmallVector<composite::Join<StringRef, StringRef>, 0> edges;
   llvm::StringMap<SmallVector<uint32_t, 2>> up; // a class -> its edges to its parents
@@ -179,14 +178,6 @@ struct Certificate {
   llvm::DenseMap<uint32_t, uint32_t> edgeAt;
 
   explicit Certificate(TheoryOp t) : theory(t) {}
-
-  void readOntology(TheoryOp onto) {
-    hasOntology = true;
-    eachSubclass(onto, [&](StringRef c, StringRef p) {
-      up[c].push_back(uint32_t(edges.size()));
-      edges.push_back({c, p});
-    });
-  }
 
   /// The edges from class `c` up to class `a` (a shortest path), or false when `a` is not among c's ancestors.
   bool path(StringRef c, StringRef a, SmallVectorImpl<uint32_t> &out) {
@@ -254,11 +245,8 @@ struct Certificate {
     for (RuleOp r : ruleOps) ruleTerms.push_back({T.of(r.getAntecedent()), T.of(r.getConsequent())});
     aAnd = T.lookupAtom("and"), aExists = T.lookupAtom("exists"), aNot = T.lookupAtom("not");
     aEqual = T.lookupAtom("equal"), aInstance = T.lookupAtom("instance");
-    if (auto ref = theory.getOntologyAttr()) {
-      auto onto = SymbolTable::lookupNearestSymbolFrom<TheoryOp>(theory, ref);
-      if (!onto) return theory.emitOpError("names an ontology that is not a kif.theory: ") << ref;
-      readOntology(onto);
-    }
+    hasOntology = bool(theory.getOntologyAttr());
+    if (failed(eachOntologyEdge(theory, [&](StringRef c, StringRef p) { up[c].push_back(uint32_t(edges.size())), edges.push_back({c, p}); }))) return failure();
     llvm::StringMap<unsigned> byId;
     for (auto [i, r] : llvm::enumerate(ruleTerms)) {
       Rule rule;

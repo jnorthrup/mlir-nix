@@ -9,6 +9,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+extern char **environ;
+extern "C" int64_t nixstore_ts_argv(const char *, const void *, int64_t, char **);
+
 namespace nixev {
 
 using A = Value **;
@@ -681,9 +684,7 @@ static void fsEffect(EvalState &st, Value &v, PosPtr pos, const char *what, int 
 static void registerBoundary(EvalState &S) {
   S.addPrimOp("fsMkdir", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path(st.forceStringNoCtx(*args[0], pos));
-    int rc = mkdir(path.c_str(), 0755);
-    if (rc != 0 && errno == EEXIST) rc = 0;
-    fsEffect(st, v, pos, "create directory", rc, path);
+    fsEffect(st, v, pos, "create directory", mkdir(path.c_str(), 0755) != 0 && errno != EEXIST, path); // one already there is fine
   });
   S.addPrimOp("fsSymlink", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text target = pathArg(st, *args[0], "target", pos), link = pathArg(st, *args[0], "link", pos);
@@ -815,17 +816,26 @@ static void registerBoundary(EvalState &S) {
     st.mkString(bb.alloc(st.symbols.create("stdout")), out);
     st.mkAttrs(v, bb.finish());
   });
-  // procExec { prog; args; }: become it (this process ends there).
+  // procEnviron null: this process's environment, NAME = VALUE.
+  S.addPrimOp("procEnviron", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    EvalState::BindingsBuilder bb(st);
+    for (char **e = environ; *e; e++) if (const char *eq = strchr(*e, '=')) st.mkString(bb.alloc(st.symbols.create(std::string_view(*e, size_t(eq - *e)))), eq + 1);
+    st.mkAttrs(v, bb.finish());
+  });
+  // procExec { prog; args; env ? (this one's); }: become it (this process ends there); a prog without a slash is looked
+  // up in env's PATH.  Its failure in Nix's words (execProgramInStore's), status 1.
   S.addPrimOp("procExec", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text prog = pathArg(st, *args[0], "prog", pos);
-    composite::MutableSeries<composite::Text> words = wordsOf(st, *namedArg(st, *args[0], "args", pos), pos);
-    composite::MutableSeries<char *> argv;
-    argv.append(const_cast<char *>(prog.c_str()));
-    for (auto &w : words) argv.append(const_cast<char *>(w.c_str()));
-    argv.append(nullptr);
+    composite::MutableSeries<composite::Text> words = wordsOf(st, *namedArg(st, *args[0], "args", pos), pos), envs;
+    composite::MutableSeries<char *> argv(words.size() + 2), envp;
+    nixstore_ts_argv(prog.c_str(), words.data(), int64_t(words.size()), argv.data());
+    if (const Attr *e = args[0]->attrs->get(st.symbols.create("env"))) { // execvp looks prog up in its PATH (no execvpe on macOS)
+      for (auto &a : *(st.forceAttrs(*e->value, pos), e->value->attrs)) envs.append(composite::cat(st.symbols[a.name], "=", st.forceStringNoCtx(*a.value, pos)));
+      envp.resize(envs.size() + 2), nixstore_ts_argv(nullptr, envs.data(), int64_t(envs.size()), envp.data()), environ = envp.data() + 1;
+    }
     fflush(stdout);
     execvp(prog.c_str(), argv.data());
-    throw EvalError(composite::cat("cannot execute '", prog, "': ", strerror(errno)), pos);
+    nixsys::lineToStderr(composite::cat("error: unable to execute '", prog, "': ", strerror(errno))), exit(1);
   });
 }
 
