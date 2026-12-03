@@ -126,6 +126,7 @@ composite::Text dirOf(std::string_view p) {
   return t;
 }
 
+<<<<<<< HEAD
 // The escape is lowered/nixstore/StructuredAttrsOps.mlir (the same table the .attrs.json composition uses):
 // one combineAll of table slices drained into the Text's own buffer (resize before, truncate after, the PathOps way).
 extern "C" size_t nixstore_ts_escape(const char *p, size_t n, char *into, size_t cap);
@@ -145,6 +146,25 @@ composite::Text jsonEscape(std::string_view s) {
 // composition in lowered/nixeval/JsonCompOps.mlir); the snprintf, a variadic call, is this callback.
 >>>>>>> theirs
 extern "C" int64_t nixstore_jf_sci(double d, int64_t prec, char *buf) { return snprintf(buf, 64, "%.*e", int(prec - 1), d); }
+||||||| 1b96b68
+// jsonFloat is lowered/nixstore/JsonFloat.mlir (the shortest round-tripping digits, format_buffer's layout, one combine
+// drained once); the snprintf, a variadic call, is this callback.
+extern "C" int64_t nixstore_jf_sci(double d, int64_t prec, char *buf) { return snprintf(buf, 64, "%.*e", int(prec - 1), d); }
+extern "C" int64_t nixstore_ts_jsonfloat(double, char *, char *);
+
+composite::Text jsonFloat(double d) {
+  char buf[64];
+  composite::Text out;
+  out.resize(32);
+  out.truncate(size_t(nixstore_ts_jsonfloat(d, out.begin(), buf)));
+  return out;
+}
+=======
+// A float as toJSON writes it is lowered/nixstore/JsonFloat.mlir (the shortest round-tripping digits, format_buffer's
+// layout, one combine drained once), called by the JSON writer (lowered/nixeval/JsonWrite.mlir); the snprintf, a variadic
+// call, is this callback.
+extern "C" int64_t nixstore_jf_sci(double d, int64_t prec, char *buf) { return snprintf(buf, 64, "%.*e", int(prec - 1), d); }
+>>>>>>> 645b55784b67da5285fee44d676c3459e163c7e8
 
 // runProgram's argv pointer fill is lowered/nixstore/StorePathOps.mlir (allocation-free, it runs in the fork child):
 // into[0]=prog, into[k+1]=args[k].c_str() (the Text row's NUL-terminated data ptr), into[n+1]=null.
