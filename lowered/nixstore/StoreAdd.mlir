@@ -478,10 +478,10 @@ func.func @nixsb_root(%c: !llvm.ptr, %sp: !llvm.ptr, %sn: i64, %link: !llvm.ptr,
   %cell = llvm.alloca %c1 x i64 : (i64) -> !llvm.ptr
   %sdp, %sdn, %rp, %rn, %ro = func.call @sba_settings(%c) : (!llvm.ptr) -> (!llvm.ptr, i64, !llvm.ptr, i64, i1)
   %linkz, %lzn = func.call @sba_cat(%link, %ln, %null, %c0, %null, %c0) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> (!llvm.ptr, i64)
-  %real, %realn = func.call @sba_cat(%rp, %rn, %sp, %sn, %null, %c0) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> (!llvm.ptr, i64)
+  %spz, %spzn = func.call @sba_cat(%sp, %sn, %null, %c0, %null, %c0) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> (!llvm.ptr, i64)
   %u1 = func.call @unlink(%linkz) : (!llvm.ptr) -> i32
-  %sl = func.call @symlink(%real, %linkz) : (!llvm.ptr, !llvm.ptr) -> i32
-  func.call @nixsb_os_free(%real) : (!llvm.ptr) -> ()
+  %sl = func.call @symlink(%spz, %linkz) : (!llvm.ptr, !llvm.ptr) -> i32
+  func.call @nixsb_os_free(%spz) : (!llvm.ptr) -> ()
   %nolink = arith.cmpi ne, %sl, %z32 : i32
   %res = scf.if %nolink -> (i64) {
     %e = func.call @nixsb_os_errno() : () -> i64

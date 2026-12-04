@@ -1,7 +1,6 @@
-// nixstore_ts_unparse (lowered/nixstore/DrvUnparse.mlir) writes the same ATerm through both of its paths: into a room of
-// at least dr_worst's bound it drains without sizing the views; into a smaller one it sizes them first, answering -needed
-// when the room is short.  A derivation with every escaped byte in its fields: the ATerm printed from the room that fits
-// exactly (the sizing path) and from a large one (the bound path), and the three answers checked.
+// nixstore_ts_unparse (lowered/nixstore/DrvUnparse.mlir) writes the same ATerm twice in mode 0 (the Text at `into`,
+// sized once to the text): the size it answers and the bytes it writes agree between the two calls.  A derivation with
+// every escaped byte in its fields.
 //
 // RUN: mlir-translate --mlir-to-llvmir %s | llvm-link - build/lib/lowered/DrvUnparse.ll -S | lli | FileCheck %s
 // CHECK: Derive([("out","/nix/store/x","","")],[("/nix/store/d.drv",["dev","out"])],["/nix/store/s"],"x86_64-linux","/bin/sh",["-c","a\"b\\c\nd\re"],[("k","v\tw")])
@@ -12,6 +11,14 @@ llvm.func @nixstore_ts_unparse(!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !
                                !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
 llvm.func @puts(!llvm.ptr) -> i32
 llvm.func @memcmp(!llvm.ptr, !llvm.ptr, i64) -> i32
+// mode 0's Text at `into`: the test's buffer is already large, so sizing it is a no-op answering the same pointer
+llvm.func @nixstore_text_sized(%p: !llvm.ptr, %n: i64) -> !llvm.ptr {
+  llvm.return %p : !llvm.ptr
+}
+// mode 1's digest entry: never called in mode 0, defined so the link resolves
+llvm.func @nixstore_ts_hashstring(%algo: i64, %p: !llvm.ptr, %n: i64, %into: !llvm.ptr) {
+  llvm.return
+}
 
 llvm.mlir.global internal constant @s_out("out") {addr_space = 0 : i32}
 llvm.mlir.global internal constant @s_path("/nix/store/x") {addr_space = 0 : i32}
@@ -85,15 +92,11 @@ llvm.func @main() -> i32 {
   %env = llvm.alloca %c2 x !win : (i64) -> !llvm.ptr
   llvm.call @put(%env, %c0, %k, %c1) : (!llvm.ptr, i64, !llvm.ptr, i64) -> ()
   llvm.call @put(%env, %c1, %v, %c3) : (!llvm.ptr, i64, !llvm.ptr, i64) -> ()
-  // the room that fits nothing: -needed
-  %neg = llvm.call @nixstore_ts_unparse(%outs, %c1, %ins, %c1, %srcs, %c1, %plat, %c12, %bld, %c7, %args, %c2, %env, %c1, %null, %c0) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
-  %need = llvm.sub %c0, %neg : i64
-  // exactly that room (below the bound: the sizing path), and a large one (the bound path), each with a NUL after it
-  %need1 = llvm.add %need, %c1 : i64
-  %a = llvm.alloca %need1 x i8 : (i64) -> !llvm.ptr
-  %wa = llvm.call @nixstore_ts_unparse(%outs, %c1, %ins, %c1, %srcs, %c1, %plat, %c12, %bld, %c7, %args, %c2, %env, %c1, %a, %need) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
+  // two mode-0 calls into large buffers, each with a NUL after what it wrote
+  %a = llvm.alloca %big x i8 : (i64) -> !llvm.ptr
+  %wa = llvm.call @nixstore_ts_unparse(%outs, %c1, %ins, %c1, %srcs, %c1, %plat, %c12, %bld, %c7, %args, %c2, %env, %c1, %a, %c0) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
   %b = llvm.alloca %big x i8 : (i64) -> !llvm.ptr
-  %wb = llvm.call @nixstore_ts_unparse(%outs, %c1, %ins, %c1, %srcs, %c1, %plat, %c12, %bld, %c7, %args, %c2, %env, %c1, %b, %big) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
+  %wb = llvm.call @nixstore_ts_unparse(%outs, %c1, %ins, %c1, %srcs, %c1, %plat, %c12, %bld, %c7, %args, %c2, %env, %c1, %b, %c0) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
   %z8 = llvm.mlir.constant(0 : i8) : i8
   %ea = llvm.getelementptr %a[%wa] : (!llvm.ptr, i64) -> !llvm.ptr, i8
   llvm.store %z8, %ea : i8, !llvm.ptr
@@ -101,14 +104,12 @@ llvm.func @main() -> i32 {
   llvm.store %z8, %eb : i8, !llvm.ptr
   %pa = llvm.call @puts(%a) : (!llvm.ptr) -> i32
   %pb = llvm.call @puts(%b) : (!llvm.ptr) -> i32
-  // the answers: the same size from all three, the same bytes from both writes
-  %s1 = llvm.icmp "eq" %wa, %need : i64
-  %s2 = llvm.icmp "eq" %wb, %need : i64
-  %m = llvm.call @memcmp(%a, %b, %need) : (!llvm.ptr, !llvm.ptr, i64) -> i32
+  // the answers: the same size from both calls, the same bytes from both writes
+  %s1 = llvm.icmp "eq" %wa, %wb : i64
+  %m = llvm.call @memcmp(%a, %b, %wa) : (!llvm.ptr, !llvm.ptr, i64) -> i32
   %z32 = llvm.mlir.constant(0 : i32) : i32
   %s3 = llvm.icmp "eq" %m, %z32 : i32
-  %s12 = llvm.and %s1, %s2 : i1
-  %all = llvm.and %s12, %s3 : i1
+  %all = llvm.and %s1, %s3 : i1
   %ok = llvm.mlir.addressof @s_ok : !llvm.ptr
   %bad = llvm.mlir.addressof @s_bad : !llvm.ptr
   %msg = llvm.select %all, %ok, %bad : i1, !llvm.ptr

@@ -181,6 +181,7 @@ struct HashSink {
 };
 
 Hash hashString(HashAlgo a, std::string_view s);
+composite::Text base64Encode(std::string_view s);
 Hash hashFile(HashAlgo a, std::string_view path, bool rawWords = false); // rawWords: readChunks'
 /// Parse a hash in any supported encoding; `algo` is required when the string
 /// carries no algorithm prefix.  Throws Error.
@@ -426,6 +427,7 @@ struct Store {
 
   /// Nix's GC (see LocalStore.cpp); `only`: nix-store --delete's paths alone.  A deleted path is logged as it goes.
   bool collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted, uint64_t *freed = nullptr, const SortedSet *only = nullptr);
+  bool deletePath(std::string_view path); // false: still alive
 
   void (*log)(std::string_view) = nullptr;
 

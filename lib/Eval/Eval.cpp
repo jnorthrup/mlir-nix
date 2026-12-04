@@ -447,24 +447,8 @@ void EvalState::printStats() {
     F("%.1f", {nReturnBytes / 1048576.0, 100.0 * nRunDead / nReturns, nRunDeadBytes / 1048576.0, 100.0 * nSonDead / nReturns, nSonDeadBytes / 1048576.0}); out(9);
     V({nSonGap[1], nSonGap[2], nSonGap[3], nSonGap[4]}); out(10);
   }
-<<<<<<< HEAD
   printFrameLife(nReturns, nFrames, nFrameBytes);
-  if (nSonGap[2] + nSonGap[3] + nSonGap[4]) {
-    auto g = ranked(sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; });
-    cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
-    for (size_t i = 0; i < g.size() && i < 10; ++i) rs.append(StatsRow{g[i]->v.name.data(), g[i]->v.name.size(), g[i]->v.n[0], g[i]->v.n[1], g[i]->v.n[2], nullptr, 0, 0});
-    out(11, rs.data(), int64_t(rs.size()));
-  }
-||||||| feaae5d
-  if (nSonGap[2] + nSonGap[3] + nSonGap[4]) {
-    auto g = ranked(sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; });
-    cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
-    for (size_t i = 0; i < g.size() && i < 10; ++i) rs.append(StatsRow{g[i]->v.name.data(), g[i]->v.name.size(), g[i]->v.n[0], g[i]->v.n[1], g[i]->v.n[2], nullptr, 0, 0});
-    out(11, rs.data(), int64_t(rs.size()));
-  }
-=======
   if (nSonGap[2] + nSonGap[3] + nSonGap[4]) rankedOut(11, sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; }, opRow, 10);
->>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   V({nStackFrames}); out(12);
   V({nSelectorCalls}); out(13);
   V({nStackCells, nStackCells * sizeof(Value)}); out(14);

@@ -609,20 +609,8 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %g375 = memref.get_global @l_close : memref<2xi8>
   %s376 = trikeshed.text %g375 : memref<2xi8> -> !s
   %cb377 = trikeshed.combine %s327, %ol6, %s329, %il103, %s331, %sl173, %s335, %q345, %sl348, %e372, %s374, %al202, %s333, %el246, %s376 : !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s -> !s
-  // A room of at least the ATerm's worst case (dr_worst, a pass over the records, not the bytes) is drained into
-  // without the views' size, which is a pass over every byte; a smaller one is sized first and answered -needed.
-  %wcb = func.call @dr_worst(%outs, %nouts, %inputs, %ninputs, %srcs, %nsrcs, %platformLen, %builderLen, %args, %nargs, %env, %nenv) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, i64, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
-  %fits = arith.cmpi uge, %cap, %wcb : i64
-  %r382 = scf.if %fits -> i64 {
-    %dF = func.call @nx_desc(%into, %cap) : (!llvm.ptr, i64) -> !d
-    %mF = builtin.unrealized_conversion_cast %dF : !d to !m
-    %endF = trikeshed.drain %cb377, %mF : !s, !m -> index
-    %wF = arith.index_cast %endF : index to i64
-    scf.yield %wF : i64
-  } else {
   %sz378 = trikeshed.size %cb377 : !s
   %sz379 = arith.index_cast %sz378 : index to i64
-<<<<<<< HEAD
   // Where the text goes: the Text at `into`, sized once to the text (mode 0); or a room of its own, whose SHA-256 is
   // then put in the Hash at `into` (mode 1).  One drain either way.
   %zero64 = arith.constant 0 : i64
@@ -635,35 +623,16 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %hp = llvm.inttoptr %hb64 : i64 to !llvm.ptr
   %tp = scf.if %hashed -> (!llvm.ptr) {
     scf.yield %hp : !llvm.ptr
-||||||| feaae5d
-  %neg380 = arith.subi %c13, %sz379 : i64
-  %tb381 = arith.cmpi ult, %cap, %sz379 : i64
-  %r382 = scf.if %tb381 -> i64 {
-    scf.yield %neg380 : i64
-=======
-  %neg380 = arith.subi %c13, %sz379 : i64
-  %tb381 = arith.cmpi ult, %cap, %sz379 : i64
-  %r0 = scf.if %tb381 -> i64 {
-    scf.yield %neg380 : i64
->>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   } else {
     %t = func.call @nixstore_text_sized(%into, %sz379) : (!llvm.ptr, i64) -> !llvm.ptr
     scf.yield %t : !llvm.ptr
   }
-<<<<<<< HEAD
   %td = func.call @nx_desc(%tp, %sz379) : (!llvm.ptr, i64) -> !d
   %tm = builtin.unrealized_conversion_cast %td : !d to !m
   %tend = trikeshed.drain %cb377, %tm : !s, !m -> index
   scf.if %hashed {
     %sha256 = arith.constant 2 : i64
     func.call @nixstore_ts_hashstring(%sha256, %hp, %sz379, %into) : (i64, !llvm.ptr, i64, !llvm.ptr) -> ()
-||||||| feaae5d
-  return %r382 : i64
-=======
-    scf.yield %r0 : i64
-  }
-  return %r382 : i64
->>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   }
   return %sz379 : i64
 }
