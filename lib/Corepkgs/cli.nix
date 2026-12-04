@@ -668,8 +668,13 @@ let
     in
     if q.paths == [ ] then multiUsage "flake" [ "archive" "check" "clone" "info" "init" "lock" "metadata" "new" "prefetch-inputs" "prefetch" "show" "update" ]
     else if sub == "init" || sub == "new" then flakeInit sub argv
-    else if !(elem sub [ "archive" "check" "info" "lock" "metadata" "prefetch" "show" "update" ]) then
-      (if elem sub [ "clone" "prefetch-inputs" ] then say "" "error: 'nix flake ${sub}' is not supported by mlnix\n" 1 else usageError "'${sub}' is not a recognised command")
+    else if !(elem sub [ "archive" "check" "clone" "info" "lock" "metadata" "prefetch" "prefetch-inputs" "show" "update" ]) then usageError "'${sub}' is not a recognised command"
+    # clone: a path flake's tree copied to --dest (Nix's Input::clone; other kinds are git or mercurial clones)
+    else if sub == "clone" then
+      (let di = filter (j: elem (elemAt argv j) [ "--dest" "-f" ]) (genList (j: j) (length argv)); in
+      if di == [ ] then say "" "error: missing flag '--dest'\n" 1
+      else let dest = elemAt argv (head di + 1); to = if hasPrefix "/" dest then dest else "${toString cwd}/${dest}"; in
+        seq (procRun { prog = "cp"; args = [ "-R" "--" dir to ]; }) "")
     else if !(builtins.pathExists "${dir}/flake.nix") then say "" "error: path '${dir}' does not contain a 'flake.nix'\n" 1
     else if sub == "metadata" || sub == "info" then
       (if sub == "info" then note "warning: 'nix flake info' is a deprecated alias for 'nix flake metadata'\n" else (x: x))
@@ -687,6 +692,11 @@ let
     # archive: the flake's source (already in the store) and its inputs' (none here); --json shows them
     else if sub == "archive" then (if asJson && !(elem "--dry-run" q.flags) then "${toJSON { inputs = archived lockT; path = builtins.unsafeDiscardStringContext (toString src.outPath); }}\n" else "")
     else if sub == "lock" || sub == "update" then seq lockT "" # the lock made current above
+    # prefetch-inputs: each locked input's source fetched (a node once), as Nix's: "fetching 'REF'..." for each
+    else if sub == "prefetch-inputs" then
+      let nodes = n: concatMap (id: let e = n.inputs.${id}; in if e ? follows then [ ] else [ e.node ] ++ nodes e.node) (attrNames n.inputs);
+        uniqNodes = builtins.foldl' (acc: n: if elem n.locked (map (x: x.locked) acc) then acc else acc ++ [ n ]) [ ] (nodes lockT); in
+      note (concatStringsSep "" (map (n: seq (builtins.fetchTree n.locked).outPath "fetching '${builtins.flakeRefToString n.locked}'...\n") uniqNodes)) ""
     else seq lockT (flakeCheck q dir);
 
   # nix flake check, Nix 2.35.4's (src/nix/flake.cc's CmdFlakeCheck) for a flake without inputs: "evaluating flake", each
@@ -1186,6 +1196,21 @@ let
         if t.type == "indirect" then say "" "error: cannot find flake '${showRef a}' in the flake registries\n" 1 else "${showRef t}\n";
     in
     if isNull sub then multiUsage "registry" [ "add" "list" "pin" "remove" "resolve" ]
+    else if sub == "pin" then
+      if ps == [ ] then usageError "more arguments are required" else
+      let
+        from = parse (head ps);
+        target0 = parse (if length ps > 1 then elemAt ps 1 else head ps);
+        target = if target0.type == "indirect" then resolveRef user target0 else target0;
+        relative = target.type == "path" && !(hasPrefix "/" target.path);
+        src = builtins.fetchTree target;
+        locked = if target.type == "path" then { __final = true; inherit (src) lastModified; inherit (target) path type; } else target;
+        warning = if target.type == "path" then "warning: flake '${showRef (removeAttrs locked [ "__final" ])}' is not locked\n" else "";
+      in
+      if length ps > 2 then usageError "unexpected argument '${elemAt ps 2}'"
+      else if target.type == "indirect" then say "" "error: cannot find flake '${showRef target0}' in the flake registries\n" 1
+      else if relative then say "" "error:\n       … while fetching the input '${showRef target}'\n\n       error: cannot fetch input '${showRef target}' because it uses a relative path\n" 1
+      else note warning (seq (writeRegistry file (without from ++ [ { inherit from; to = locked; } ])) "")
     else if sub == "list" then concatStringsSep "" (map (line "user  ") user)
     else if sub == "add" then
       let a = args 2; from = parse (head a); to = parse (elemAt a 1); in
@@ -1193,6 +1218,21 @@ let
     else if sub == "remove" then let from = parse (head (args 1)); in seq (writeRegistry file (without from)) ""
     else if sub == "resolve" then concatStringsSep "" (map resolved ps)
     else usageError "'${sub}' is not a recognised command";
+
+  fmt = rest:
+    let
+      p = parsed "fmt" rest;
+      i = installable ".";
+      sys = builtins.currentSystem;
+      flake = builtins.getFlake i.ref;
+      dir = let m = match "path:([^?]*).*" i.ref; in if isNull m then i.ref else head m;
+      shown = if hasPrefix "/" i.ref then "path:${i.ref}" else i.ref;
+      drv = flake.outputs.formatter.${sys} or null;
+      out = head (lines (seq (fetched p (i // { attr = "formatter.${sys}"; })) (runSelf ([ "build" ] ++ storeOpts p ++ [ "--no-out-link" "-E" (exprOf (i // { attr = "formatter.${sys}"; })) ]))));
+      prog = "${out}/bin/${drv.meta.mainProgram or drv.pname or (builtins.parseDrvName drv.name).name}";
+    in
+    if isNull drv then say "" "error: flake '${shown}' does not provide attribute 'formatter.${sys}'\n" 1
+    else procExec { prog = storeReal prog; args = p.positional ++ p.after; env = environ p // { PRJ_ROOT = dir; }; };
 
   # -- nix search: Nix 2.35.4's (src/nix/search.cc, libutil's hiliteMatches) -------------------------------------------
   # The roots: a flake's packages.SYSTEM and legacyPackages.SYSTEM (with an attribute path, each of Nix's candidates
@@ -1328,6 +1368,8 @@ let
     else if cmd == "registry" then registry rest
     else if cmd == "search" then search rest
     else if cmd == "key" then keyCommand rest
+    else if cmd == "fmt" || (cmd == "formatter" && rest != [ ] && head rest == "run") then fmt (if cmd == "fmt" then rest else tail rest)
+    else if cmd == "formatter" then (if rest == [ ] then multiUsage "formatter" [ "build" "run" ] else usageError "'${head rest}' is not a recognised command")
     else usageError "'${cmd}' is not a recognised command";
   line = splitCommand [ ] args;
 

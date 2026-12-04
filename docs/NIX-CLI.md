@@ -52,7 +52,8 @@ and a derivation absent from every cache (pi, for one) is then built by `runBuil
     python3 scripts/run-mlir-tests.py substitute   # test/mlir/substitute.mlir, offline: a signed file:// cache; fetched with its key, refused with another's
     python3 scripts/run-mlir-tests.py flake     # test/mlir/flake.mlir, offline: path flakes, lock graph with follows, dir, installables, the nix command
 
-Compared against Nix 2.35.4 on Kali (scratch probe sets, see docs/GAPS.md): `nix flake` with flake.lock (flake-forms,
+Compared against Nix 2.35.4 on Kali (scratch probe sets, see docs/GAPS.md): `nix registry pin`, `nix flake
+prefetch-inputs`/`clone`, `nix fmt` (misc2-forms, 14 forms, B93), `nix flake` with flake.lock (flake-forms,
 29 forms, B91, B92), `nix key` (key-forms, 22 forms, B90),
 `nix search` (search-forms, 26 forms, B89), `nix registry` (registry-forms, 22 forms, B88), `nix edit` (edit-forms, 25 forms, B87),
 `nix copy` (copy-forms, 15 forms, B86),

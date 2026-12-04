@@ -119,6 +119,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B90 | `nix key` (generate-secret, convert-secret-to-public) as Nix 2.35.4's, on Ed25519 signing in MLIR (TweetNaCl's crypto_sign, detached, and sk_to_pk beside the verification) | pass 87, Kali against Nix 2.35.4 (scratch gaps/p49/key-forms.sh: 22 forms; the conversion of fixed keys, RFC 8032's test keys as libsodium secret keys and broken ones, byte for byte; generated keys by shape and by each side's key converting identically on the other; the errors); RFC 8032 tests 1 and 2 (public keys, test 2's signature) and a cryptoVerify round trip (scratch gaps/p49/ed-sign-check.sh): 0/22 at 6a8bf1f, `nix key` was "not a recognised command" and mlnix could not sign | key-forms.sh, ed-sign-check.sh, test/mlir/nix-key.mlir | **closed** (pass 87): 22/22, the RFC vectors exact; `nix store sign` left (it needs signatures kept in the store's path info) |
 | B91 | `nix flake` info, prefetch, archive, check, init, new and lock as Nix 2.35.4's (for flakes without inputs), `nix flake` alone and unknown sub-commands; flake metadata's Locked URL escaped as Nix's (`/` kept) | pass 88, Kali against Nix 2.35.4 (scratch gaps/p49/flake-forms.sh: 23 forms, each in a fresh copy of the fixtures, each side on its own chroot store; stdout, stderr, status and the files the form leaves compared): 0/22 at 0fe9782 (the set then had 22 forms) | flake-forms.sh, test/mlir/nix-flake-init.mlir | **partly closed** (pass 88): 16/23; left: the 7 forms of a flake with inputs (`nix flake lock`/`update`, `metadata`, `show`, `archive` and `nix eval` of a flake with a path input write flake.lock and print "warning: creating lock file ... • Added input" as Nix does: lock-file creation is not done yet), `nix flake clone`, `prefetch-inputs`, a failed check build's report |
 | B92 | flake.lock as Nix 2.35.4's lockFlake writes it for local flakes: inputs locked (nested, flake = false, follows, overrides), the lock's JSON (node names and edges as toJSON's dumpNode, nlohmann's indentation), the "creating" / "updating lock file" warnings with LockFile::diff's Added / Removed / Updated inputs, `nix flake lock`, `nix flake update [INPUT...] --flake`, --no-write-lock-file; flake metadata's Inputs tree, archive's inputs, every command's local installable locked first | pass 89, Kali against Nix 2.35.4 (scratch gaps/p49/flake-forms.sh rewritten: 29 forms, the fixtures at the same absolute path for both sides so the lock files compare byte for byte): 17/29 at 96ecd2b (every form on a flake with inputs failed: no lock file was written) | flake-forms.sh, test/mlir/flake-lock.mlir | **closed** (pass 89): 29/29 |
+| B93 | `nix registry pin`, `nix flake prefetch-inputs`, `nix flake clone` (a path flake), `nix fmt` / `nix formatter run` as Nix 2.35.4's; a builder's umask 0022 as Nix's | pass 90, Kali against Nix 2.35.4 (scratch gaps/p49/misc2-forms.sh: 14 forms, each in a fresh copy of the fixtures and a fresh HOME, the files left compared; a formatter built from a static busybox the flake carries): 0/14 at dd6decc | misc2-forms.sh | **closed** (pass 90): 14/14 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2512,3 +2513,22 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: flake-forms 29/29 (from 17/29 at 96ecd2b); every other probe set unchanged.
   On the Mac: the language suite exact 488/488 both schedules, mlir 72/0 (test/mlir/flake-lock.mlir new), prims
   127/127, the gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.
+
+### Pass 90 (2026-12-03, from `dd6decc`): registry pin, flake prefetch-inputs and clone, nix fmt (B93)
+- Next by the list: the small sub-commands that sit on machinery now in place.  Measured with a new probe set, scratch
+  gaps/p49/misc2-forms.sh: 14 forms, each in a fresh copy of the fixtures at one absolute path and with a fresh HOME
+  (registry pin writes the user registry; Nix's fetcher cache under HOME left out), the files each form leaves
+  compared.  0/14 at dd6decc.
+- Done, in cli.nix: `nix registry pin URL [LOCKED]` (Nix's CmdRegistryPin: the reference resolved through the
+  registries, fetched, its locked attributes written as URL's entry; a path flake "is not locked" as Nix warns; a
+  relative path refused in Nix's words); `nix flake prefetch-inputs` (the lock made current, each locked input
+  fetched once, "fetching 'REF'..."); `nix flake clone --dest` of a path flake (the tree copied; Nix's Input::clone);
+  `nix fmt [-- ARGS]` and `nix formatter run` (CmdFormatterRun: the current directory's flake's formatter.SYSTEM
+  built, its program run with the arguments and PRJ_ROOT); `nix formatter` alone.
+- Also, in the builder: umask 0022 before the exec, as Nix's derivation builder sets it (it inherited the caller's:
+  a 0002 umask made group-writable outputs where Nix's are not).  The line it shares paid for it: C++ +0.
+- Found in the probe: `nix fmt -- ARGS --store S` passes `--store S` to the formatter (it follows `--`), so the form
+  names its store before `--` (an exported STORE per side) for both to build into their chroot stores.
+- Measured on Kali against Nix 2.35.4: misc2-forms 14/14 (from 0/14 at dd6decc); every other probe set unchanged.
+  On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 127/127, the gate's sets unchanged,
+  the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.

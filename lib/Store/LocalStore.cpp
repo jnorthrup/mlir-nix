@@ -751,7 +751,7 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
     if (chdir(top.c_str()) != 0) _exit(127);
     dup2(open("/dev/null", O_RDONLY), 0); // nothing to read; its output and errors into the pipe
     dup2(pipeFds[1], 1), dup2(pipeFds[1], 2), close(pipeFds[0]), close(pipeFds[1]);
-    setsid();
+    setsid(), umask(0022); // as Nix's builder: a session of its own, a predictable umask (outputs not group-writable)
     execve(drv.builder.c_str(), argv.data(), envp.data());
     fprintf(stderr, "error: executing '%s': %s\n", drv.builder.c_str(), strerror(errno));
     _exit(127);
