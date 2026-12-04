@@ -8,7 +8,7 @@
 let
   inherit (builtins)
     attrNames attrValues concatMap concatStringsSep deepSeq elem elemAt filter foldl' fromJSON genList getEnv
-    hasAttr head isNull length mapAttrs match pathExists readDir readFile removeAttrs replaceStrings seq split
+    hasAttr head isNull length map mapAttrs match pathExists readDir readFile removeAttrs replaceStrings seq split
     substring tail toJSON toString;
   inherit (builtins) fsLstat fsMkdir fsRename fsSymlink fsWrite procExec procRun procSelf storeReal;
 
@@ -1727,6 +1727,270 @@ let
         if pk == "" then say "" "error: secret key is not valid\n" 1 else "${name}:${pk}")
     else usageError "'${sub}' is not a recognised command";
 
+  # -- nix repl (Nix's CmdRepl over libcmd/repl.cc) --------------------------------------------------------------
+  # stdin is read by a shell that replaces the process, as key does: `exec -a nix $0 __repl-lines "$(cat)" FLAGS`
+  # re-enters here with the lines as an argument.  A line is evaluated from a file holding exactly its text,
+  # builtins.scopedImport-ed against a scope file of the bound lines (so nothing is re-parsed but the line).  Nix's
+  # value printer (libexpr/print.cc) is lib/Corepkgs/repl-print.nix.  Values go to stdout and the header, notices
+  # and errors to stderr, as Nix splits them.
+  replP = import <nix/repl-print.nix> { };
+  ansi = replP.ansi;
+  replStr = replP.str;
+  replAttrName = replP.attrName;
+  replPrint = replP.print;
+  replText = v: # a value as Nix text (a function's printed form is not source: it stays a parenthesised print)
+    let t = builtins.typeOf v;
+    in if t == "int" || t == "float" || t == "bool" || t == "null" || t == "path" then toString v
+    else if t == "string" then replStr v
+    else if t == "list" then "[\n" + concatStringsSep "" (map (x: "  (${replText x})\n") v) + "]"
+    else if t == "set" then "{\n" + concatStringsSep "" (map (n: "  ${replAttrName n} = ${replText v.${n}};\n") (attrNames v)) + "}"
+    else "(" + replPrint 20 v + ")";
+  replChars = s: filter (x: !builtins.isList x) (split "" s); # split's match lists are not characters
+  replSplitTop = sep: s: # split at sep outside quotes and brackets
+    let chars = replChars s; n = length chars;
+      go = i: depth: inStr: acc: out:
+        if i >= n then if acc == "" then out else out ++ [ acc ]
+        else let c = elemAt chars i;
+          in if inStr && c == "\\" then go (i + 2) depth inStr (acc + c + elemAt chars (i + 1)) out
+          else if c == "\"" then go (i + 1) depth (!inStr) (acc + c) out
+          else if inStr then go (i + 1) depth inStr (acc + c) out
+          else if elem c [ "[" "{" "(" ] then go (i + 1) (depth + 1) inStr (acc + c) out
+          else if elem c [ "]" "}" ")" ] then go (i + 1) (depth - 1) inStr (acc + c) out
+          else if depth == 0 && c == sep then go (i + 1) depth inStr "" (out ++ [ acc ])
+          else go (i + 1) depth inStr (acc + c) out;
+    in go 0 0 false "" [ ];
+  replHelp = "The following commands are available:\n\n"
+    + "  <expr>                       Evaluate and print expression\n"
+    + "  <x> = <expr>                 Bind expression to variable\n"
+    + "  :a, :add <expr>              Add attributes from resulting set to scope\n"
+    + "  :b <expr>                    Build a derivation\n"
+    + "  :bl <expr>                   Build a derivation, creating GC roots in the\n"
+    + "                               working directory\n"
+    + "  :e, :edit <expr>             Open package or function in $EDITOR\n"
+    + "  :i <expr>                    Build derivation, then install result into\n"
+    + "                               current profile\n"
+    + "  :l, :load <path>             Load Nix expression and add it to scope\n"
+    + "  :lf, :load-flake <ref>       Load Nix flake and add it to scope\n"
+    + "  :ll, :last-loaded            Show most recently loaded variables added to scope\n"
+    + "  :p, :print <expr>            Evaluate and print expression recursively\n"
+    + "                               Strings are printed directly, without escaping.\n"
+    + "  :q, :quit                    Exit nix-repl\n"
+    + "  :r, :reload                  Reload all files\n"
+    + "  :sh <expr>                   Build dependencies of derivation, then start\n"
+    + "                               nix-shell\n"
+    + "  :t <expr>                    Describe result of evaluation\n"
+    + "  :u <expr>                    Build derivation, then start nix-shell\n"
+    + "  :doc <expr>                  Show documentation of a builtin function\n"
+    + "  :log <expr>                  Show logs for a derivation\n"
+    + "  :te, :trace-enable [bool]    Enable, disable or toggle showing traces for\n"
+    + "                               errors\n"
+    + "  :?, :help                    Brings up this help menu\n";
+  replType = v: let t = builtins.typeOf v;
+    in if t == "int" then "an integer" else if t == "string" then "a string" else if t == "list" then "a list"
+    else if t == "set" then "a set" else if t == "lambda" then "a function" else if t == "path" then "a path"
+    else if t == "bool" then "a Boolean" else if t == "float" then "a float" else if t == "null" then "null" else t;
+  repl = argv: input:
+    let
+      p = parsed "repl" argv;
+      header = "Nix 2.35.4\nType :? for help.\n";
+      removePrefix = p: s: if hasPrefix p s then substring (builtins.stringLength p) (builtins.stringLength s) s else s;
+      removeSuffix = x: s: let n = builtins.stringLength s - builtins.stringLength x; in if n >= 0 && hasSuffix x s then substring 0 n s else s;
+      trim = s: let stripL = c: t: if hasPrefix c t then stripL c (removePrefix c t) else t;
+                   stripR = c: t: if hasSuffix c t then stripR c (removeSuffix c t) else t;
+               in foldl' (t: c: stripL c (stripR c t)) s [ " " "\t" "\r" "\n" ];
+      addErr = st: m: st // { err = st.err + (if hasSuffix "\n" m then m else m + "\n"); };
+      # stdin is this process's: read by a shell that replaces it (as key does), the lines handed back as an argument.
+      # $(cat) alone drops trailing empty lines, so a sentinel line follows them and is dropped here.
+      inputText = if !isNull input then input else procExec { prog = "bash"; args = [ "-c" "exec -a nix \"$0\" __repl-lines \"$(cat; echo .)\" \"$@\"" self ] ++ argv; };
+      inputLines = let ls = filter (x: !builtins.isList x) (split "\n" inputText); # Nix's getline
+        in genList (i: elemAt ls i) (if ls == [ ] then 0 else length ls - 1);
+      firstLine = s: head (filter (x: !builtins.isList x) (split "\n" s));
+      tmp = firstLine (procRun { prog = "mktemp"; args = [ "-d" ]; }).stdout;
+      sid = builtins.baseNameOf tmp; # this session's prefix for the line files
+      # Nix parses a REPL line as «string» in the working directory, so a relative path in a line resolves there:
+      # the line files live in the working directory (in a temp dir only when it is not writable), and are removed
+      # at the end.  A temp file next to them would resolve ./x against the temp dir instead.
+      dir = if (procRun { prog = "test"; args = [ "-w" (toString cwd) ]; }).status == 0 then toString cwd else tmp;
+      runMlnix = as: (procRun { prog = "bash"; args = [ "-c" "exec \"$0\" \"$@\" 2>&1" self ] ++ as; }).stdout;
+      runStatus = as: # a child mlnix's merged output and whether it succeeded
+        let m = (procRun { prog = "bash"; args = [ "-c" "\"$0\" \"$@\" 2>&1; printf '\\nrc=%s' \"$?\"" self ] ++ as; }).stdout;
+        in { msg = head (split "\nrc=" m); ok = hasSuffix "\nrc=0" m; };
+      write = i: tag: text: let f = "${dir}/.mlnix-repl-${sid}-${toString i}-${tag}.nix"; in seq (fsWrite { path = f; text = text; }) f;
+      # the scope as a file: one layer per binding line, each a non-recursive set evaluated in the scope before
+      # it, then the names bound from it, so `y = x + 1` sees x while `x = x + 1` still sees the OLD x (Nix's
+      # addVarToScope semantics: a thunk reads the slots that existed when it was parsed).  The body re-exports
+      # every name once, the innermost binding winning.
+      distinct = xs: foldl' (acc: x: if elem x acc then acc else acc ++ [ x ]) [ ] xs;
+      pieceText = b: let t = trim b.piece; in if hasSuffix ";" t then t else t + ";";
+      scopeExpr = st: body: # the chain, then body as the innermost body
+        if st.binds == [ ] then body
+        else concatStringsSep "in\n" (genList (i: let b = elemAt st.binds i; nm = replAttrName;
+          in "let\n  __l${toString i} = {\n${pieceText b}\n};\n" + concatStringsSep "" (map (x: "in\nlet\n  ${nm x} = __l${toString i}.${nm x};\n") b.names)) (length st.binds))
+          + "in\n" + body;
+      scopeText = st:
+        let allNames = distinct (concatMap (b: b.names) st.binds);
+        in scopeExpr st ("{\n" + concatStringsSep "" (map (x: "  ${replAttrName x} = ${replAttrName x};\n") allNames) + "}\n");
+      scopeChain = st: scopeExpr st "";
+      scopeFile = st: write st.i "scope" (scopeText st);
+      # a binding line's key: a.b = 1 binds a (the REPL replaces the whole a); inherit lines stand alone
+      keyOf = piece:
+        let n = head (filter (x: !builtins.isList x) (builtins.split "[= ]" piece) ++ [ piece ]);
+        in if hasPrefix "inherit" piece then piece else head (filter (x: x != "") (split "[.]" n) ++ [ n ]);
+      # the names a binding piece binds: the attributes of `{ <piece> }` in the scope before it (k keeps each
+      # piece's probe file its own, since the reads are lazy)
+      namesOf = st: i: k: p:
+        let f = write i "piece-${toString k}" ("{\n" + removeSuffix ";" (trim p) + ";\n}");
+            v = builtins.tryEval (builtins.scopedImport (import (scopeFile st)) (builtins.toPath f));
+        in if v.success then attrNames v.value else [ (keyOf p) ];
+      evalIn = depth: st: i: tag: text:
+        let
+          f = write i tag text;
+          # the pre-parse must see the bound names (the parser resolves variables), so it parses the scope chain
+          # followed by the line
+          check = write i "check-${tag}" (scopeChain st + text);
+          parsed = runStatus [ "instantiate" "--parse" check ]; # a syntax error is not catchable in-process (tryEval takes eval errors only)
+          # Nix's REPL catches every error from a line, but mlnix's tryEval does not catch all of them (arithmetic
+          # type errors escape it in both Nix and mlnix), so a child first evaluates the line with the very printer
+          # the value would be shown by: an error then ends that child, not this session.
+          probe = if !parsed.ok then parsed else runStatus [ "eval" "--raw" (write i "show-${tag}" (scopeExpr st ("(import <nix/repl-print.nix> { }).print ${toString depth} (\n" + text + "\n)"))) ];
+          r = if !probe.ok then null else builtins.tryEval (builtins.scopedImport (import (scopeFile st)) (builtins.toPath f));
+          # the child's message for the line: the scope chain followed by the line, so the error is the one Nix
+          # reports (the file's path is shown as «string», as Nix's string-rooted parse shows it)
+          msgOf = replaceStrings [ check f ] [ "«string»" "«string»" ] (runMlnix [ "eval" "--read-write-mode" check ]);
+        in if isNull r then { ok = false; msg = msgOf; incomplete = builtins.match ".*unexpected end of file.*" probe.msg != null; file = f; }
+           else if r.success then { ok = true; value = r.value; file = f; }
+           else let msg = msgOf; in { ok = false; msg = msg; incomplete = false; file = f; };
+      # :t: a primop is a lambda to typeOf; the child's printed form says which builtin it is
+      typeOfVal = r:
+        if builtins.typeOf r.value != "lambda" then replType r.value
+        else let m = trim (runMlnix [ "eval" "--read-write-mode" r.file ]);
+                 nm = builtins.match "«primop ([^»]*)»" m;
+             in if nm == null then "a function" else "the built-in function '${head nm}'";
+      # a lambda's printed form carries its position, which only a child that parsed the file knows
+      showVal = maxD: r:
+        if builtins.typeOf r.value != "lambda" then replPrint maxD r.value
+        else let m = trim (runMlnix [ "eval" "--read-write-mode" r.file ]);
+             in if hasPrefix "«" m then ansi "34;1" (replaceStrings [ r.file ] [ "«string»" ] m) else ansi "34;1" "«lambda»";
+      # Nix's forceAttrs error: its context line, then the type and the value (plain, as errors print)
+      setErr = v: "error:\n       … while evaluating an attribute set to be merged in the global scope\n\n       error: expected a set but found ${replType v}: ${plainVal v}";
+      plainVal = v: let t = builtins.typeOf v;
+        in if t == "string" then replStr v else if t == "bool" then (if v then "true" else "false")
+        else if t == "null" then "null" else if t == "set" || t == "list" then replPrint 10 v else toString v;
+      addSet = st: v:
+        let names = attrNames v; shown = genList (i: replAttrName (elemAt names i)) (if length names > 20 then 20 else length names);
+        in st // {
+          binds = st.binds ++ map (n: { piece = replAttrName n + " = " + replText v.${n}; names = [ n ]; }) names;
+          err = st.err + "Added ${toString (length names)} variables.\n" + concatStringsSep ", " shown + "\n"
+            + (if length names > 20 then "... and ${toString (length names - 20)} more; view with :ll\n" else "");
+          last = v; };
+      doLine = st: text0:
+        let
+          text = trim text0;
+          bs = if hasSuffix ";" text then text else text + ";"; # Nix's parseReplBindings retries with the semicolon appended
+          # a binding line is only parsed and its names read: Nix adds it to the scope as a thunk, so
+          # `x = throw "t"` binds and fails when x is used, not at the binding
+          b = runStatus [ "instantiate" "--parse" (write st.i "bind" (scopeChain st + "{\n" + bs + "\n}")) ];
+          r = evalIn 1 st st.i "line" text;
+          after = st // { i = st.i + 1; };
+          pieces = filter (x: x != "") (replSplitTop ";" text);
+          layers = genList (k: let p = elemAt pieces k; in { piece = p; names = namesOf st st.i k p; }) (length pieces);
+        in
+        if st.pending == [ ] && substring 0 1 text == "#" && builtins.match ".*\n.*" text == null then st // { pending = [ text0 ]; } # a comment alone does not parse: Nix reads on
+        else if b.ok then after // { binds = st.binds ++ layers; }
+        else if !r.ok && r.incomplete then st // { pending = [ text0 ]; }
+        else if r.ok then after // { out = st.out + showVal 1 r + "\n"; }
+        else after // { err = st.err + r.msg; };
+      doCommand = st: text:
+        let
+          c = head (filter (x: x != "") (split "[ \t\n\r]+" text));
+          a = trim (removePrefix c text);
+          after = st // { i = st.i + 1; };
+          r = evalIn (if elem c [ ":p" ":print" ] then 1000000000 else 1) st st.i "line" a;
+          fail = st2: addErr st2 r.msg;
+          addOut = st2: o: st2 // { out = st2.out + o; };
+        in
+        if elem c [ ":q" ":quit" ] then st // { quit = true; }
+        else if elem c [ ":?" ":help" ] then addOut after replHelp
+        else if elem c [ ":p" ":print" ] then
+          (if !r.ok then fail after
+           else if builtins.typeOf r.value == "string" then addOut after (r.value + "\n")
+           else addOut after (showVal 1000000000 r + "\n"))
+        else if c == ":t" then
+          (if r.ok then addOut after (typeOfVal r + "\n")
+           else if a == "" && r.incomplete then st // { pending = [ text ]; } # keeps reading, as Nix does
+           else fail after)
+        else if c == ":te" || c == ":trace-enable" then
+          (if a == "false" || (a == "" && st.trace) then after // { trace = false; out = st.out + "not showing error traces\n"; }
+          else if a == "true" || (a == "" && !st.trace) then after // { trace = true; out = st.out + "showing error traces\n"; }
+          else addErr after "error: unexpected argument '${a}' to ${c}")
+        else if elem c [ ":a" ":add" ] then
+          (if !r.ok then fail after
+           else if builtins.typeOf r.value != "set" then addErr after (setErr r.value)
+           else addSet after r.value)
+        else if elem c [ ":l" ":load" ] then
+          (let norm = p: let go = q: if match ".*/\\./.*" q != null then go (replaceStrings [ "/./" ] [ "/" ] q) else q; in go p;
+               path = norm (if hasPrefix "/" a then a else "${toString cwd}/${a}");
+               pr = runStatus [ "instantiate" "--parse" path ]; # tryEval does not catch a parse error
+               ld = builtins.tryEval (import path);
+           in if !(pathExists path) then addErr after "error: path '${path}' does not exist"
+           else if !pr.ok then addErr after pr.msg
+           else if ld.success && builtins.typeOf ld.value == "set" then
+                (let st2 = addSet after ld.value; in st2 // { loaded = st.loaded ++ [ { typed = a; abs = path; } ]; })
+           else if ld.success then addErr after (setErr ld.value)
+           else addErr after (runMlnix [ "eval" "--read-write-mode" path ]))
+        else if elem c [ ":ll" ":last-loaded" ] then
+          (if isNull st.last then addErr after "error: nothing has been loaded yet"
+           else addOut after (concatStringsSep "" (map (n: n + "\n") (attrNames st.last))))
+        else if elem c [ ":r" ":reload" ] then
+          (let go = s: f:
+                 let ld = builtins.tryEval (import f.abs); pre = s // { err = s.err + "Loading \"${f.typed}\"...\n"; };
+                 in if ld.success && builtins.typeOf ld.value == "set" then addSet (pre // { loaded = s.loaded ++ [ f ]; }) ld.value
+                 else addErr (pre // { loaded = s.loaded ++ [ f ]; }) (runMlnix [ "eval" "--read-write-mode" f.abs ]);
+               st1 = foldl' go (after // { binds = [ ]; loaded = [ ]; }) st.loaded;
+           in st1)
+        else addErr after "error: unknown command '${c}'";
+      step = st: raw: # each processed line ends with Nix's mainLoop newline (std::cout << std::endl), but a quit
+        let go =
+          (let joined = concatStringsSep "\n" (st.pending ++ [ raw ]);
+               trimmed = trim joined;
+           in
+           if st.quit || st.failed then st # a failed start ends the session, as Nix's exit does
+           else if st.pending == [ ] && trimmed == "" then st // { i = st.i + 1; }
+           else if substring 0 1 trimmed == ":" then doCommand (st // { pending = [ ]; }) trimmed
+           else doLine (st // { pending = [ ]; }) trimmed);
+        in if go.quit || go.failed || go.pending != [ ] then go else go // { out = go.out + "\n"; }; # no newline for an incomplete line
+      start =
+        let base = { quit = false; i = 0; binds = [ ]; loaded = [ ]; pending = [ ]; out = ""; err = header; trace = false; last = null; failed = false; };
+            addFile = s: f:
+              let ld = builtins.tryEval (import f);
+              in if ld.success && builtins.typeOf ld.value == "set" then
+                   (let st2 = addSet s ld.value; in st2 // { loaded = s.loaded ++ [ f ]; })
+                 else addErr s (runMlnix [ "eval" "--read-write-mode" f ]);
+        in
+        if !isNull p.file then addFile (base // { err = base.err + "Loading installable ''...\n"; }) (if hasPrefix "/" p.file then p.file else "${toString cwd}/${p.file}")
+        else if !isNull p.expr then
+          (let pre = base // { err = base.err + "Loading installable ''...\n"; i = 1; };
+               r = evalIn 1 pre 0 "start" p.expr;
+               st2 = if r.ok && builtins.typeOf r.value == "set" then addSet pre r.value
+                     else if r.ok then addErr pre (setErr r.value)
+                     else addErr pre r.msg;
+           in st2)
+        else if p.positional != [ ] then
+          (let f = head p.positional; abs = if hasPrefix "/" f then f else "${toString cwd}/${f}"; st = fsLstat abs;
+           in if isNull st
+             then base // { err = base.err + "error: getting status of \"${abs}\": No such file or directory\n"; failed = true; }
+             else if st.type != "directory"
+             then base // { err = base.err + "error: path \"${abs}\" is not a flake (because it's not a directory)\n"; failed = true; }
+             else if !(pathExists "${abs}/flake.nix")
+             then base // { err = base.err + "error: path \"${abs}\" is not a flake (because it doesn't contain a 'flake.nix' file)\n"; failed = true; }
+             else base // { err = base.err + "error: loading a flake as an installable is not supported yet\n"; failed = true; })
+        else base;
+      end = foldl' step start inputLines;
+      done = if end.quit || end.failed then end else end // { out = end.out + "\n"; }; # Nix's getline at EOF prints a newline
+      status = if done.failed then 1 else 0;
+      finish = seq done.err (seq done.out (procRun { prog = "bash"; args = [ "-c" "rm -f \"$1\"/.mlnix-repl-\"$2\"-*; rm -r \"$3\"" "mlnix-repl" (toString cwd) sid tmp ]; })); # the temp files are read first
+    in seq finish (say (builtins.unsafeDiscardStringContext done.out) (builtins.unsafeDiscardStringContext done.err) status); # the strings may carry a store path's context: printing does not need it
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
@@ -1754,6 +2018,8 @@ let
        else if elem (head rest) [ "to-base16" "to-base32" "to-base64" "to-sri" ] then hashToBase (head rest) (tail rest)
        else if hasPrefix "-" (head rest) then usageError "unrecognised flag '${head rest}'"
        else usageError "'${head rest}' is not a recognised command")
+    else if cmd == "repl" then repl rest null
+    else if cmd == "__repl-lines" then repl (tail rest) (head rest)
     else if cmd == "store" || cmd == "path-info" || cmd == "log" || cmd == "why-depends" then storeCommand (if cmd == "store" then rest else [ cmd ] ++ rest)
     else if cmd == "flake" then flakeCommand rest
     else if cmd == "nar" then narCommand rest
