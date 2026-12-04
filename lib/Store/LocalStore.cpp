@@ -227,6 +227,17 @@ static void copyRecursive(const composite::Text &from, const composite::Text &to
 }
 
 
+/// dst, unless it is valid already or the store is read-only: made of what `write` puts at its real place (anything there before
+/// removed), its metadata canonical, registered with refs and ca.  addToStore's and addTextToStore's.
+template <class W> static composite::Text makeNew(Store &s, composite::Text dst, const SortedSet &refs, composite::Text ca, W &&write) {
+  if (s.settings.readOnly || s.isValidPath(dst)) return dst;
+  composite::Text real = s.toReal(dst);
+  createDirs(s.toReal(s.settings.storeDir));
+  if (pathExists(real)) deletePathRecursive(real);
+  write(real), canonicalisePathMetaData(real), s.registerValidPath(infoOf(dst, real, refs, composite::mv(ca)));
+  return dst;
+}
+
 composite::Text Store::addToStore(std::string_view name, std::string_view srcPath, FileIngestionMethod method,
                                  HashAlgo algo, const PathFilter &filter,
                                  const SortedSet &refs, composite::Maybe<Hash> expected) {
@@ -238,34 +249,18 @@ composite::Text Store::addToStore(std::string_view name, std::string_view srcPat
     throw Error(composite::cat("hash mismatch importing path '", srcPath, "';\n  specified: ",
                                expected->to_string(HashFormat::SRI, true), "\n  got:       ",
                                h.to_string(HashFormat::SRI, true)));
-  composite::Text dst = makeFixedOutputPath(settings.storeDir, name, method, h, refs);
-  if (settings.readOnly || isValidPath(dst)) return dst;
-  composite::Text real = toReal(dst);
-  createDirs(toReal(settings.storeDir));
-  if (pathExists(real)) deletePathRecursive(real);
-  if (method == FileIngestionMethod::NixArchive) copyRecursive(composite::Text(srcPath), real, filter);
-  else {
+  return makeNew(*this, makeFixedOutputPath(settings.storeDir, name, method, h, refs), refs, caOf(method, h), [&](const composite::Text &real) {
+    if (method == FileIngestionMethod::NixArchive) return copyRecursive(composite::Text(srcPath), real, filter);
     struct stat st;
-    stat(nixsys::CStr(srcPath), &st);
-    writeFile(real, readFile(srcPath), (st.st_mode & S_IXUSR) ? 0755 : 0644);
-  }
-  canonicalisePathMetaData(real);
-  registerValidPath(infoOf(dst, real, refs, caOf(method, h)));
-  return dst;
+    stat(nixsys::CStr(srcPath), &st), writeFile(real, readFile(srcPath), (st.st_mode & S_IXUSR) ? 0755 : 0644);
+  });
 }
 
 composite::Text Store::addTextToStore(std::string_view name, std::string_view text,
                                       const SortedSet &refs) {
   Hash h = hashString(HashAlgo::SHA256, text);
-  composite::Text dst = makeTextPath(settings.storeDir, name, h, refs);
-  if (settings.readOnly || isValidPath(dst)) return dst;
-  createDirs(toReal(settings.storeDir));
-  composite::Text real = toReal(dst);
-  if (pathExists(real)) deletePathRecursive(real);
-  writeFile(real, text, 0644);
-  canonicalisePathMetaData(real);
-  registerValidPath(infoOf(dst, real, refs, caOf(FileIngestionMethod::Text, h)));
-  return dst;
+  return makeNew(*this, makeTextPath(settings.storeDir, name, h, refs), refs, caOf(FileIngestionMethod::Text, h),
+                 [&](const composite::Text &real) { writeFile(real, text, 0644); });
 }
 
 //===----------------------------------------------------------------------===//
@@ -684,13 +679,9 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
   // the build directory: Nix 2.35's (its build-dir default, /nix/var/nix/builds/nix-PID-N) for a store at /nix/store where
   // that can be made, else a temporary directory
   static uint32_t serial = uint32_t(nixsys::monotonicNs());
-  composite::Text top;
-  if (settings.realRoot.empty() && settings.storeDir == "/nix/store") try {
-      createDirs("/nix/var/nix/builds");
-      for (int i = 0; i < 100 && top.empty(); i++)
-        if (composite::Text t = composite::cat("/nix/var/nix/builds/nix-", getpid(), "-", serial++); mkdir(t.c_str(), 0700) == 0) top = composite::mv(t);
-    } catch (Error &) {}
-  if (top.empty()) top = nixsys::tempDir(composite::cat("nix-build-", drv.name).c_str());
+  composite::Text top = composite::cat("/nix/var/nix/builds/nix-", getpid(), "-", serial++);
+  if (!settings.realRoot.empty() || settings.storeDir != "/nix/store" || (mkdir("/nix/var/nix", 0755), mkdir("/nix/var/nix/builds", 0755), mkdir(top.c_str(), 0700)) != 0)
+    top = nixsys::tempDir(composite::cat("nix-build-", drv.name).c_str());
   if (top.empty()) throw Error(composite::cat("creating build directory: ", strerror(errno)));
 
   SortedMap<composite::Text> env;

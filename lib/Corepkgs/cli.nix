@@ -27,10 +27,10 @@ let
   kept0 = [ "--raw" "--json" "--strict" "--show-trace" "--print-out-paths" "--dry-run" ];
   kept1 = [ "-o" "--out-link" "-I" "--store" "--store-dir" "--system" "--apply" ];
   kept2 = [ "--arg" "--argstr" "--option" ];
-  envFlags = cmd: cmd == "run" || cmd == "shell"; # Nix's MixEnvironment: -i, -k NAME, -u NAME, -s NAME VALUE
+  envFlags = cmd: elem cmd [ "run" "shell" "develop" ]; # Nix's MixEnvironment: -i, -k NAME, -u NAME, -s NAME VALUE
   arity = cmd: a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" "--priority" "--regex" "--to" "--from" "--older-than" ])
     || envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" "-u" "--unset-env-var" "--unset" ]
-    || cmd == "search" && elem a [ "-e" "--exclude" ] then 1
+    || cmd == "search" && elem a [ "-e" "--exclude" ] || cmd == "develop" && a == "--phase" then 1
     else if elem a kept2 || envFlags cmd && elem a [ "-s" "--set-env-var" ] then 2 else 0;
   # Nix's usage error: its words, then "Try 'nix --help'", status 1 (mlnix's __usage prints them)
   usageError = msg: procExec { prog = self; args = [ "__usage" msg ]; };
@@ -41,7 +41,7 @@ let
       let a = head xs; r = tail xs; n = arity cmd a; in
       if acc.dashes then parse cmd (acc // { after = acc.after ++ [ a ]; }) r
       else if a == "--" then parse cmd (acc // { dashes = true; }) r
-      else if cmd == "shell" && (a == "-c" || a == "--command") then (if r == [ ] then usageError "--command requires at least one argument" else acc // { command = r; })
+      else if elem cmd [ "shell" "develop" ] && (a == "-c" || a == "--command") then (if r == [ ] then usageError "--command requires at least one argument" else acc // { command = r; })
       else if n > length r then usageError "flag '${a}' requires ${toString n} argument(s), but only ${toString (length r)} were given"
       else if a == "--no-substitute" then parse cmd (acc // { noSubstitute = true; kept = acc.kept ++ [ a ]; }) r
       else if a == "--no-link" then parse cmd (acc // { kept = acc.kept ++ [ "--no-out-link" ]; }) r
@@ -57,6 +57,9 @@ let
       else if elem a [ "--profile" "--priority" "--to" "--from" "--older-than" ] then parse cmd (acc // { ${if a == "--older-than" then "olderThan" else substring 2 9 a} = head r; }) (tail r)
       else if a == "--regex" || cmd == "search" && elem a [ "-e" "--exclude" ] then parse cmd (acc // { regex = acc.regex ++ [ (head r) ]; }) (tail r)
       else if a == "--all" then parse cmd (acc // { all = true; }) r
+      else if cmd == "develop" && a == "--phase" then parse cmd (acc // { phase = head r; }) (tail r)
+      else if cmd == "develop" && elem a [ "--unpack" "--configure" "--build" "--check" "--install" "--installcheck" ] then
+        parse cmd (acc // { phase = if a == "--installcheck" then "installCheck" else substring 2 20 a; }) r
       else if a == "--no-recursive" then parse cmd (acc // { noRecursive = true; }) r
       else if envFlags cmd && elem a [ "-i" "--ignore-env" "--ignore-environment" ] then parse cmd (acc // { ignoreEnv = true; }) r
       else if envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" ] then parse cmd (acc // { keep = acc.keep ++ [ (head r) ]; }) (tail r)
@@ -69,7 +72,7 @@ let
         else parse cmd (acc // { set = acc.set // { ${head r} = elemAt r 1; }; }) (tail (tail r)))
       else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
       else parse cmd (acc // { positional = acc.positional ++ [ a ]; }) r;
-  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; from = null; noRecursive = false; olderThan = null; regex = [ ]; all = false; ignoreEnv = false; keep = [ ]; unset = [ ]; set = { }; command = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
+  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; from = null; noRecursive = false; olderThan = null; regex = [ ]; all = false; ignoreEnv = false; keep = [ ]; unset = [ ]; set = { }; command = null; phase = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
   # the command: the first argument that is neither an option nor an option's argument; the options before it go after it
   splitCommand = pre: xs:
     if xs == [ ] then usageError "no subcommand specified"
@@ -1057,6 +1060,99 @@ let
         else { out = concatStringsSep "" (map (l: "${l}\n") (textLines p (if s.type == "directory" then "." else if c == [ ] then "" else elemAt c (length c - 1)) (has [ "-d" "--directory" ]))); })
     else usageError "'${sub}' is not a recognised command";
 
+  # -- develop, print-dev-env: Nix 2.35.4's (src/nix/develop.cc, get-env.sh) ------------------------------------------
+  # A derivation's build environment as Nix's getDerivationEnvironment makes it: the derivation remade with get-env.sh
+  # (<nix/get-env.sh>, added as Nix adds it) its builder's one argument (storeEnvDerivation; a structured derivation's
+  # attributes without outputChecks), built, the first non-empty output read (BuildEnvironment's JSON).
+  # print-dev-env prints it (--json) or the shell code makeRcScript makes of it; develop runs bash on that code with
+  # -c's command or --phase's phase, else interactively.  The installable's defaults are devShells.SYSTEM.default and
+  # devShell.SYSTEM before a package's, its prefix devShells.SYSTEM. before packages'.
+  devEnv = cmd: rest:
+    let
+      p = parsed cmd rest;
+      i = head (installablesOf p);
+      json = elem "--json" p.kept;
+      d = (import <nix/installable.nix>) ({ inherit (i) ref; dev = true; } // (if i.attr == "" then { } else { inherit (i) attr; }));
+      drvPath = builtins.unsafeDiscardStringContext d.drvPath;
+      drv = (fromJSON (builtins.storeDerivation drvPath)).${drvPath};
+      sa = drv.env.__json or null;
+      script = builtins.unsafeDiscardStringContext (builtins.toFile "get-env.sh" (readFile <nix/get-env.sh>));
+      envDrv = builtins.storeEnvDerivation ({ drv = drvPath; inherit script; }
+        // (if isNull sa then { } else { json = toJSON (removeAttrs (fromJSON sa) [ "outputChecks" ]); }));
+      # built (from the caches what they hold of it first), each output in name order; the environment the first non-empty
+      outPaths = seq ((substituter p.noSubstitute).ensure envDrv) (lines (runSelf ([ "store" "--nix-cli" "--nix-env" ] ++ storeOpts p ++ [ "-r" envDrv ])));
+      outPath = let full = filter (o: (fsLstat (storeReal o)).size > 0) outPaths; in
+        if full == [ ] then say "" "error: get-env.sh failed to produce an environment\n" 1 else head full;
+      env = fromJSON (builtins.unsafeDiscardStringContext (readFile (storeReal outPath)));
+      vars = removeAttrs env.variables (filter (n: !(elem env.variables.${n}.type [ "var" "exported" "array" "associative" ])) (attrNames env.variables));
+      envJSON = { inherit (env) bashFunctions; variables = vars; } // (if env ? structuredAttrs then { structuredAttrs = { inherit (env.structuredAttrs) ".attrs.json" ".attrs.sh"; }; } else { });
+      # Nix's makeRcScript: PATH and XDG_DATA_DIRS kept after the environment's, its variables but those Nix ignores
+      # (escapeShellArgAlways), its functions, a temporary NIX_BUILD_TOP; the outputs' paths then OUT_DIR/NAME and, with
+      # structured attributes, the .attrs files TMP's, in each rewrite's turn (by the path rewritten)
+      esc = s: "'${replaceStrings [ "'" ] [ "'\\''" ] s}'";
+      ignored = [ "BASHOPTS" "HOME" "NIX_BUILD_TOP" "NIX_ENFORCE_PURITY" "NIX_LOG_FD" "NIX_REMOTE" "PPID" "SHELLOPTS" "SSL_CERT_FILE" "TEMP" "TEMPDIR" "TERM" "TMP" "TMPDIR" "TZ" "UID" ];
+      saved = [ "PATH" "XDG_DATA_DIRS" ];
+      rcScript = tmp:
+        let
+          bash = concatStringsSep "" (map (n: let v = vars.${n}; in
+              if elem n ignored then ""
+              else if v.type == "array" then "declare -a ${n}=(${concatStringsSep "" (map (s: "${esc s} ") v.value)})\n"
+              else if v.type == "associative" then "declare -A ${n}=(${concatStringsSep "" (map (k: "[${esc k}]=${esc v.value.${k}} ") (attrNames v.value))})\n"
+              else "${n}=${esc v.value}\n${if v.type == "exported" then "export ${n}\n" else ""}") (attrNames vars))
+            + concatStringsSep "" (map (n: "${n} ()\n{\n${env.bashFunctions.${n}}}\n") (attrNames env.bashFunctions));
+          text = "unset shellHook\n" + concatStringsSep "" (map (v: "${v}=\${${v}:-}\nnix_saved_${v}=\"\$${v}\"\n") saved) + bash
+            + concatStringsSep "" (map (v: "${v}=\"\$${v}\${nix_saved_${v}:+:$nix_saved_${v}}\"\n") saved)
+            + "export NIX_BUILD_TOP=\"$(mktemp -d -t nix-shell.XXXXXX)\"\n" + concatStringsSep "" (map (v: "export ${v}=\"$NIX_BUILD_TOP\"\n") [ "TMP" "TMPDIR" "TEMP" "TEMPDIR" ])
+            + "eval \"\${shellHook:-}\"\n";
+          outs = vars.outputs or (say "" "error: derivation does not have an 'outputs' attribute\n" 1);
+          names = if outs.type == "array" then outs.value else if outs.type == "associative" then attrNames outs.value
+            else filter (w: builtins.isString w && w != "") (split "[ \t\n\r]+" outs.value);
+          rewrites = builtins.listToAttrs (map (n: { name = if env ? structuredAttrs then outs.value.${n} else vars.${n}.value; value = "${toString cwd}/outputs/${n}"; }) names)
+            // (if env ? structuredAttrs then builtins.listToAttrs (map (x: { name = vars."NIX_ATTRS_${x}_FILE".value; value = "${tmp}/.attrs.${if x == "SH" then "sh" else "json"}"; }) [ "SH" "JSON" ]) else { });
+        in
+        seq (if env ? structuredAttrs then seqAll [ (fsWrite { path = "${tmp}/.attrs.sh"; text = env.structuredAttrs.".attrs.sh"; }) (fsWrite { path = "${tmp}/.attrs.json"; text = env.structuredAttrs.".attrs.json"; }) ] else null)
+          (foldl' (s: k: replaceStrings [ k ] [ rewrites.${k} ] s) text (attrNames rewrites));
+      tmpRoot = let t = getEnv "TMPDIR"; in if t == "" then "/tmp" else t;
+      mktemp = a: head (lines (procRun { prog = "mktemp"; args = a; }).stdout);
+      # --profile: the environment the profile's next version (Nix's updateProfile)
+      profiled = if isNull p.profile then null else
+        let path = absPath p.profile; in switchVersion (storeOpts p) ({ inherit path; dir = builtins.dirOf path; name = baseNameOf path; } // generationsOf (builtins.dirOf path) (baseNameOf path)) outPath;
+      printDevEnv = if json then "${toJSON envJSON}\n" else let tmp = mktemp [ "-d" "${tmpRoot}/nix-dev-env-XXXXXX" ]; s = rcScript tmp; in seq s (seq (builtins.fsUnlink tmp) "${s}\n");
+      # develop: the script's end as Nix's run makes it, then bash: nixpkgs#bashInteractive's when the flake's nixpkgs input
+      # (else the registries' nixpkgs) gives one, else `bash` by PATH; with a phase in the flake's directory
+      develop =
+        let
+          rc = mktemp [ "${tmpRoot}/nix-shell.XXXXXX" ];
+          base = rcScript (mktemp [ "-d" "${tmpRoot}/nix-develop-XXXXXX" ]) + "command rm -f '${rc}'\n";
+          src = let r = i.ref; m = match "(path:|git\\+file://)?(/[^?]*).*" r; in if isNull m then null else elemAt m 1;
+          body = if !isNull p.phase then
+              (if !isNull p.command then usageError "you cannot use both '--command' and '--phase'"
+              else base + "foundMakefile=1\nif declare -f runPhase >/dev/null; then\n  runPhase ${p.phase}Phase\nelse\n  runHook ${p.phase}Phase\nfi\n")
+            else if !isNull p.command then base + "exec ${concatStringsSep " " (map esc p.command)}\n"
+            else "[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;\nshopt -u expand_aliases\n" + base + "\nshopt -s expand_aliases\n";
+          flakeSrc = (builtins.getFlake i.ref).outPath;
+          lock = let f = "${flakeSrc}/flake.lock"; in if pathExists f then fromJSON (readFile f) else null;
+          lockedNixpkgs = let n = if isNull lock then null else lock.nodes.${lock.root}.inputs.nixpkgs or null; in
+            if builtins.isString n then builtins.flakeRefToString (removeAttrs lock.nodes.${n}.locked [ "__final" ]) else null;
+          registered = resolveRef (readRegistry userRegistry) (builtins.parseFlakeRef "flake:nixpkgs");
+          nixpkgs = if !isNull lockedNixpkgs then lockedNixpkgs else if registered.type == "indirect" then null else showRef registered;
+          built = if isNull nixpkgs then null else
+            let sys = builtins.currentSystem; r = procRun { prog = "sh"; args = [ "-c" "exec \"$0\" \"$@\" 2>/dev/null" self "build" "--nix-cli" "--no-out-link" "--print-out-paths" ] ++ storeOpts p ++ [ "-E"
+                "let f = builtins.getFlake ${quote nixpkgs}; in f.legacyPackages.${quote sys}.bashInteractive or f.bashInteractive" ]; }; in
+            if r.status != 0 then null else head (filter (o: pathExists (storeReal "${o}/bin/bash")) (lines r.stdout ++ [ null ]));
+          shell = if isNull built then "bash" else "${built}/bin/bash";
+          ignoredError = if isNull nixpkgs then "error (ignored): cannot find flake 'flake:nixpkgs' in the flake registries\n"
+            else if isNull built then "error (ignored): package 'nixpkgs#bashInteractive' does not provide a 'bin/bash'\n" else "";
+          text = (if !isNull p.phase && !isNull src then "cd ${esc src}\n" else "") + body + "SHELL=\"${shell}\"\n"
+            + (if isNull built then "" else "PATH=\"${builtins.dirOf shell}\${PATH:+:$PATH}\"\n");
+        in
+        seq body (seq (checkEnv p) (note ignoredError (seq (fsWrite { path = rc; inherit text; })
+          (procExec { prog = if isNull built then shell else storeReal shell; args = (if isNull p.phase && isNull p.command then [ "--rcfile" ] else [ ]) ++ [ rc ];
+            env = environ p // { NIX_GCROOT = outPath; SHELL = shell; }; }))));
+    in
+    if baseNameOf drv.builder != "bash" then say "" "error: 'nix develop' only works on derivations that use 'bash' as their builder\n" 1
+    else seq outPath (seq profiled (if cmd == "print-dev-env" then printDevEnv else develop));
+
   # -- run, shell: a program from the store, its environment as Nix's MixEnvironment makes it --------------------------
   # Nix's setEnviron: the environment cleared but for -k's (with -i), -s's set, -u's unset; its two checks, which Nix
   # makes once the installables are built
@@ -1396,6 +1492,7 @@ let
     else if cmd == "eval" then
       let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = [ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p (installablesOf p); }
     else if cmd == "run" then run rest
+    else if cmd == "develop" || cmd == "print-dev-env" then devEnv cmd rest
     else if cmd == "shell" then shell rest
     else if cmd == "env" then (if rest == [ ] then multiUsage "env" [ "shell" ] else if head rest == "shell" then shell (tail rest) else usageError "'${head rest}' is not a recognised command")
     else if cmd == "profile" then

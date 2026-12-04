@@ -122,6 +122,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B93 | `nix registry pin`, `nix flake prefetch-inputs`, `nix flake clone` (a path flake), `nix fmt` / `nix formatter run` as Nix 2.35.4's; a builder's umask 0022 as Nix's | pass 90, Kali against Nix 2.35.4 (scratch gaps/p49/misc2-forms.sh: 14 forms, each in a fresh copy of the fixtures and a fresh HOME, the files left compared; a formatter built from a static busybox the flake carries): 0/14 at dd6decc | misc2-forms.sh | **closed** (pass 90): 14/14 |
 | B94 | store path signatures as Nix 2.35.4's: `nix store sign -k KEY [-r]`, `nix store verify` with --sigs-needed, --trusted-public-keys, --no-trust, --no-contents (an ultimate or content-addressed path trusted as Nix's), `nix store copy-sigs -s STORE`, `nix path-info --sigs` and --json's signatures and ultimate; signatures kept in a path's info (sig: lines; ultimate: 1 for a path built here) and carried by substitution (a narinfo's Sig: lines) and `nix copy` | pass 91, Kali against Nix 2.35.4 (scratch gaps/p49/sigs-forms.sh: 19 forms, each on fresh chroot stores holding two added files and two built derivations; keys made by Nix): 4/19 at 4ad9383 | sigs-forms.sh | **closed** (pass 91): 19/19 |
 | B95 | `nix-env`: the queries (-q/-qa with -f, -A, -P, selectors with Nix's "maybe you meant", --description, --system, --out-path, --drv-path, --no-name, -s, -c, --json, --meta, --xml, --system-filter, --arg/--argstr), --list-generations, --rollback, --switch-generation, --delete-generations (old, Nd, +N, numbers, --dry-run), --switch-profile and their usage errors, as Nix 2.35.4's, with its HOME effects (~/.nix-defexpr, ~/.nix-profile); installing, uninstalling, upgrading, --set-flag and --set (pass 93) | pass 92, Kali against Nix 2.35.4 (scratch gaps/p49/env-forms.sh: 51 forms, each on its own chroot store with a fresh HOME, the files left under HOME and the work directory compared; a fixture profile of three versions): 0/51 at 38d7aec (mlnix did not answer to the name) | env-forms.sh, env2-forms.sh | **closed** (pass 93): env-forms 51/51, env2-forms 25/25 (0/25 at 8ca1517: a user environment as Nix's buildenv.nix builds it, each version's links and manifest compared) |
+| B96 | `nix print-dev-env` (its shell code and --json) and `nix develop` (-c, --phase and the phase flags, the environment flags, interactive) as Nix 2.35.4's: the derivation's environment as getDerivationEnvironment makes it (get-env.sh, Nix's own, the builder's one argument; reference checks and outputChecks dropped; NAME-env with its outputs deferred), built, and makeRcScript's code made of it (the outputs at ./outputs, structured attributes' .attrs files in a temporary directory); devShells.SYSTEM before packages | pass 94, Kali against Nix 2.35.4 (scratch gaps/p49/dev-forms.sh: 25 forms, each side in its own namespace store at /nix and a clean environment; the fixture flake's builder a static bash) | dev-forms.sh | **closed** (pass 94): 25/25 (0/25 at 7892314) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2621,3 +2622,38 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: env2-forms 25/25 (from 0/25), env-forms 51/51; every other probe set at its
   recorded score.  On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged,
   the parse corpus IDENTICAL.  C++ 22,139 -> 22,136.
+
+### Pass 94 (2026-12-03, from `7892314` and the D3M wip `e9dcb6a`): nix develop and print-dev-env (B96)
+- Next by the list: `nix develop` and `nix print-dev-env`.  Nix's rules from src/nix/develop.cc (getDerivationEnvironment,
+  BuildEnvironment's JSON and toBash, makeRcScript, CmdDevelop::run, CmdPrintDevEnv) and src/nix/get-env.sh.  A new
+  probe set, scratch gaps/p49/dev-forms.sh: 25 forms (print-dev-env of a dev shell, of one with two outputs, with
+  reference checks, with structured attributes, of a package, of a derivation without an `outputs` attribute, of a
+  non-bash builder, of a missing attribute and a missing flake, by devShell.SYSTEM; --json of each kind; develop -c
+  with quoting, -c env, -i -k, -s, --build, --configure, --phase build, --phase with -c, -c alone, interactive on
+  /dev/null).  Each side in its own user and mount namespace with its store at /nix (the env derivation's paths
+  must be the logical ones) under the user's uid, in a clean environment (`env -i`: no login variable reaches a
+  form's output); the fixture flake's builder is Debian's static bash (bash-static, installed on Kali for this).
+  0/25 at 7892314.
+- Done: Nix's get-env.sh embedded unedited as <nix/get-env.sh> (the corepkg table takes .sh files; builtins.readFile
+  reads a corepkg from the binary as import does).  storeEnvDerivation, a store primop: the derivation remade as
+  getDerivationEnvironment remakes it (get-env.sh its one argument and an input source; allowedReferences and the
+  rest dropped; structured attributes given back without outputChecks; NAME-env; input-addressed and fixed outputs
+  deferred and filled in again) and written.  In cli.nix: the env derivation built (`nix-store -r --nix-cli
+  --nix-env`), the first non-empty output read, print-dev-env's --json (BuildEnvironment's variables and functions)
+  or makeRcScript's code (PATH and XDG_DATA_DIRS kept, the variables Nix ignores left out, escapeShellArgAlways, the
+  outputs' paths rewritten to ./outputs/NAME, structured attributes' .attrs files written to a temporary directory),
+  develop's script (the phase run in the flake's directory, or -c's command, or the interactive prologue), the
+  shell nixpkgs#bashInteractive when the registries give a nixpkgs (else `bash`, with Nix's ignored error), and
+  -i/-k/-u/-s as `nix shell` takes them.  installable.nix takes `dev`: devShells.SYSTEM.default and devShell.SYSTEM
+  first, devShells.SYSTEM. before packages.
+- Two of Nix's builder rules found missing on the way: a structured-attributes derivation's environment is its
+  .attrs files alone (Nix's initEnv puts drv.env in the environment only without them; mlnix added both), and Nix
+  2.35 builds in /nix/var/nix/builds/nix-PID-N (its build-dir default) for a store at /nix/store, which the
+  environment's NIX_BUILD_TOP shows; mlnix does the same there, else a temporary directory.
+- Paid: SortedSet's and SortedMap's row moves (an insert's settle, an erase's rotate and pop) written once each
+  (settleRow, dropRow), which gives SortedMap its erase; CursorLowering's cloneBody was cloneWith with one
+  argument; addToStore and addTextToStore share makeNew (skip a valid path, clear, write, canonicalise, register).
+  The lowered modules' IR is byte-identical with the old CursorLowering.cpp (scratch gaps/p49/lowered-ab.sh).
+- Measured on Kali against Nix 2.35.4: dev-forms 25/25 (from 0/25); every other probe set at its recorded score.
+  On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged, the parse
+  corpus IDENTICAL.  C++ 22,136 -> 22,133.

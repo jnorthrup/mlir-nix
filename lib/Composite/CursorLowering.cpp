@@ -978,10 +978,10 @@ struct ClosureLowering : Lowering<ClosureOp> {
 // of its region.  So a part is made where it is drained, once, and copied once; a part that is a slice is never made at
 // all.  What the views leave unread is erased before the conversion sees it.
 
-/// The one block of a view's region, cloned at the builder's insertion point with k for its argument: what it yields.
-Value cloneBody(OpBuilder &b, Region &region, Value k) {
+/// The one block of `region` cloned at the builder's insertion point with `args` for its arguments: what it yields.
+Value cloneWith(OpBuilder &b, Region &region, ValueRange args) {
   IRMapping map;
-  map.map(region.getArgument(0), k);
+  map.map(region.getArguments(), args);
   for (Operation &op : region.front().without_terminator()) b.clone(op, map);
   return map.lookupOrDefault(cast<YieldOp>(region.front().getTerminator()).getValues()[0]);
 }
@@ -992,7 +992,7 @@ Value overParts(OpBuilder &b, Location loc, CombineAllOp all, Value from, functi
   OpBuilder::InsertionGuard guard(b);
   b.setInsertionPointToEnd(loop.getBody());
   Value k = loop.getInductionVar();
-  scf::YieldOp::create(b, loc, ValueRange{step(cloneBody(b, all.getPart(), k), loop.getRegionIterArgs()[0], k)});
+  scf::YieldOp::create(b, loc, ValueRange{step(cloneWith(b, all.getPart(), k), loop.getRegionIterArgs()[0], k)});
   return loop.getResult(0);
 }
 
@@ -1035,7 +1035,7 @@ Value drainAt(OpBuilder &b, Location loc, Value xs, Value into, Value at) {
   // a series of the cells' type: each element stored where it goes, never a buffer of its own
   if (auto s = dyn_cast_or_null<SeriesOp>(def); s && s.getType().getElement() == cast<MemRefType>(into.getType()).getElementType()) {
     forEach(b, loc, cIndex(b, loc, 0), s.getSize(), cIndex(b, loc, 1), [&](Value k) {
-      store(b, loc, cloneBody(b, s.getAt(), k), into, arith::AddIOp::create(b, loc, at, k));
+      store(b, loc, cloneWith(b, s.getAt(), k), into, arith::AddIOp::create(b, loc, at, k));
     });
     return arith::AddIOp::create(b, loc, at, s.getSize());
   }
@@ -1515,14 +1515,6 @@ template <class Op, bool Left, bool All = false> struct SideLowering : Lowering<
     return success();
   }
 };
-
-/// The one block of `region` cloned at the builder's insertion point with `args` for its arguments: what it yields.
-Value cloneWith(OpBuilder &b, Region &region, ValueRange args) {
-  IRMapping map;
-  map.map(region.getArguments(), args);
-  for (Operation &op : region.front().without_terminator()) b.clone(op, map);
-  return map.lookupOrDefault(cast<YieldOp>(region.front().getTerminator()).getValues()[0]);
-}
 
 /// zipnext, splitSelect and take, rewritten by the laws above.  A take this cannot place is left to fail the conversion.
 void rewriteSplits(func::FuncOp f) {

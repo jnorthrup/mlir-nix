@@ -51,6 +51,17 @@ template <class T> T copyOf(const T &v) {
 // which points into itself).
 extern "C" int64_t nixstore_ts_rowfind(const void *rows, int64_t n, int64_t stride, const char *k, int64_t kn);
 extern "C" void nixstore_ts_rowrotate(void *rows, int64_t a, int64_t b, int64_t s, int64_t stride);
+/// The two moves of a set's and a map's rows: r (whose key rowfind did not find: i is -(where it sorts) - 1) appended and turned to
+/// its place; row i (when one was found) turned to the end and dropped.
+template <class R> R *settleRow(composite::MutableSeries<R> &rows, int64_t i, R &&r) {
+  rows.append(static_cast<R &&>(r)), nixstore_ts_rowrotate(rows.data(), -i - 1, rows.size(), rows.size() + i, sizeof(R));
+  return rows.begin() + (-i - 1);
+}
+template <class R> bool dropRow(composite::MutableSeries<R> &rows, int64_t i) {
+  if (i < 0) return false;
+  nixstore_ts_rowrotate(rows.data(), i, rows.size(), 1, sizeof(R)), rows.pop();
+  return true;
+}
 
 /// A set of strings kept as one series sorted in byte order (std::set's): no node per entry.  An insert in order is an append, which is how a
 /// derivation's inputs arrive (from a sorted context) and how its text is parsed (sorted).
@@ -77,21 +88,12 @@ struct SortedSet {
   bool insert(std::string_view k) {
     if (rows.empty() || rows.back() < k) { rows.append(composite::Text(k)); return true; }
     int64_t i = row(k);
-    if (i >= 0) return false;
-    rows.append(composite::Text(k)); // then turned to where it sorts
-    nixstore_ts_rowrotate(rows.data(), -i - 1, rows.size(), rows.size() + i, sizeof(composite::Text));
-    return true;
+    return i < 0 && settleRow(rows, i, composite::Text(k));
   }
   template <class It> void insert(It b, It e) { for (; b != e; ++b) insert(std::string_view(*b)); }
   bool contains(std::string_view k) const { return count(k) != 0; }
   /// Drops k; false when it was not there.  The rows after it move down one.
-  bool erase(std::string_view k) {
-    int64_t i = row(k);
-    if (i < 0) return false;
-    nixstore_ts_rowrotate(rows.data(), i, rows.size(), 1, sizeof(composite::Text)); // to the end, then popped
-    rows.pop();
-    return true;
-  }
+  bool erase(std::string_view k) { return dropRow(rows, row(k)); }
   bool operator==(const SortedSet &o) const { return rows == o.rows; }
 };
 
@@ -122,29 +124,17 @@ template <class V> struct SortedMap {
   Row *place(std::string_view k) {
     if (rows.empty() || rows.back().first < k) { rows.append(Row{composite::Text(k), V()}); return end() - 1; }
     int64_t i = row(k);
-    return i >= 0 ? begin() + i : settle(i, Row{composite::Text(k), V()});
+    return i >= 0 ? begin() + i : settleRow(rows, i, Row{composite::Text(k), V()});
   }
   V &operator[](std::string_view k) { return place(k)->second; }
-  /// Drops k (SortedSet's erase): false when it was not there.
-  bool erase(std::string_view k) {
-    int64_t i = row(k);
-    if (i < 0) return false;
-    nixstore_ts_rowrotate(rows.data(), i, rows.size(), 1, sizeof(Row)), rows.pop();
-    return true;
-  }
+  bool erase(std::string_view k) { return dropRow(rows, row(k)); } // (SortedSet's)
   V &at(std::string_view k) { Row *r = find(k); if (r == end()) throw std::out_of_range(composite::cat("no entry '", k, "'").c_str()); return r->second; }
   const V &at(std::string_view k) const { const Row *r = find(k); if (r == end()) throw std::out_of_range(composite::cat("no entry '", k, "'").c_str()); return r->second; }
   /// An entry, moved in: at the end when it sorts there (the hint is the end), else where it sorts; an existing key keeps its value.
   Row *emplace_hint(Row *, composite::Text k, V v) {
     if (rows.empty() || rows.back().first < k) { rows.append(Row{std::move(k), std::move(v)}); return end() - 1; }
     int64_t i = row(k);
-    return i >= 0 ? begin() + i : settle(i, Row{std::move(k), std::move(v)});
-  }
-  /// r, whose key row() did not find (i: -(where it sorts) - 1), appended and turned to its place.
-  Row *settle(int64_t i, Row &&r) {
-    rows.append(std::move(r));
-    nixstore_ts_rowrotate(rows.data(), -i - 1, rows.size(), rows.size() + i, sizeof(Row));
-    return begin() + (-i - 1);
+    return i >= 0 ? begin() + i : settleRow(rows, i, Row{std::move(k), std::move(v)});
   }
 };
 
