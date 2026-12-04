@@ -72,3 +72,15 @@ nix.expr @keeps_more {
   son.release(%0, %1 : !trikeshed.series<!nix.value>)
   nix.return %1 : !trikeshed.series<!nix.value>
 }
+
+// -----
+
+// The argument is always forced if the call returns, but the captured condition is first.
+son.pool @unsound_order {
+  // expected-error @+1 {{'son.body' op first_demand does not name the first forced block argument}}
+  son.body @after_check captures 1 lambda {arg_name = "x"} arg_forced forced_captures [0] first_demand 1 {
+  ^bb0(%check: !nix.value, %x: !nix.value):
+    %r = nix.if %check then %x else %x
+    nix.return %r
+  }
+}

@@ -58,21 +58,22 @@ def Son_BodyOp : Son_Op<"body", [Symbol, HasParent<"PoolOp">, SingleBlock, Isola
 
     `arg_forced`, derived by `son-release` as `son.release` is: the body forces its argument on every path on which it
     returns, and returns on some path (its must-force set, SonDialect.cpp MustForce); a pattern's body always does, as a
-    call checks the set before the body runs. It is the callee's half of a call's must-force set, the half a caller does
-    not see when the function arrives as a value: a caller that finds it on the body it calls may compute the argument
-    before the call, and make no cell over its own frame for it (the Graal arm, graal/: ApplyNode). An argument whose
-    computation throws is passed as the error, so a callee that throws first still throws its own.
+    call checks the set before the body runs. It is a lifetime fact, not permission to move work before the call.
 
     `forced_captures`, derived the same way: the captures, by index, that the body forces on every path on which it
-    returns. With `arg_forced` it is the body's must-force set over its block arguments. A body that returns a closure
-    it makes (`son.defer`) over its own argument, whose row forces that capture, forces its argument once the closure is
-    applied: a curried call (`f a b`) applies it at once, so its caller may compute `a` first as well.
+    returns. With `arg_forced` it gives the must-force set over the block arguments.
+
+    `first_demand` names a block argument (captures first, then the lambda's argument) whose force is the call's
+    first demand. The proof follows just the first strict edge, before any other operand or operation can run.
+    It can be absent even when `arg_forced` is true. The Graal arm may compute the named argument before a call;
+    it can follow captures through directly returned defers, but not through an effect, check or branch it does not know.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, ConfinedAttr<I32Attr, [IntMinValue<0>]>:$captures, AnyAttr:$lambda,
-                       UnitAttr:$arg_forced, OptionalAttr<DenseI32ArrayAttr>:$forced_captures);
+                       UnitAttr:$arg_forced, OptionalAttr<DenseI32ArrayAttr>:$forced_captures,
+                       OptionalAttr<ConfinedAttr<I32Attr, [IntMinValue<0>]>>:$first_demand);
   let regions = (region SizedRegion<1>:$body);
   let assemblyFormat = "$sym_name `captures` $captures `lambda` $lambda (`arg_forced` $arg_forced^)? "
-                       "(`forced_captures` $forced_captures^)? attr-dict-with-keyword $body";
+                       "(`forced_captures` $forced_captures^)? (`first_demand` $first_demand^)? attr-dict-with-keyword $body";
   let hasVerifier = 1;
 }
 

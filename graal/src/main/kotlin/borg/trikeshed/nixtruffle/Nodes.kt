@@ -20,7 +20,7 @@ class Frame(@JvmField val slots: Array<Any?>, @JvmField val ops: Array<OpNode?>)
 // (lazy: a LocalThunk holds it until forced) and into any call that is not inlined.  So no op hands the frame to a boundary: an op
 // reads its operands here, with slot indices that are constants (CompilationFinal arrays, exploded loops), and passes the boundary
 // values; and the release at the return (BodyRoot) takes its boundary only when a cell of the frame is still unforced -- never when
-// son.release keeps nothing.  A call computes the argument of a callee son says forces it (son.body's arg_forced) before the call,
+// son.release keeps nothing.  A call computes the argument of a callee son says forces it first (son.body's first_demand) before the call,
 // and makes no cell for it (ApplyNode).  Small arity only: past EXPLODE operands an op keeps its boundary over the frame (code size).
 const val EXPLODE = 32
 
@@ -207,10 +207,10 @@ object ReleaseCheck {
         "son.release named $namedByIr; kept outside son.release $faults" + (if (faulty.isEmpty()) "" else " in ${faulty.joinToString()}") +
         "\nrelease calls: $calls returns, $pendingCalls with a cell of the frame unforced; son.release empty (no release at all) in " +
         "$noopCalls, of which with a cell unforced $noopPending" +
-        "\ncalls: $applies, to a body arg_forced $toForced (forced by the closure it returns, applied by the call: $throughReturn), " +
+        "\ncalls: $applies, to a body with first demand $toForced (forced by the closure it returns, applied by the call: $throughReturn), " +
         "its argument computed before the call (an op of the caller) in $early, " +
         "of which it threw in $earlyFailed; a curried call's later arguments computed first (their body arg_forced) $laterEarly, " +
-        "of which threw $laterFailed; builtin operands computed first (nix.strict, nix.first) $operands, of which threw $operandsFailed" +
+        "of which threw $laterFailed; builtin operands computed first (nix.first) $operands, of which threw $operandsFailed" +
         "\ncells made over a frame: " + DOORS.indices.joinToString { "${DOORS[it]} ${cells[it]}" }) }) }
     @TruffleBoundary
     fun call(noop: Boolean, pending: Boolean) { calls++; if (pending) pendingCalls++; if (noop) { noopCalls++; if (pending) noopPending++ } }
@@ -283,7 +283,7 @@ class ConcatListsNode(@JvmField val a: Int, @JvmField val b: Int) : OpNode() {
     }
 }
 class UpdateNode(@JvmField val a: Int, @JvmField val b: Int) : OpNode() {
-    override fun exec(f: Frame): Any { val x = forceAttrs(strict(f, a)); val y = forceAttrs(strict(f, b)); return update(x, y) }
+    override fun exec(f: Frame): Any { val y = forceAttrs(strict(f, b)); val x = forceAttrs(strict(f, a)); return update(x, y) }
     companion object {
         /// `x // y`: the two sorted rows merged, y's row where a name is in both (a merge join, each side read once).  When every
         /// name of y is one of x's the set keeps x's names, and when every name of x is one of y's, y's: an op that knows where a
@@ -606,8 +606,7 @@ class DeferNode(@JvmField val module: Module, @JvmField val row: Int,
     @CompilationFinal @JvmField var body: Module.Body? = null
     override fun exec(f: Frame): Any {
         val b = body ?: anchor()
-        return Closure(b.target, if (small) cellsSmall(f) else cellsLarge(f), b.formals, b.defaults, b.ellipsis, b.name, b.argForced,
-            b.forcedAfter)
+        return Closure(b.target, if (small) cellsSmall(f) else cellsLarge(f), b.formals, b.defaults, b.ellipsis, b.name, b.firstAfter)
     }
     private fun anchor(): Module.Body {
         CompilerDirectives.transferToInterpreterAndInvalidate()
@@ -619,8 +618,8 @@ class DeferNode(@JvmField val module: Module, @JvmField val row: Int,
     private fun cellsLarge(f: Frame): Array<Any?> = Array(captures.size) { lazy(f, captures[it], 5) }
 }
 
-/// A call.  The callee's strictness is son's, read off the body that arrives (son.body's arg_forced): a body that forces its argument
-/// on every path on which it returns gets it computed here, before the call, when it is an op of this body: no cell over this frame is
+/// A call. A body whose first demand is its argument gets it computed here, before the call, when it is an op of this body.
+/// A must-force fact about returning paths is not enough: effects or a caught failure can precede the argument. No cell over this frame is
 /// made for it, so the frame can stay virtual.  (An argument of this body is passed on as it came; computing it first would save no cell.)  The guess is the closure that arrives, and each way is compiled only once a call has gone it: a call site that
 /// has met only such callees makes no cell for its first argument.  An argument that throws is passed as the error (Failed).
 /// A curried call (`f a b`) applies its arguments one at a time and reads each later one the same way, off the function the
@@ -632,12 +631,12 @@ class ApplyNode(@JvmField val callee: Int, @field:CompilationFinal(dimensions = 
     @CompilationFinal @JvmField var sawLater = false // a later argument has gone to a body that forces it
     override fun exec(f: Frame): Any {
         val fn = strict(f, callee)
-        if (args.isNotEmpty() && fn is Closure && (fn.argForced || fn.forcedAfter in 1 until args.size)) { // (no argument: an apply that only forces its callee)
+        if (fn is Closure && fn.firstAfter in args.indices) { // no args: only force the callee
             if (!sawEarly) { CompilerDirectives.transferToInterpreterAndInvalidate(); sawEarly = true }
             val s = args[0]
             val own = rootOps!![s] != null // an op of this body; an argument of it is passed as it came, the caller's cell, no frame of this call
             val a = if (!own) lazy(f, s, 3) else try { strict(f, s) } catch (e: NixError) { Failed(e) }
-            if (ReleaseCheck.on) ReleaseCheck.apply(true, own, a is Failed, !fn.argForced)
+            if (ReleaseCheck.on) ReleaseCheck.apply(true, own, a is Failed, fn.firstAfter != 0)
             val r = Apply.one(fn, a)
             return if (args.size == 1) r else if (small) laterSmall(f, r) else laterLarge(f, r)
         }
@@ -655,7 +654,7 @@ class ApplyNode(@JvmField val callee: Int, @field:CompilationFinal(dimensions = 
     private fun laterLarge(f: Frame, r0: Any): Any { var r = r0; for (i in 1 until args.size) r = Apply.call(r, arrayOf(later(f, r, i))); return r }
     private fun later(f: Frame, fn: Any, i: Int): Any? {
         val s = args[i]
-        if (!(fn is Closure && (fn.argForced || fn.forcedAfter in 1 until args.size - i)) || rootOps!![s] == null) return lazy(f, s, 4)
+        if (!(fn is Closure && fn.firstAfter in 0 until args.size - i) || rootOps!![s] == null) return lazy(f, s, 4)
         if (!sawLater) { CompilerDirectives.transferToInterpreterAndInvalidate(); sawLater = true }
         val a = try { strict(f, s) } catch (e: NixError) { Failed(e) }
         if (ReleaseCheck.on) ReleaseCheck.later(a is Failed)
@@ -696,13 +695,10 @@ object Apply {
     }
 }
 
-/// A primop op (nix-prims made it from a call): the builtin applied to its operands.  `strict` and `first` are its declaration's
-/// modes, exported with the op (NixPrims.irdl.mlir: nix.strict, every operand forced before the op returns; nix.first, the
-/// operand it forces before anything else, one more than its index).  Applied to all its operands, the builtin gets such an
-/// operand computed when it is an op of this body: no cell over this frame is made for it.  One that throws is passed as the
-/// error (Failed), which the builtin throws where it forces it.  The rest are cells, as before.
+/// A full builtin may compute its nix.first operand in the caller. nix.strict only says which operands were forced on return;
+/// it does not let a later operand run if the first throws. The rest stay cells until the builtin needs them.
 class PrimNode(@JvmField val prim: Prim, @field:CompilationFinal(dimensions = 1) @JvmField val args: IntArray,
-               @JvmField val strict: Int, @JvmField val first: Int) : OpNode() {
+               @JvmField val first: Int) : OpNode() {
     @JvmField val small = args.size <= EXPLODE
     @JvmField val full = args.size == prim.arity
     override fun exec(f: Frame): Any {
@@ -711,8 +707,7 @@ class PrimNode(@JvmField val prim: Prim, @field:CompilationFinal(dimensions = 1)
     }
     private fun operand(f: Frame, i: Int): Any? {
         val s = args[i]
-        val forced = full && (first == i + 1 || i < 32 && ((strict ushr i) and 1) != 0) // on every path on which the builtin returns
-        if (!forced || rootOps!![s] == null) return lazy(f, s, 6)
+        if (!full || first != i + 1 || rootOps!![s] == null) return lazy(f, s, 6)
         val a = try { strict(f, s) } catch (e: NixError) { Failed(e) }
         if (ReleaseCheck.on) ReleaseCheck.operand(a is Failed)
         return a
@@ -730,7 +725,7 @@ class PrimNode(@JvmField val prim: Prim, @field:CompilationFinal(dimensions = 1)
 /// row's body anchored (trikeshed.anchor): made into a RootNode the first time it is needed, and that body from then on.
 class Module(@JvmField val ops: List<Op>, @JvmField val loader: Loader) {
     class Body(val target: CallTarget, val formals: Array<String>?, val defaults: BooleanArray?, val ellipsis: Boolean, val name: String?,
-               val argForced: Boolean, val forcedAfter: Int)
+               val firstAfter: Int)
 
     private val rows: Array<Op>
     private val bodies: Array<Body?>
@@ -768,25 +763,20 @@ class Module(@JvmField val ops: List<Op>, @JvmField val loader: Loader) {
         val defaults = (lam["formal_defaults"] as List<Boolean>?)?.toBooleanArray() ?: formals?.let { BooleanArray(it.size) }
         val ncaptures = (o.attrs["captures"] as Number).toInt()
         val root = build((lam["name"] as String?) ?: row, o.regions[0][0], ncaptures, true)
-        val argForced = o.attrs["arg_forced"] == true
-        return Body(root.callTarget, formals, defaults, lam["ellipsis"] == true, lam["name"] as String?, argForced,
-            if (argForced) -1 else forcedAfter(o, ncaptures, 3))
+        return Body(root.callTarget, formals, defaults, lam["ellipsis"] == true, lam["name"] as String?, firstAfter(o, ncaptures, 3))
     }
 
-    /// How many applications of what the row returns pass before its block argument `arg` is forced, or -1.  0: the body forces it
-    /// itself (son.body's arg_forced for the argument, forced_captures for a capture).  n + 1: the body returns a closure it makes
-    /// (son.defer) over it, and that row forces the capture after n.  Read off the IR as exported; `depth` bounds the chain.
+    /// Extra applications before `arg` is the first demand, or -1. Only directly returned defers are transparent;
+    /// a pattern check forces and validates a set before the return, so the chain cannot cross one.
     @Suppress("UNCHECKED_CAST")
-    private fun forcedAfter(o: Op, arg: Int, depth: Int): Int {
-        val ncaptures = (o.attrs["captures"] as Number).toInt()
-        if (if (arg == ncaptures) o.attrs["arg_forced"] == true else (o.attrs["forced_captures"] as List<Number>?)?.any { it.toInt() == arg } == true)
-            return 0
-        if (depth == 0) return -1
+    private fun firstAfter(o: Op, arg: Int, depth: Int): Int {
+        (o.attrs["first_demand"] as Number?)?.let { return if (it.toInt() == arg) 0 else -1 }
+        if (depth == 0 || (o.attrs["lambda"] as Map<String, Any?>).containsKey("formals")) return -1
         val block = o.regions[0][0]
         val ret = block.ops.lastOrNull { it.name == "nix.return" } ?: return -1
         val defer = block.ops.firstOrNull { it.name == "son.defer" && it.res.firstOrNull() == ret.ins[0] } ?: return -1
         val next = rows[rowOf[(defer.attrs["row"] as List<String>).last()] ?: return -1]
-        for ((i, c) in defer.ins.withIndex()) if (c == block.args[arg]) forcedAfter(next, i, depth - 1).let { if (it >= 0) return it + 1 }
+        for ((i, c) in defer.ins.withIndex()) if (c == block.args[arg]) firstAfter(next, i, depth - 1).let { if (it >= 0) return it + 1 }
         return -1
     }
 
@@ -811,7 +801,8 @@ class Module(@JvmField val ops: List<Op>, @JvmField val loader: Loader) {
     private fun node(o: Op, ins: IntArray): OpNode {
         o.str("prim_key")?.let {
             val m = o.attrs["prim_modes"] as List<Number>? // [nix.strict mask, nix.first + 1] of its declaration
-            return PrimNode(Prims.byKey[it] ?: Prims.missing(it), ins, m?.get(0)?.toInt() ?: 0, m?.get(1)?.toInt() ?: 0)
+            val prim = Prims.byKey[it] ?: return PrimNode(Prims.missing(it), ins, 0)
+            return PrimNode(prim, ins, m?.get(1)?.toInt() ?: 0)
         }
         val a = o.attrs
         return when (o.name) {

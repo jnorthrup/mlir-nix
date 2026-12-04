@@ -64,7 +64,7 @@ nix.expr @expr1 {
 // CHECK-NEXT:    son.release(%[[F]] : !nix_fn, %[[G]] : !nix_fn, %[[S]] : !nix_string, %[[FS]], %[[V]], %[[H]] : !nix_string, %[[GH]])
 // CHECK-NEXT:    nix.return %[[L]]
 
-// CHECK:       son.body @row0 captures 0 lambda {arg_name = "y", name = "g"{{.*}}} arg_forced {{[{]$}}
+// CHECK:       son.body @row0 captures 0 lambda {arg_name = "y", name = "g"{{.*}}} arg_forced first_demand 0 {{[{]$}}
 // CHECK:         nix.concat_strings
 // CHECK-NEXT:    son.release()
 // CHECK-NEXT:    nix.return

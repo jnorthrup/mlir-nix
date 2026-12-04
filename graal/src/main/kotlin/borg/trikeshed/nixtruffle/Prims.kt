@@ -220,7 +220,7 @@ object Prims {
         def("__attrNames", 1) { val s = forceAttrs(it[0]); NixList(Array(s.size) { i -> str(s.names[i]) }) }
         def("__attrValues", 1) { NixList(forceAttrs(it[0]).cells.copyOf()) }
         def("__getAttr", 2) { val n = forceStr(it[0]); force(forceAttrs(it[1])[n] ?: throw NixError("attribute '$n' missing")) }
-        def("__hasAttr", 2) { forceAttrs(it[1])[forceStr(it[0])] != null }
+        def("__hasAttr", 2) { val n = forceStr(it[0]); forceAttrs(it[1])[n] != null }
         def("removeAttrs", 2) {
             val s = forceAttrs(it[0])
             val keep = BooleanArray(s.size) { true }
@@ -250,7 +250,7 @@ object Prims {
             val rs = m.runs()
             NixAttrs(Array(rs.size) { i -> rs[i].first }, Array(rs.size) { i -> lazyCall(f, str(rs[i].first), list(rs[i].second)) })
         }
-        def("__unsafeGetAttrPos", 2) { NixNull } // the export drops source positions
+        def("__unsafeGetAttrPos", 2) { forceStr(it[0]); forceAttrs(it[1]); NixNull } // the export drops source positions, not evaluation
 
         // lists
         def("__length", 1) { forceList(it[0]).size.toLong() }
@@ -275,7 +275,7 @@ object Prims {
         }
         def("__foldl'", 3) {
             // the initial accumulator is not forced; each application's result is
-            val f = it[0]; var acc: Any? = it[1]
+            val f = force(it[0]); var acc: Any? = it[1]
             for (e in forceList(it[2]).items) acc = Apply.call(f, arrayOf(acc, e))
             force(acc)
         }
@@ -367,7 +367,7 @@ object Prims {
         def("__addDrvOutputDependencies", 1) { str(coerceToString(it[0], false)) }
         def("__getContext", 1) { coerceToString(it[0], false); NixAttrs.EMPTY }
         def("__hasContext", 1) { coerceToString(it[0], false); false }
-        def("__appendContext", 2) { str(coerceToString(it[0], false)) }
+        def("__appendContext", 2) { val s = coerceToString(it[0], false); forceAttrs(it[1]); str(s) }
         def("__hashString", 2) {
             val algo = when (val a = forceStr(it[0])) { "md5" -> "MD5"; "sha1" -> "SHA-1"; "sha256" -> "SHA-256"; "sha512" -> "SHA-512"; else -> throw NixError("unknown hash algorithm '$a'") }
             str(MessageDigest.getInstance(algo).digest(forceStr(it[1]).toByteArray()).joinToString("") { b -> "%02x".format(b) })
