@@ -10,6 +10,7 @@
 #include "Nix/Store.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -87,6 +88,153 @@ composite::Text baseNameOf(std::string_view p) { composite::Text t; nixstore_tx_
 composite::Text dirOf(std::string_view p) { composite::Text t; nixstore_tx_dirname(p.data(), p.size(), &t); return t; }
 composite::Text jsonFloat(double d) { composite::Text t; nixstore_tx_jsonfloat(d, &t); return t; }
 
+<<<<<<< HEAD
+||||||| feaae5d
+// nixstore::baseNameOf and dirOf are hollowed out to MLIR: lowered/nixstore/PathOps.mlir (trikeshed.at / slice / text /
+// drain over the byte series), built into NixStore by lib/CMakeLists.txt.  The bridges size the Text and adopt the
+// drained bytes; the slash algebra is gone from here.
+extern "C" size_t nixstore_ts_basename(const char *p, size_t n, char *out);
+extern "C" size_t nixstore_ts_dirname(const char *p, size_t n, char *out);
+
+composite::Text baseNameOf(std::string_view p) {
+  return composite::written(p.size(), [&](char *o, size_t) { return nixstore_ts_basename(p.data(), p.size(), o); });
+}
+
+composite::Text dirOf(std::string_view p) { // room for "." when there is no slash
+  return composite::written(p.size() + 1, [&](char *o, size_t) { return nixstore_ts_dirname(p.data(), p.size(), o); });
+}
+
+// jsonFloat is lowered/nixstore/JsonFloat.mlir (nlohmann's grisu2 digits, format_buffer's layout, one combine drained
+// once): the text at the start of 64 bytes of room, the digits at 40.
+extern "C" int64_t nixstore_ts_jsonfloat(double, char *);
+composite::Text jsonFloat(double d) { return composite::written(64, [&](char *o, size_t) { return nixstore_ts_jsonfloat(d, o); }); }
+
+// runProgram's argv pointer fill is lowered/nixstore/StorePathOps.mlir (allocation-free, it runs in the fork child):
+// into[0]=prog, into[k+1]=args[k].c_str() (the Text row's NUL-terminated data ptr), into[n+1]=null.
+extern "C" int64_t nixstore_ts_argv(const char *, const void *, int64_t, char **);
+
+int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args, composite::Text *out,
+               const composite::Text *input, std::string_view cwd) {
+  int outPipe[2], inPipe[2];
+  if (pipe(outPipe) != 0) throw Error("pipe failed");
+  if (input && pipe(inPipe) != 0) throw Error("pipe failed");
+  nixsys::CStr progC(prog), cwdC(cwd); // made before the fork, where an allocation is safe: the child only reads them
+  pid_t pid = fork();
+  if (pid < 0) throw Error("fork failed");
+  if (pid == 0) {
+    if (!cwd.empty() && chdir(cwdC) != 0) _exit(127);
+    dup2(outPipe[1], 1);
+    close(outPipe[0]);
+    close(outPipe[1]);
+    if (input) {
+      dup2(inPipe[0], 0);
+      close(inPipe[0]);
+      close(inPipe[1]);
+    } else {
+      int nul = open("/dev/null", O_RDONLY);
+      dup2(nul, 0);
+    }
+    composite::MutableSeries<char *> argv(args.size() + 2);
+    nixstore_ts_argv(progC.c_str(), args.data(), int64_t(args.size()), argv.data());
+    execvp(progC, argv.data());
+    _exit(127);
+  }
+  close(outPipe[1]);
+  if (input) {
+    close(inPipe[0]);
+    size_t off = 0;
+    while (off < input->size()) {
+      ssize_t n = write(inPipe[1], input->data() + off, input->size() - off);
+      if (n <= 0) break;
+      off += n;
+    }
+    close(inPipe[1]);
+  }
+  char buf[65536];
+  while (true) {
+    ssize_t n = read(outPipe[0], buf, sizeof buf);
+    if (n <= 0) break;
+    if (out) out->put(buf, size_t(n));
+  }
+  close(outPipe[0]);
+  int status;
+  waitpid(pid, &status, 0);
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
+=======
+// nixstore::baseNameOf and dirOf are hollowed out to MLIR: lowered/nixstore/PathOps.mlir (trikeshed.at / slice / text /
+// drain over the byte series), built into NixStore by lib/CMakeLists.txt.  The bridges size the Text and adopt the
+// drained bytes; the slash algebra is gone from here.
+extern "C" size_t nixstore_ts_basename(const char *p, size_t n, char *out);
+extern "C" size_t nixstore_ts_dirname(const char *p, size_t n, char *out);
+
+composite::Text baseNameOf(std::string_view p) {
+  return composite::written(p.size(), [&](char *o, size_t) { return nixstore_ts_basename(p.data(), p.size(), o); });
+}
+
+composite::Text dirOf(std::string_view p) { // room for "." when there is no slash
+  return composite::written(p.size() + 1, [&](char *o, size_t) { return nixstore_ts_dirname(p.data(), p.size(), o); });
+}
+
+// A float as toJSON writes it is lowered/nixstore/JsonFloat.mlir (nlohmann's grisu2 digits, format_buffer's layout, one
+// combine drained once: nixstore_ts_jsonfloat(d, into), 64 bytes of room), called by the JSON writer
+// (lowered/nixeval/JsonWrite.mlir).  No C++ calls it: nixstore::jsonFloat is gone.
+
+// runProgram's argv pointer fill is lowered/nixstore/StorePathOps.mlir (allocation-free, it runs in the fork child):
+// into[0]=prog, into[k+1]=args[k].c_str() (the Text row's NUL-terminated data ptr), into[n+1]=null.
+extern "C" int64_t nixstore_ts_argv(const char *, const void *, int64_t, char **);
+
+int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args, composite::Text *out,
+               const composite::Text *input, std::string_view cwd) {
+  int outPipe[2], inPipe[2];
+  if (pipe(outPipe) != 0) throw Error("pipe failed");
+  if (input && pipe(inPipe) != 0) throw Error("pipe failed");
+  nixsys::CStr progC(prog), cwdC(cwd); // made before the fork, where an allocation is safe: the child only reads them
+  pid_t pid = fork();
+  if (pid < 0) throw Error("fork failed");
+  if (pid == 0) {
+    if (!cwd.empty() && chdir(cwdC) != 0) _exit(127);
+    dup2(outPipe[1], 1);
+    close(outPipe[0]);
+    close(outPipe[1]);
+    if (input) {
+      dup2(inPipe[0], 0);
+      close(inPipe[0]);
+      close(inPipe[1]);
+    } else {
+      int nul = open("/dev/null", O_RDONLY);
+      dup2(nul, 0);
+    }
+    composite::MutableSeries<char *> argv(args.size() + 2);
+    nixstore_ts_argv(progC.c_str(), args.data(), int64_t(args.size()), argv.data());
+    execvp(progC, argv.data());
+    _exit(127);
+  }
+  close(outPipe[1]);
+  if (input) {
+    close(inPipe[0]);
+    size_t off = 0;
+    while (off < input->size()) {
+      ssize_t n = write(inPipe[1], input->data() + off, input->size() - off);
+      if (n <= 0) break;
+      off += n;
+    }
+    close(inPipe[1]);
+  }
+  char buf[65536];
+  while (true) {
+    ssize_t n = read(outPipe[0], buf, sizeof buf);
+    if (n <= 0) break;
+    if (out) out->put(buf, size_t(n));
+  }
+  close(outPipe[0]);
+  int status;
+  waitpid(pid, &status, 0);
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
+>>>>>>> 5b10932112ca952528b8f37ee8a1dc390003db04
 
 //===----------------------------------------------------------------------===//
 // NAR
