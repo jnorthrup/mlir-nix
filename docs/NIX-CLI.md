@@ -59,6 +59,6 @@ prefetch-inputs`/`clone`, `nix fmt` (misc2-forms, 14 forms, B93), `nix flake` wi
 29 forms, B91, B92), `nix key` (key-forms, 22 forms, B90),
 `nix search` (search-forms, 26 forms, B89), `nix registry` (registry-forms, 22 forms, B88), `nix edit` (edit-forms, 25 forms, B87),
 `nix copy` (copy-forms, 15 forms, B86),
-`nix nar` (nar-forms, 47 forms, B85), `nix repl` (repl-corpus, 100 piped sessions, B102),
+`nix nar` (nar-forms, 47 forms, B85), `nix repl` (repl-corpus, 97 piped sessions, B102),
 `import` of a .drv (import-drv, B84), `nix shell` and `nix run` (shell-forms, 56 forms, B83), `nix profile` (profile-forms, 33 forms, B82),
 the store commands (nstore-forms, B80), the legacy programs, why-depends and flake metadata/show (misc-forms, B81).

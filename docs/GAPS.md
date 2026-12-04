@@ -129,6 +129,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B99 | `nix-hash` and `nix hash path|file` as Nix 2.35.4's, written in Nix (cli.nix's nixHash; the C++ cmdHash gone), and `nix hash`'s dispatch: no sub-command (Nix's sub-command list), an unknown word and an unknown flag answered in Nix's words, the usage hint naming the program invoked; `mlnix hash` is the nix CLI's | pass 97, Kali against Nix 2.35.4: hash-forms 52/53, hash-new 12/13 (`nix hash path --nix32`'s hint said nix-hash) | hash-forms.sh, hash-new.sh | **closed** (pass 97): hash-forms 57/58 (the one left: --version's "(mlnix)", by design), hash-new 14/14 |
 | B100 | `nix hash convert` and `nix hash to-base16|to-base32|to-base64|to-sri` as Nix 2.35.4's (CmdHashConvert: --from, --to, --hash-algo; CmdToBase's deprecation warning) | pass 97: Nix's own `nix hash` lists 7 sub-commands; mlnix answers "not a recognised command" to these 5 | hash-new.sh, extended | **closed** (pass 98): cli.nix's hashConvert and hashToBase, from Nix's CmdHashConvert, CmdToBase and Hash::parseAnyReturningFormat (the type from the prefix or the flag, SRI after '-', else the encoding the length names), with its errors, --from's format check and base32's warning; hash-new 61/61 (14/14 at 18f5f92) |
 | B101 | `nix hash path --mode flat|nar|git` as Nix 2.35.4's (CmdHashBase's --mode), and `--flat` only where Nix has it (the legacy nix-hash) | pass 98: mlnix accepted `--flat` under `nix hash path|file` (Nix: unrecognised flag) and answered `--mode` with "unrecognised flag" | hash-new.sh | **closed** (pass 99): flat and nar set the ingestion mode, git is the disabled experimental feature's error, an unknown method and a missing argument in Nix's words; --mode outside path and --flat outside nix-hash are "unrecognised flag"; hash-new 72/72 |
+| B102 | `nix repl` as Nix 2.35.4's piped REPL (the value printer of libexpr/print.cc, :?, :t, :p, :a, :l, :ll, :r, :te, :q, multi-line input, -f/--expr) | pass 99: `nix repl` was not a command (the next of Nix's src/nix commands a probe can measure offline) | repl-corpus.sh (97 piped sessions: stdout, stderr and exit code) against Nix 2.35.4 on Kali | **closed** (pass 100): 87/97; the 10 differences are recorded limits (2 error line numbers, :b :i :doc :log :e, 2 «repeated», 1 :ll order) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2782,3 +2783,55 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   registry 22/22, search 25/26, shell 56/56, sigs 19/19, store 37/37, version 10/10.
 - On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27,
   native-check 125/16/0, every archived probe set unchanged, the parse corpus IDENTICAL.  C++ 22,124 -> 22,124.
+
+### Pass 100 (2026-12-04, from `556d567`, commit `c762a6b`): nix repl (B102)
+- Gap analysis after pass 99: the `nix` command list against Nix's src/nix directory left `repl`, `config`, `bundle`,
+  `help`, `upgrade-nix` (and `daemon`); `nix repl` is the one a probe can measure offline.
+- B102: `nix repl` is cli.nix's (the C++ front end enters cli.nix only when argv[0] is `nix`, so a probe calls it
+  through a symlink named nix, as the store probes do).  Values print as Nix's libexpr/print.cc prints them (colours
+  always on, depth 1 at the prompt, full after :p, pretty-printed collections, «repeated»), on stdout; the header,
+  notices and errors go to stderr; each processed line ends with the mainLoop newline; :?, :t, :p, :a, :l, :ll, :r,
+  :te, :q are Nix's; a line that does not parse yet is read on; `-f FILE` and `--expr EXPR` load a starting scope.
+- The printer is a corepkg of its own, lib/Corepkgs/repl-print.nix (`<nix/repl-print.nix>`), because the child that
+  checks a line imports it too: mlnix's tryEval does not catch every error Nix's REPL catches (an arithmetic type
+  error escapes it in both Nix and mlnix), so a line is evaluated in a child with the very printer before it runs
+  in-process, and an error ends that child, not the session.
+- A bound line is a layer of the scope: `let __lN = { <piece> }; in let x = __lN.x; in ...`, so `y = x + 1` sees x
+  while `x = x + 1` still sees the old x (Nix's addVarToScope: a thunk reads the slots that existed when it was
+  parsed), and the innermost binding wins in the re-exported set.
+- Fixed while verifying the first cut (it scored 82/94 of the corpus, which is 87/97 now):
+  - trim removed one whitespace character per kind, so `  :q` was read as an expression: it strips repeatedly now.
+  - the line files sat under a mktemp directory, so `./foo` resolved against it and printed there: they are written
+    in the working directory (in the temp dir only when it is not writable) under a session-unique prefix, removed
+    at the end, so relative paths resolve as they do in Nix's «string» parse.
+  - `:l ./missing.nix` lost the header and exited 1, and `:l` of a file that does not parse killed the session
+    (mlnix's tryEval does not catch a parse error): the path is normalized (`/./` collapsed, as canonPath does), a
+    missing path is Nix's message, and a child `instantiate --parse` checks the file before the import.
+  - an error in a line that uses a bound name said "undefined variable": the message child now evaluates the scope
+    chain followed by the line, so `x + "a"` gives Nix's "cannot add a string to an integer".
+  - a binding line was evaluated eagerly (a printer pass forces one level), so `x = throw "t"` was rejected: a
+    binding is only parsed now, as Nix adds it as a thunk.
+- Limits, by design or not: value identity is not visible to Nix code, so «repeated» compares by equality (two
+  equal but distinct sets print as repeats where Nix prints both); :ll lists names sorted, while Nix prints its
+  symbol table's order (source order, for a loaded file); error positions count the scope chain's lines above the
+  line (Nix numbers from 1), and a bound value's error shows the chain's frames; :b, :bl, :i, :u, :sh, :doc, :log
+  and :e are not implemented ("unknown command"), while Nix reads a missing argument from the next line and then
+  builds, shells or edits; a flake installable is refused ("not supported yet"); an interactive tty session
+  (readline, the prompt) is not reproduced - piped input is; `nix repl --help` is "unrecognised flag", as
+  `nix eval --help` already was.
+- Measured on Kali against Nix 2.35.4:
+  - repl-corpus (gaps/p49/repl-corpus.sh, 97 piped sessions; each form's stdout, stderr and exit code compared in
+    the same fixture directory): 87/97.  The 10 differences are the limits above: 2 error line numbers, :b :i
+    :doc :log :e, 2 «repeated», 1 :ll order.
+  - the other probe sets at their recorded scores except copy 13/15, dev 24/25, edit 24/25, nstore 39/40 and shell
+    55/56 (hash-new 72/72, gc-keep 4/4): the pass-99 build p99a gives the same five numbers in this sweep
+    environment (Kali-side, one set at a time), so they are the environment's, not this pass's; the recorded
+    14/15, 25/25, 25/25, 40/40 and 56/56 were measured another way.  benv 15/16, build 28/29, cli 72/72,
+    drvshow 8/8, env 51/51, env2 25/25, flake 29/29, gc-ab2 3/3, hash 57/58, import-drv 13/13, key 22/22,
+    misc 38/39, misc2 14/14, nar 47/47, neweval 58/59, nixshell 28/28, profile 33/33, registry 22/22,
+    search 25/26, sigs 19/19, store 37/37, version 10/10.
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27,
+  native-check 125/16/0, every archived probe set unchanged (p15 1, p38lex 2, p42ops 26, p43print 1-2), the parse
+  corpus IDENTICAL.  C++ 22,124 -> 22,124 (the REPL is Nix).
+- Next: `nix config` (show is a table of settings; a byte comparison needs the reference's own values masked),
+  then `nix bundle`, `nix help`.
