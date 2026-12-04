@@ -107,7 +107,7 @@ struct Options {
   bool fromArgs = false, readStdin = false, evalOnly = false, parseOnly = false, strict = false;
   bool json = false, xml = false, raw = false, location = true, findFile = false;
   bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false, printOutPaths = false;
-  bool emitMLIR = false, noOpt = false;
+  bool emitMLIR = false, noOpt = false, nixShell = false; // nixShell: nix-shell's evaluation (cli.nix's), as nix-build.cc's
   composite::Text outLink = "result", addRoot, apply; // apply: --apply's function, called on the result (nix eval's)
   EvalSettings eval;
   nixstore::StoreSettings store;
@@ -131,6 +131,7 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
   else if (arg == "--add-root") { if (i + 1 >= argc) usage("'--add-root' requires an argument"); o.addRoot = argv[++i]; }
   else if (arg == "--indirect") {}
   else if (arg == "--nix-cli") nixCli = o.store.quietBuilds = true; // the nix command's: builders' output kept for a failure's report
+  else if (arg == "--nix-shell") o.nixShell = true; // nix-shell's (cli.nix's): its evaluation's inNixShell, no --add-root warning
   else if (arg == "-I" || arg == "--include") o.includes.append(composite::Text(next()));
   else if (arg.rfind("-I", 0) == 0 && arg.size() > 2) o.includes.append(composite::Text(arg.substr(2)));
   else if (arg == "--arg") o.argExprs.append({composite::Text(next()), composite::Text(next())}); // a braced list's order: the name, then the value
@@ -144,18 +145,11 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
   else if (arg == "--abort-on-warn") o.eval.abortOnWarn = true;
   else if (arg == "--pure-eval" || arg == "--impure") o.eval.pureEval = arg == "--pure-eval";
   else if (arg == "--restrict-eval") o.eval.restrictEval = true;
-  else if (arg == "--extra-experimental-features" || arg == "--experimental-features") {
-    std::string_view f = next();
-    composite::eachWord(f.data(), uint32_t(f.size()), [&](const char *p, uint32_t n) {
-      std::string_view w(p, n);
-      if (w == "pipe-operators") o.eval.pipeOperators = true;
-      if (w == "parse-toml-timestamps") nixev::tomlTimestamps = true;
-    });
-  } else if (arg == "--option" || arg == "--max-call-depth") { // a setting as --option NAME VALUE, or as Nix also takes it
-    std::string_view n = arg == "--option" ? next() : arg.substr(2), v = next();
+  else if (arg == "--option" || arg == "--max-call-depth" || arg == "--extra-experimental-features" || arg == "--experimental-features") {
+    std::string_view n = arg == "--option" ? next() : arg.substr(2), v = next(); // a setting as --option NAME VALUE, or as --NAME VALUE
     if (n == "max-call-depth") o.eval.maxCallDepth = toUnsigned(v);
-    else if ((n == "extra-experimental-features" || n == "experimental-features") && v.find("pipe-operators") != std::string_view::npos)
-      o.eval.pipeOperators = true;
+    else if (n == "extra-experimental-features" || n == "experimental-features") // the features the evaluator has, by their words
+      composite::eachWord(v.data(), uint32_t(v.size()), [&](const char *p, uint32_t k) { o.eval.pipeOperators |= std::string_view(p, k) == "pipe-operators", nixev::tomlTimestamps |= std::string_view(p, k) == "parse-toml-timestamps"; });
     else if (n == "system") o.eval.currentSystem = composite::Text(v);
     else if (n == "pure-eval") o.eval.pureEval = v == "true";
   } else if (arg == "--lint-absolute-path-literals" || arg == "--lint-short-path-literals" || arg == "--lint-url-literals") {
@@ -199,22 +193,13 @@ void finishOptions(Options &o) {
     if (e.path.find("://") == composite::npos) e.path = absPath(e.path);
   if (o.noOpt) o.eval.optimize = false;
   // Store configuration.
-  if (!o.storeDirSet) {
-    if (const char *sd = getenv("NIX_STORE_DIR")) o.store.storeDir = sd;
-    else if (const char *sd2 = getenv("NIX_STORE")) o.store.storeDir = sd2;
-  }
+  if (const char *sd = getenv("NIX_STORE_DIR") ? getenv("NIX_STORE_DIR") : getenv("NIX_STORE"); sd && !o.storeDirSet) o.store.storeDir = sd;
   if (const char *r = getenv("NIX_REMOTE"); r && std::string_view(r) == "dummy://") o.readOnly = o.store.dummy = true;
-  if (!o.storeRootSet) {
-    if (const char *r = getenv("MLNIX_STORE_ROOT")) o.store.realRoot = r;
-    else {
-      // Use the store directory directly if we can write to it; otherwise
-      // fall back to a chroot-style store under the user's data directory.
-      const composite::Text &sd = o.store.storeDir;
-      bool usable = access(sd.c_str(), W_OK) == 0 ||
-                    (access(sd.c_str(), F_OK) != 0 && access(nixstore::dirOf(sd).c_str(), W_OK) == 0);
-      if (!usable) o.store.realRoot = composite::cat(nixsys::home(), "/.local/share/mlnix/root");
-    }
-  }
+  // the store directory itself where it can be written (or made), else a chroot-style store under the user's data directory
+  const composite::Text &sd = o.store.storeDir;
+  if (const char *r = getenv("MLNIX_STORE_ROOT"); !o.storeRootSet && r) o.store.realRoot = r;
+  else if (!o.storeRootSet && access(sd.c_str(), W_OK) != 0 && (access(sd.c_str(), F_OK) == 0 || access(nixstore::dirOf(sd).c_str(), W_OK) != 0))
+    o.store.realRoot = composite::cat(nixsys::home(), "/.local/share/mlnix/root");
   if (const char *sd = getenv("MLNIX_STATE_DIR")) o.store.stateDir = sd;
   o.store.readOnly = o.readOnly;
   o.store.system = o.eval.currentSystem.clone();
@@ -459,13 +444,19 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
     return handleParsed(composite::mv(text), nixstore::dirOf(resolved), resolved, resolved);
   };
 
+  AutoArgs withIn; // nix-shell's (takesNixShellAttr): a function whose formals name inNixShell gets it true as well
+  autoArgs.each([&](const AutoArgs::Row &r) { withIn.set(r.key, r.len, r.v, [&] { return r.key; }); }), withIn.set("inNixShell", 10, &st.vTrue, [] { return "inNixShell"; });
+  auto argsFor = [&](Value &x) -> const AutoArgs & { // (its formals: functionArgs')
+    Value fa;
+    return o.nixShell && (st.forceValue(x), x.type == VType::Lambda) && (st.callFunction(*st.baseEnvValue("__functionArgs"), x, fa, nullptr), fa.attrs->get(st.symbols.create("inNixShell"))) ? withIn : autoArgs;
+  };
   int rootNr = 0, installNr = 0; // installNr: the installable (a root by an attribute path), as the nix command counts
   composite::MutableSeries<DrvInfo> builds; // nix-build's derivations, built together after the evaluation
   for (uint32_t i = 0, nRoots = o.readStdin ? 1 : o.files.size(); i < nRoots; i++) {
     Value *root = rootOf(i);
     if (!root) continue;
     for (auto &ap : o.attrPaths) {
-      Value &v = *findAlongAttrPath(st, ap, autoArgs, *root);
+      Value &v = *findAlongAttrPath(st, ap, argsFor(*root), *root);
       st.forceValue(v);
       NixStringContext ctx;
       installNr++;
@@ -510,12 +501,12 @@ int runEvalCommandIn(Options &o, bool build, EvalState &st, nixstore::Store *sto
       } else {
         composite::MutableSeries<DrvInfo> drvs;
         composite::WordTable<bool> done; // the sets met, by address
-        getDerivations(st, v, autoArgs, drvs, done);
+        getDerivations(st, v, argsFor(v), drvs, done);
         for (auto &d : drvs) {
           if (!build) {
             composite::Text out = d.drvPath.clone();
             if (!o.addRoot.empty()) out = permRoot(*store, d.drvPath, o.addRoot, ++rootNr);
-            else gcWarning();
+            else if (!o.nixShell) gcWarning();
             if (d.outputName != "out") out.put('!').put(d.outputName);
             lineToStdout(out);
           } else d.installable = installNr - 1, builds.append(composite::mv(d)); // built together, as Nix's buildPaths
@@ -620,7 +611,7 @@ int cmdStore(int argc, char **argv, int start) {
       store.buildPaths(drvPaths, o.dryRun);
       for (auto &p : paths) if (!p.ends_with(".drv")) store.ensurePath(p);
       if (o.dryRun) return 0;
-      if (o.addRoot.empty() && !o.store.quietMissing) gcWarning(); // Nix's realisePath: after the builds, before their paths
+      if (o.addRoot.empty() && !o.store.quietMissing && !o.nixShell) gcWarning(); // Nix's realisePath: after the builds, before their paths
       int rootNr = 0; // with --add-root R: each path's root R (R-N from the second on, -OUTPUT past out), printed for it
       auto put = [&](const composite::Text &out, std::string_view output) { lineToStdout(o.addRoot.empty() ? out.clone() : permRoot(store, out, o.addRoot, rootNr, output)); };
       for (auto &p : paths)
@@ -752,7 +743,7 @@ extern "C" int64_t mlnix_ts_nixlist(const int64_t *wins, int64_t n, char *into, 
 extern "C" int64_t mlnix_ts_args(char **argv, int64_t argc, int64_t cmd, char **out);
 int realMain(int argc, char **argv) {
   composite::Text prog = nixstore::baseNameOf(argv[0]);
-  if (prog == "nix" || prog == "nix-collect-garbage" || prog == "nix-prefetch-url" || prog == "nix-env") { // Nix: lib/Corepkgs/cli.nix, on argv as a Nix list
+  if (prog == "nix" || prog == "nix-collect-garbage" || prog == "nix-prefetch-url" || prog == "nix-env" || prog == "nix-shell") { // Nix: lib/Corepkgs/cli.nix, on argv as a Nix list
     composite::MutableSeries<int64_t> wins;
     composite::Text first = prog == "nix" ? composite::Text() : composite::cat("__", std::string_view(prog).substr(4)); // nix-X: "__X", cli.nix's first word
     if (!first.empty()) wins.append(int64_t(intptr_t(first.data()))), wins.append(int64_t(first.size()));
@@ -764,18 +755,16 @@ int realMain(int argc, char **argv) {
     nargs.append("-E"), nargs.append(expr.c_str());
     return cmdInstantiate(int(nargs.size()), const_cast<char **>(nargs.data()), 1, false);
   }
-  if (prog == "nix-instantiate") return cmdInstantiate(argc, argv, 1, false);
-  if (prog == "nix-build") return cmdInstantiate(argc, argv, 1, true);
-  if (prog == "nix-store") return cmdStore(argc, argv, 1);
-  if (prog == "nix-hash") return cmdHash(argc, argv, 1);
-  if (argc < 2) return printHelp(), 1;
-  std::string_view cmd = argv[1];
+  // nix-instantiate, nix-build, nix-store and nix-hash are `mlnix X` with X's arguments from argv[1]
+  bool legacy = prog == "nix-instantiate" || prog == "nix-build" || prog == "nix-store" || prog == "nix-hash";
+  if (!legacy && argc < 2) return printHelp(), 1;
+  std::string_view cmd = legacy ? std::string_view(prog).substr(4) : std::string_view(argv[1]);
+  int start = legacy ? 1 : 2;
   if (cmd == "--help" || cmd == "-h" || cmd == "help" || cmd == "--version") return cmd == "--version" ? lineToStdout("mlnix (Nix-compatible) 2.35.4") : printHelp(), 0;
   if (cmd == "__usage" && argc > 2) usageOf = argc > 3 ? argv[3] : "nix", usage(argv[2]); // cli.nix's usage errors, in Nix's words (whose: the 3rd word)
   if (cmd == "__legacy" && argc > 3) usageOf = argv[2], about(std::string_view(argv[3]) == "--help"); // cli.nix's legacy --help, --version
   if (cmd == "__say" && argc > 3) return nixsys::toStderr(std::string_view(argv[3])), nixsys::toStdout(std::string_view(argc > 4 ? argv[4] : "")), atoi(argv[2]); // cli.nix's: STATUS ERR [OUT]
-  if (cmd == "instantiate") return cmdInstantiate(argc, argv, 2, false);
-  if (cmd == "build") return cmdInstantiate(argc, argv, 2, true);
+  if (cmd == "instantiate" || cmd == "build") return cmdInstantiate(argc, argv, start, cmd == "build");
   if (cmd == "eval" || cmd == "parse" || cmd == "emit-mlir" || cmd == "run-mlir") { // argv[0], the command's flags, the rest
     composite::MutableSeries<char *> nargs(size_t(argc) + 1);
     int64_t n = mlnix_ts_args(argv, argc, cmd == "eval" ? 0 : cmd == "parse" ? 1 : cmd == "emit-mlir" ? 2 : 3, nargs.data());
@@ -803,8 +792,8 @@ int realMain(int argc, char **argv) {
     nixsys::toStdout(rows.data(), rows.size());
     return 0;
   }
-  if (cmd == "store") return cmdStore(argc, argv, 2);
-  if (cmd == "hash") return cmdHash(argc, argv, 2);
+  if (cmd == "store") return cmdStore(argc, argv, start);
+  if (cmd == "hash") return cmdHash(argc, argv, start);
   usage(composite::cat("unknown command '", cmd, "'"));
 }
 

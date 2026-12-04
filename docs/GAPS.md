@@ -125,7 +125,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B96 | `nix print-dev-env` (its shell code and --json) and `nix develop` (-c, --phase and the phase flags, the environment flags, interactive) as Nix 2.35.4's: the derivation's environment as getDerivationEnvironment makes it (get-env.sh, Nix's own, the builder's one argument; reference checks and outputChecks dropped; NAME-env with its outputs deferred), built, and makeRcScript's code made of it (the outputs at ./outputs, structured attributes' .attrs files in a temporary directory); devShells.SYSTEM before packages | pass 94, Kali against Nix 2.35.4 (scratch gaps/p49/dev-forms.sh: 25 forms, each side in its own namespace store at /nix and a clean environment; the fixture flake's builder a static bash) | dev-forms.sh | **closed** (pass 94): 25/25 (0/25 at 7892314) |
 | B97 | a builder's environment as Nix 2.35.4's DesugaredEnv makes it: passAsFile (each named variable in a file .attr-<nix32 SHA-256 of its name> in the build directory, NAMEPath its place, the variable itself gone) and exportReferencesGraph (each NAME a file in the build directory: the validity registration of the closure of its path, a derivation's outputs' closures with it; an odd token count, a bad file name and a path outside the input closure refused in Nix's words) | pass 95, Kali against Nix 2.35.4 (scratch gaps/p49/benv-forms.sh: 10 forms, each side in its own namespace store at /nix, a clean environment, a static bash and busybox as the builder) | benv-forms.sh | **partly closed** (pass 95): 9/10 (0/10 at 0ebd9e0); left: B97b |
 | B97b | with structured attributes, exportReferencesGraph's closures are in .attrs.json (each NAME an array of {closureSize, narHash, narSize, references, path, valid}, Nix's pathInfoToJSON) | pass 95 (benv-forms' `sa` form: .attrs.json lacks the arrays) | benv-forms.sh | open: in lowered/nixstore/StructuredAttrsOps.mlir's writer (the root's members), with the infos handed over by the bridge |
-| B98 | the legacy `nix-shell` as Nix 2.35.4's (nix-build.cc's isNixShell half: shell.nix before default.nix, inNixShell, -p, --run/--command, --pure/--keep, the rc script, NIX_BUILD_SHELL or <nixpkgs>'s bashInteractive, passAsFile and structured attributes in the shell, the #! nix-shell interpreter) | pass 95's gap analysis: mlnix has no nix-shell at all (the program name falls through to the usage) | nixshell-forms.sh (28 forms, written; Nix's outputs taken with SHOW=1) | open |
+| B98 | the legacy `nix-shell` as Nix 2.35.4's (nix-build.cc's isNixShell half: shell.nix before default.nix, inNixShell, -p, --run/--command, --pure/--keep, the rc script, NIX_BUILD_SHELL or <nixpkgs>'s bashInteractive, passAsFile and structured attributes in the shell, the #! nix-shell interpreter) | pass 95's gap analysis: mlnix has no nix-shell at all (the program name falls through to the usage) | nixshell-forms.sh (28 forms, written; Nix's outputs taken with SHOW=1) | **closed** (pass 96): 28/28 (0/28 at ff61a12) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2683,3 +2683,26 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: benv-forms 9/10 (from 0/10); every other probe set at its recorded score.  On
   the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged, the parse corpus
   IDENTICAL; the composite checks (rows, patricia, minmax, funnel; plain and ASan+UBSan) pass.  C++ 22,133 -> 22,129.
+
+### Pass 96 (2026-12-04, from `ff61a12`): nix-shell (B98)
+- B98 done in lib/Corepkgs/cli.nix (nixShell), dispatched as nix-env is (`__shell`), on Nix's nix-build.cc rules:
+  the arguments (a #! nix-shell script's lines split as Perl's shellwords, -i's interpreter running the script with its
+  arguments), the expression (-p's runCommand over <nixpkgs>, -E, a directory's shell.nix before default.nix, a store
+  derivation itself, a script's paths relative to it) evaluated by `mlnix instantiate --nix-shell`, which gives
+  inNixShell = true to a function whose formals name it (Nix's takesNixShellAttr: the root's for its attribute paths,
+  the value's for its derivations); the inputs built but those --exclude matches; the shell NIX_BUILD_SHELL, else
+  <nixpkgs>'s bashInteractive (built with the inputs), else `bash` with Nix's ignored error; Nix's rc script, the
+  derivation's environment (passAsFile's variables in .attr-N files, structured attributes' .attrs files and their
+  shell code from the builder's own writer), --pure keeping Nix's variables (and --keep's), --run/--command; bash
+  interactive only when stdin and stderr are terminals, as Nix decides.
+- Two primops for it: procIsatty (the interactive test) and storeAttrsFiles (the .attrs files with each output its
+  placeholder, as nix-shell writes them, by the lowered writer the builder uses).  `--nix-shell` is a flag of the
+  parser nix-instantiate and nix-store share: the inNixShell rule, and no --add-root warning (Nix's nix-shell prints
+  none).
+- Paid: nix-instantiate, nix-build, nix-store and nix-hash dispatched as `mlnix X` (one table, not two); the
+  experimental-features flag and the --option setting one handler (the setting's value now split into words, as the
+  flag's was: `--option experimental-features pipe-operators` is unchanged, a word containing it no longer counts);
+  finishOptions' store directory and store root defaults written once each.
+- Measured on Kali against Nix 2.35.4: nixshell-forms 28/28 (0/28 at ff61a12); every other probe set at its recorded
+  score.  On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged, the parse
+  corpus IDENTICAL, the composite checks pass (plain and ASan+UBSan).  C++ 22,129 -> 22,125.

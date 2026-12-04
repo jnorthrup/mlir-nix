@@ -1136,6 +1136,28 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.operands(a0: %o0)
     irdl.results(r: %r)
   }
+  irdl.operation @proc_isatty attributes {nix.key = "procIsatty", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @store_attrs_files attributes {nix.key = "storeAttrsFiles", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
   irdl.operation @proc_environ attributes {nix.key = "procEnviron", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"

@@ -837,6 +837,16 @@ static void registerBoundary(EvalState &S) {
     st.mkString(bb.alloc(st.symbols.create("stdout")), out);
     st.mkAttrs(v, bb.finish());
   });
+  // procIsatty FD: whether this process's descriptor FD is a terminal (nix-shell's interactive test)
+  S.addPrimOp("procIsatty", [](EvalState &st, A args, Value &v, PosPtr pos) { st.mkBool(v, isatty(int(st.forceInt(*args[0], pos)))); });
+  // storeAttrsFiles { json; outputs; }: a structured derivation's .attrs.json and .attrs.sh as nix-shell writes them (each
+  // output its placeholder, nothing rewritten): [ JSON SH ]
+  S.addPrimOp("storeAttrsFiles", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    nixstore::SortedMap<composite::Text> outs;
+    for (auto &n : wordsOf(st, *namedArg(st, *args[0], "outputs", pos), pos)) outs[n] = nixstore::hashPlaceholder(n);
+    auto [json, sh] = nixstore::structuredAttrsFiles(pathArg(st, *args[0], "json", pos), outs, {});
+    st.mkList(v, 2), st.mkString(*(v.list.elems[0] = st.allocValue()), json), st.mkString(*(v.list.elems[1] = st.allocValue()), sh);
+  });
   // procEnviron null: this process's environment, NAME = VALUE.
   S.addPrimOp("procEnviron", [](EvalState &st, A args, Value &v, PosPtr pos) {
     EvalState::BindingsBuilder bb(st);

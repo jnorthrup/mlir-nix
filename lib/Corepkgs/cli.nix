@@ -15,6 +15,7 @@ let
   self = procSelf null;
   seqAll = xs: foldl' (acc: x: seq acc (seq x null)) null xs;
   hasPrefix = p: s: substring 0 (builtins.stringLength p) s == p;
+  hasSuffix = x: s: let n = builtins.stringLength s - builtins.stringLength x; in n >= 0 && substring n (builtins.stringLength x) s == x;
   mapAttrsToList = f: set: map (n: f n set.${n}) (attrNames set);
   quote = s: replaceStrings [ "\${" ] [ "\\\${" ] (toJSON s); # a Nix string literal: JSON, with ${ not left to interpolate
 
@@ -1153,6 +1154,119 @@ let
     if baseNameOf drv.builder != "bash" then say "" "error: 'nix develop' only works on derivations that use 'bash' as their builder\n" 1
     else seq outPath (seq profiled (if cmd == "print-dev-env" then printDevEnv else develop));
 
+  # -- nix-shell: Nix 2.35.4's (src/nix/nix-build/nix-build.cc, its isNixShell half) --------------------------------------
+  # The derivation evaluated (nix-instantiate --nix-shell: inNixShell = true for a function asking for it; a directory's
+  # shell.nix, else default.nix), its inputs built but those --exclude matches, the shell found (NIX_BUILD_SHELL, else
+  # <nixpkgs>'s bashInteractive, else `bash` with Nix's ignored error), then bash run on Nix's rc script with the
+  # derivation's environment (passAsFile in .attr-N files, structured attributes as .attrs files), --pure keeping the
+  # variables Nix keeps.  A #! nix-shell script's lines give the arguments (-i the interpreter that runs the script).
+  nixShell = argv0:
+    let
+      usage = msg: procExec { prog = self; args = [ "__usage" msg "nix-shell" ]; };
+      fail = msg: say "" "error: ${msg}\n" 1;
+      # Nix's shellwords: a #! nix-shell line's words ('...', "...", \x as Perl's shellwords splits them)
+      shellwords = s:
+        let chars = filter builtins.isString (split "" s);
+            step = acc: c:
+              if acc.st == "'" then (if c == "'" then acc // { st = ""; } else acc // { cur = acc.cur + c; })
+              else if acc.esc then acc // { cur = acc.cur + c; esc = false; }
+              else if c == "\\" then acc // { esc = true; }
+              else if acc.st == "\"" then (if c == "\"" then acc // { st = ""; } else acc // { cur = acc.cur + c; })
+              else if c == "'" || c == "\"" then acc // { st = c; any = true; }
+              else if elem c [ " " "\t" "\n" ] then (if acc.cur != "" || acc.any then acc // { ws = acc.ws ++ [ acc.cur ]; cur = ""; any = false; } else acc)
+              else acc // { cur = acc.cur + c; };
+            r = foldl' step { st = ""; cur = ""; ws = [ ]; esc = false; any = false; } chars; in
+        if r.st != "" then fail "unterminated quote in shebang line" else r.ws ++ (if r.cur != "" || r.any then [ r.cur ] else [ ]);
+      script = if argv0 == [ ] then null else head argv0;
+      scriptLines = if isNull script then [ ] else let l = fsLstat (real (absPath script)); in
+        if isNull l || l.type != "regular" then [ ] else lines (readFile (absPath script));
+      inShebang = scriptLines != [ ] && hasPrefix "#!" (head scriptLines);
+      argv = if !inShebang then argv0
+        else concatMap (l: let m = match "#![[:space:]]*nix-shell[[:space:]]+(.*)" l; in if isNull m then [ ] else shellwords (head m)) (tail scriptLines);
+      scriptDir = builtins.dirOf (absPath script);
+      esc = s: "'${replaceStrings [ "'" ] [ "'\\''" ] s}'";
+      need = a: r: k: if r == [ ] then usage "'${a}' requires an argument" else k (head r) (tail r);
+      go = acc: xs:
+        if xs == [ ] then acc
+        else let a = head xs; r = tail xs; in
+          if elem a [ "--help" "--version" ] then procExec { prog = self; args = [ "__legacy" "nix-shell" a ]; }
+          else if elem a [ "--attr" "-A" ] then need a r (v: go (acc // { attrs = acc.attrs ++ [ v ]; }))
+          else if elem a [ "--run" "--command" ] then need a r (v: go (acc // { command = "${v}\nexit"; interactive = acc.interactive && a != "--run"; }))
+          else if a == "--exclude" then need a r (v: go (acc // { exclude = acc.exclude ++ [ v ]; }))
+          else if a == "--keep" then need a r (v: go (acc // { keep = acc.keep ++ [ v ]; }))
+          else if elem a [ "--expr" "-E" ] then go (acc // { fromArgs = true; }) r
+          else if elem a [ "--packages" "-p" ] then go (acc // { packages = true; }) r
+          else if a == "--pure" || a == "--impure" then go (acc // { pure = a == "--pure"; }) r
+          else if a == "--dry-run" then go (acc // { dryRun = true; }) r
+          else if inShebang && a == "-i" then need a r (v: go (acc // { interactive = false;
+            command = "exec ${if !isNull (match ".*perl.*" v) then "-a PERL" else ""} ${v} ${esc script} ${concatStringsSep "" (map (s: "${esc s} ") (tail argv0))}"; }))
+          else if elem a [ "--arg" "--argstr" ] then need a r (n: r2: need a r2 (v: go (acc // { evalArgs = acc.evalArgs ++ [ a n v ]; })))
+          else if elem a [ "-I" "--include" "--store" "--store-dir" "--option" ] then need a r (v: go (acc // { evalArgs = acc.evalArgs ++ [ a v ]; }))
+          else if elem a [ "--no-out-link" "--no-link" "--add-drv-link" "--indirect" "--run-env" ] then go acc r
+          else if elem a [ "--out-link" "-o" "--drv-link" ] then need a r (_: go acc)
+          else if a == "-" then go (acc // { stdin = true; }) r
+          else if hasPrefix "-" a && a != "" then usage "unrecognised flag '${a}'"
+          else go (acc // { rest = acc.rest ++ [ a ]; }) r;
+      p = go { attrs = [ ]; command = ""; interactive = builtins.procIsatty 0 && builtins.procIsatty 2; exclude = [ ]; keep = [ ]; fromArgs = false; packages = false; pure = false;
+        dryRun = false; evalArgs = [ ]; rest = [ ]; stdin = false; } argv;
+      inDir = d: f: pathExists "${d}/${f}";
+      # the expression nix-instantiate evaluates for each argument: -p's runCommand, -E's text, a file (a directory's
+      # shell.nix, else default.nix; a store derivation itself), relative to a #! script's directory
+      fileOf = a: let f = if inShebang && !hasPrefix "/" a && !hasPrefix "<" a then "${scriptDir}/${a}" else a;
+          path = if hasPrefix "<" f then f else absPath f; in
+        if hasPrefix "<" f then f
+        else if !isNull (fsLstat (real path)) && (fsLstat (real (resolveLink path))).type == "directory" then
+          (if inDir path "shell.nix" then "${path}/shell.nix" else if inDir path "default.nix" then "${path}/default.nix"
+           else fail "neither 'shell.nix' nor 'default.nix' found in '${path}'")
+        else path;
+      rest = if p.packages then [ "{...}@args: with import <nixpkgs> args; (pkgs.runCommandCC or pkgs.runCommand) \"shell\" { buildInputs = [ ${concatStringsSep "" (map (x: "(${x}) ") p.rest)}]; } \"\"" ]
+        else if p.rest != [ ] || p.fromArgs || p.stdin then p.rest
+        else if inDir (toString cwd) "shell.nix" || inDir (toString cwd) "default.nix" then [ "." ]
+        else fail "no argument specified and no 'shell.nix' or 'default.nix' file found in the working directory";
+      drvArgs = if p.packages || p.fromArgs then [ "-E" ] ++ rest else if p.stdin then [ "-" ] else map fileOf rest;
+      drvs = if p.packages && p.fromArgs then usage "'-p' and '-E' are mutually exclusive"
+        else if !p.fromArgs && !p.packages && length rest == 1 && hasSuffix ".drv" (head rest) && hasPrefix builtins.storeDir (absPath (head rest)) then [ (absPath (head rest)) ]
+        else lines (runSelf ([ "instantiate" "--nix-shell" ] ++ p.evalArgs ++ concatMap (a: [ "-A" a ]) p.attrs ++ drvArgs));
+      drvPath = if length drvs != 1 then usage "nix-shell requires a single derivation" else head drvs;
+      drv = (fromJSON (builtins.storeDerivation drvPath)).${drvPath};
+      excluded = d: builtins.any (x: !isNull (match ".*(${x}).*" d)) p.exclude;
+      # the shell: NIX_BUILD_SHELL, else <nixpkgs>'s bashInteractive (built with the inputs), else bash with Nix's error
+      shellEnv = getEnv "NIX_BUILD_SHELL";
+      bashDrv = if shellEnv != "" then null else
+        let r = procRun { prog = "sh"; args = [ "-c" "exec \"$0\" \"$@\" 2>&1" self "instantiate" "--nix-shell" ] ++ p.evalArgs ++ [ "-E" "(import <nixpkgs> {}).bashInteractive" ]; }; in
+        if r.status == 0 then { ok = head (filter (l: hasSuffix ".drv" l) (lines r.stdout)); } else { err = r.stdout; };
+      inputDrvs = filter (d: !excluded d) (attrNames drv.inputDrvs) ++ (if isNull bashDrv || !(bashDrv ? ok) then [ ] else [ bashDrv.ok ]);
+      built = runSelf ([ "store" "--realise" "--nix-shell" ] ++ (if p.dryRun then [ "--dry-run" ] else [ ]) ++ storeOpts { kept = p.evalArgs; } ++ inputDrvs ++ drv.inputSrcs);
+      shell = if shellEnv != "" then shellEnv else if bashDrv ? ok then "${(fromJSON (builtins.storeDerivation bashDrv.ok)).${bashDrv.ok}.outputs.out.path}/bin/bash" else "bash";
+      tmp = head (lines (procRun { prog = "mktemp"; args = [ "-d" "${let t = getEnv "TMPDIR"; in if t == "" then "/tmp" else t}/nix-shell-XXXXXX" ]; }).stdout);
+      keepVars = [ "HOME" "XDG_RUNTIME_DIR" "USER" "LOGNAME" "DISPLAY" "WAYLAND_DISPLAY" "WAYLAND_SOCKET" "PATH" "TERM" "IN_NIX_SHELL"
+        "NIX_SHELL_PRESERVE_PROMPT" "TZ" "PAGER" "NIX_BUILD_SHELL" "SHLVL" "http_proxy" "https_proxy" "ftp_proxy" "all_proxy" "no_proxy"
+        "HTTP_PROXY" "HTTPS_PROXY" "FTP_PROXY" "ALL_PROXY" "NO_PROXY" ] ++ p.keep;
+      base = (if p.pure then builtins.intersectAttrs (builtins.listToAttrs (map (k: { name = k; value = null; }) keepVars)) env0 // { __ETC_PROFILE_SOURCED = "1"; } else env0)
+        // { IN_NIX_SHELL = if p.pure then "pure" else "impure"; NIX_BUILD_TOP = tmp; TMPDIR = tmp; TEMPDIR = tmp; TMP = tmp; TEMP = tmp;
+             NIX_STORE = builtins.storeDir; NIX_BUILD_CORES = head (lines (procRun { prog = "getconf"; args = [ "_NPROCESSORS_ONLN" ]; }).stdout); };
+      sa = drv.env.__json or null;
+      asFile = if isNull sa then filter (n: elem n (filter builtins.isString (split "[ \t\n\r]+" (drv.env.passAsFile or "")))) (attrNames drv.env) else [ ]; # in the environment's order
+      fileVars = builtins.listToAttrs (builtins.genList (k: let n = elemAt asFile k; in { name = "${n}Path"; value = "${tmp}/.attr-${toString k}"; }) (length asFile));
+      drvEnv = removeAttrs drv.env (asFile ++ [ "__json" ]) // fileVars
+        // (if isNull sa then { } else { NIX_ATTRS_SH_FILE = "${tmp}/.attrs.sh"; NIX_ATTRS_JSON_FILE = "${tmp}/.attrs.json"; });
+      attrsFiles = builtins.storeAttrsFiles { json = sa; outputs = attrNames drv.outputs; };
+      rc = "_nix_shell_clean_tmpdir() { command rm -rf ${esc tmp}; };trap _nix_shell_clean_tmpdir EXIT; exitHooks+=(_nix_shell_clean_tmpdir); failureHooks+=(_nix_shell_clean_tmpdir); "
+        + (if p.pure then "" else "[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;p=$PATH; ")
+        + "unset PATH;dontAddDisableDepTrack=1;\n" + (if isNull sa then "" else elemAt attrsFiles 1)
+        + "\n[ -e $stdenv/setup ] && source $stdenv/setup; " + (if p.pure then "" else "PATH=$PATH:$p; unset p; ")
+        + "PATH=${esc (if isNull (match ".*/.*" shell) then "" else builtins.dirOf shell)}:\"$PATH\"; SHELL=${esc shell}; BASH=${esc shell}; set +e; "
+        + "[ -n \"$PS1\" -a -z \"$NIX_SHELL_PRESERVE_PROMPT\" ] && PS1='\\n\\[\\033[1;32m\\][nix-shell:\\w]\\$\\[\\033[0m\\] '; "
+        + "if [ \"$(type -t runHook)\" = function ]; then runHook shellHook; fi; unset NIX_ENFORCE_PURITY; shopt -u nullglob; unset TZ; "
+        + (let tz = getEnv "TZ"; in if tz == "" then "" else "export TZ=${esc tz}; ") + "shopt -s execfail;" + p.command;
+      writes = seqAll ([ (fsWrite { path = "${tmp}/rc"; text = rc; }) ]
+        ++ builtins.genList (k: fsWrite { path = "${tmp}/.attr-${toString k}"; text = drv.env.${elemAt asFile k}; }) (length asFile)
+        ++ (if isNull sa then [ ] else [ (fsWrite { path = "${tmp}/.attrs.sh"; text = elemAt attrsFiles 1; }) (fsWrite { path = "${tmp}/.attrs.json"; text = elemAt attrsFiles 0; }) ]));
+    in
+    seq drvPath (seq (if bashDrv ? err then note "${bashDrv.err}uses bash from your environment\n" null else null) (seq built
+      (if p.dryRun then "" else seq writes
+        (procExec { prog = shell; args = (if p.interactive then [ "--rcfile" ] else [ ]) ++ [ "${tmp}/rc" ]; env = base // drvEnv; }))));
+
   # -- run, shell: a program from the store, its environment as Nix's MixEnvironment makes it --------------------------
   # Nix's setEnviron: the environment cleared but for -k's (with -i), -s's set, -u's unset; its two checks, which Nix
   # makes once the installables are built
@@ -1949,6 +2063,7 @@ let
 in
 if head args == "__collect-garbage" then collectGarbage (tail args)
 else if head args == "__env" then nixEnv (tail args)
+else if head args == "__shell" then nixShell (tail args)
 else if head args == "__buildenv" then buildEnv
 else if head args == "__prefetch-url" then prefetchUrl (tail args) else
 command line.cmd line.rest
