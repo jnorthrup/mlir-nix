@@ -6,14 +6,30 @@
 //
 // confix_scan_nix reads and writes the record of Confix.td's confix.bands (the caller owns it): src, n, start, rooted,
 // span, kind, stmts, ends, rows, nends, rowCap, endCap.  It returns 0 when the source balances, 1 when it does not, 2
-// when the room ran out (the caller doubles the arrays and scans again, as confix.scan's YAML retry on Room).  The band
-// columns are written as the scan meets delimiters: span is open << 32 | close (TwInt), kind the BandKind byte, stmts
-// first << 32 | count into ends.  The open bands, their owed semicolons and the pending ends are the state struct's
-// stacks (the C++ Layers); the arrays are sized for the text (a band, a state or an end needs at least one byte).
+// when the room ran out (the caller doubles the arrays and scans again, as confix.scan's YAML retry on Room).
+//
+// The band columns are a FILL: four lanes (open, kind, stmts, close) made in the entry block, one row appended when a
+// band opens, its kind beside it, and the row's stmts and close anchored when it closes (a cell is 0 until then, and a
+// band that never closes keeps 0, as the record did).  The statement ends are a lane too: a band's pending ends are a
+// slice of the pending series drained into it when the band closes (trikeshed.slice + drain, the fill-drain pair).
+// Nothing is sized while the scan runs: the room is checked once, at the end, before the lanes are drained into the
+// caller's arrays (span is one series: open << 32 | close, a projection of the two columns).  The open bands, their
+// owed semicolons and the pending ends are the state struct's stacks (the C++ Layers), the caller's scratch.
 //
 // Lowered at build time by lib/CMakeLists.txt's mlnix_lower_trikeshed (the stock buffer pipeline, its cf loops lifted to
 // scf first) and linked into NixFrontend; the C++ bridge (lib/Frontend/Confix.cpp) sizes the Bands and adopts the rows.
 
+!d = !llvm.struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>
+// the band columns while they are filled: open, kind, stmts, close; one column of them; the statement ends
+!rows = !trikeshed.lane<i64, i8, i64, i64>
+!l64 = !trikeshed.lane<i64>
+!l8 = !trikeshed.lane<i8>
+!l32 = !trikeshed.lane<i32>
+!s32 = !trikeshed.series<i32>
+!s64 = !trikeshed.series<i64>
+!m64 = memref<?xi64, strided<[1], offset: ?>>
+!m32 = memref<?xi32, strided<[1], offset: ?>>
+!m8 = memref<?xi8, strided<[1], offset: ?>>
 !rec = !llvm.struct<(ptr, i64, i64, i64, ptr, ptr, ptr, ptr, i64, i64, i64, i64, ptr, ptr, ptr)>
 !stt = !llvm.struct<(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)>
 
@@ -73,6 +89,18 @@ func.func private @nx_s32(%p: !llvm.ptr, %i: i64, %v: i32) {
   %q = llvm.getelementptr %p[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i32
   llvm.store %v, %q : i32, !llvm.ptr
   llvm.return
+}
+// the memref descriptor of n elements at p: the caller's arrays, seen as the series the drains write
+func.func private @cfx_desc(%p: !llvm.ptr, %n: i64) -> !d {
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %u = llvm.mlir.undef : !d
+  %a = llvm.insertvalue %p, %u[0] : !d
+  %b = llvm.insertvalue %p, %a[1] : !d
+  %c = llvm.insertvalue %c0, %b[2] : !d
+  %e = llvm.insertvalue %n, %c[3, 0] : !d
+  %f = llvm.insertvalue %c1, %e[4, 0] : !d
+  llvm.return %f : !d
 }
 
 // the byte at i, 0 past the end (lex::Rules::at)
@@ -275,40 +303,22 @@ func.func private @nx_push(%s: !llvm.ptr, %v: i64) {
 }
 // (the helpers below name the state fields by their index: 2 sp, 3 lp, 4 np, 5 owedRoot, 6 r, 7 e, 9 rowCap,
 //  10 endCap, 11 rooted, 14 stack, 15 pend, 16 span, 17 kind, 18 stmts, 19 ends)
-func.func private @nx_open(%s: !llvm.ptr, %k: i64, %at: i64) -> i32 {
+// a band opens at `at`: its row is appended (open, kind, no stmts, no close), and it goes on the stack with its owed
+// semicolons and where its ends begin
+func.func private @nx_open(%s: !llvm.ptr, %k: i64, %at: i64, %rows: !rows) {
   %c2 = arith.constant 2 : i64
   %c3 = arith.constant 3 : i64
   %c4 = arith.constant 4 : i64
-  %c6 = arith.constant 6 : i64
-  %c9 = arith.constant 9 : i64
   %c14 = arith.constant 14 : i64
-  %c16 = arith.constant 16 : i64
-  %c17 = arith.constant 17 : i64
-  %c18 = arith.constant 18 : i64
-  %c32 = arith.constant 32 : i64
   %one = arith.constant 1 : i64
   %z = arith.constant 0 : i64
-  %two32 = arith.constant 2 : i32
-  %z32 = arith.constant 0 : i32
-  %r = func.call @nx_rd(%s, %c6) : (!llvm.ptr, i64) -> i64
-  %cap = func.call @nx_rd(%s, %c9) : (!llvm.ptr, i64) -> i64
-  %full = arith.cmpi uge, %r, %cap : i64
-  cf.cond_br %full, ^room, ^body
-^room:
-  llvm.return %two32 : i32
-^body:
-  %span = func.call @nx_rp(%s, %c16) : (!llvm.ptr, i64) -> !llvm.ptr
-  %sh = arith.shli %at, %c32 : i64
-  func.call @nx_s64(%span, %r, %sh) : (!llvm.ptr, i64, i64) -> ()
-  %kind = func.call @nx_rp(%s, %c17) : (!llvm.ptr, i64) -> !llvm.ptr
   %k8 = arith.trunci %k : i64 to i8
-  func.call @nx_s8(%kind, %r, %k8) : (!llvm.ptr, i64, i8) -> ()
-  %stmts = func.call @nx_rp(%s, %c18) : (!llvm.ptr, i64) -> !llvm.ptr
-  func.call @nx_s64(%stmts, %r, %z) : (!llvm.ptr, i64, i64) -> ()
+  %r = trikeshed.append %rows, %at, %k8, %z, %z : !rows, i64, i8, i64, i64 -> index
+  %ri = arith.index_cast %r : index to i64
   %lp = func.call @nx_rd(%s, %c3) : (!llvm.ptr, i64) -> i64
   %stack = func.call @nx_rp(%s, %c14) : (!llvm.ptr, i64) -> !llvm.ptr
   %b = arith.muli %lp, %c3 : i64
-  func.call @nx_s64(%stack, %b, %r) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_s64(%stack, %b, %ri) : (!llvm.ptr, i64, i64) -> ()
   %b1 = arith.addi %b, %one : i64
   func.call @nx_s64(%stack, %b1, %z) : (!llvm.ptr, i64, i64) -> ()
   %np = func.call @nx_rd(%s, %c4) : (!llvm.ptr, i64) -> i64
@@ -316,29 +326,24 @@ func.func private @nx_open(%s: !llvm.ptr, %k: i64, %at: i64) -> i32 {
   func.call @nx_s64(%stack, %b2, %np) : (!llvm.ptr, i64, i64) -> ()
   %lp1 = arith.addi %lp, %one : i64
   func.call @nx_wr(%s, %c3, %lp1) : (!llvm.ptr, i64, i64) -> ()
-  %r1 = arith.addi %r, %one : i64
-  func.call @nx_wr(%s, %c6, %r1) : (!llvm.ptr, i64, i64) -> ()
-  llvm.return %z32 : i32
+  llvm.return
 }
-func.func private @nx_close(%s: !llvm.ptr, %a: i64, %b: i64, %at: i64) -> i32 {
+// the innermost band closes at `at` (its kind must be `a` or `b`): its close and its stmts are anchored in its row and
+// its pending ends are drained into the ends lane.  0 closed, 1 nothing to close or the wrong kind.
+func.func private @nx_close(%s: !llvm.ptr, %a: i64, %b: i64, %at: i64, %rows: !rows, %ends: !l32, %pendS: !s32, %ebase: i64) -> i32 {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
   %c2 = arith.constant 2 : i64
   %c3 = arith.constant 3 : i64
   %c4 = arith.constant 4 : i64
-  %c7 = arith.constant 7 : i64
-  %c10 = arith.constant 10 : i64
   %c11 = arith.constant 11 : i64
   %c14 = arith.constant 14 : i64
-  %c15 = arith.constant 15 : i64
-  %c16 = arith.constant 16 : i64
-  %c17 = arith.constant 17 : i64
-  %c18 = arith.constant 18 : i64
-  %c19 = arith.constant 19 : i64
   %c32 = arith.constant 32 : i64
   %one32 = arith.constant 1 : i32
-  %two32 = arith.constant 2 : i32
   %z32 = arith.constant 0 : i32
+  %i1 = arith.constant 1 : index
+  %i2 = arith.constant 2 : index
+  %i3 = arith.constant 3 : index
   %lp = func.call @nx_rd(%s, %c3) : (!llvm.ptr, i64) -> i64
   %empty = arith.cmpi eq, %lp, %c0 : i64
   cf.cond_br %empty, ^fail, ^body
@@ -349,8 +354,9 @@ func.func private @nx_close(%s: !llvm.ptr, %a: i64, %b: i64, %at: i64) -> i32 {
   %stack = func.call @nx_rp(%s, %c14) : (!llvm.ptr, i64) -> !llvm.ptr
   %b0 = arith.muli %top, %c3 : i64
   %row = func.call @nx_a64(%stack, %b0) : (!llvm.ptr, i64) -> i64
-  %kind = func.call @nx_rp(%s, %c17) : (!llvm.ptr, i64) -> !llvm.ptr
-  %k8 = func.call @nx_a8(%kind, %row) : (!llvm.ptr, i64) -> i8
+  %rowi = arith.index_cast %row : i64 to index
+  %kcol = trikeshed.take %rows[%i1] : !rows -> !l8
+  %k8 = trikeshed.at %kcol[%rowi] : !l8, index -> i8
   %k = arith.extui %k8 : i8 to i64
   %isa = arith.cmpi eq, %k, %a : i64
   %isb = arith.cmpi eq, %k, %b : i64
@@ -361,44 +367,30 @@ func.func private @nx_close(%s: !llvm.ptr, %a: i64, %b: i64, %at: i64) -> i32 {
   %b2 = arith.addi %b0, %c2 : i64
   %from = func.call @nx_a64(%stack, %b2) : (!llvm.ptr, i64) -> i64
   %count = arith.subi %np, %from : i64
-  %e = func.call @nx_rd(%s, %c7) : (!llvm.ptr, i64) -> i64
-  %ecap = func.call @nx_rd(%s, %c10) : (!llvm.ptr, i64) -> i64
-  %need = arith.addi %e, %count : i64
-  %over = arith.cmpi ugt, %need, %ecap : i64
-  cf.cond_br %over, ^room, ^write
-^room:
-  llvm.return %two32 : i32
-^write:
-  func.call @nx_wr(%s, %c3, %top) : (!llvm.ptr, i64, i64) -> ()
-  %span = func.call @nx_rp(%s, %c16) : (!llvm.ptr, i64) -> !llvm.ptr
-  %old = func.call @nx_a64(%span, %row) : (!llvm.ptr, i64) -> i64
-  %open = arith.shrui %old, %c32 : i64
-  %sh = arith.shli %open, %c32 : i64
-  %new = arith.ori %sh, %at : i64
-  func.call @nx_s64(%span, %row, %new) : (!llvm.ptr, i64, i64) -> ()
-  %stmts = func.call @nx_rp(%s, %c18) : (!llvm.ptr, i64) -> !llvm.ptr
-  %esh = arith.shli %e, %c32 : i64
+  %ccol = trikeshed.take %rows[%i3] : !rows -> !l64
+  %cl = trikeshed.anchor %ccol[%rowi] : !l64 -> i64 {
+  ^bb0:
+    trikeshed.yield %at : i64
+  }
+  %esz = trikeshed.size %ends : !l32
+  %eszl = arith.index_cast %esz : index to i64
+  %eszi = arith.addi %ebase, %eszl : i64
+  %esh = arith.shli %eszi, %c32 : i64
   %stv = arith.ori %esh, %count : i64
-  func.call @nx_s64(%stmts, %row, %stv) : (!llvm.ptr, i64, i64) -> ()
-  cf.br ^copy(%from, %e : i64, i64)
-^copy(%j: i64, %w: i64):
-  %done = arith.cmpi uge, %j, %np : i64
-  cf.cond_br %done, ^copied, ^cbody
-^cbody:
-  %pend = func.call @nx_rp(%s, %c15) : (!llvm.ptr, i64) -> !llvm.ptr
-  %v = func.call @nx_a64(%pend, %j) : (!llvm.ptr, i64) -> i64
-  %v32 = arith.trunci %v : i64 to i32
-  %ends = func.call @nx_rp(%s, %c19) : (!llvm.ptr, i64) -> !llvm.ptr
-  func.call @nx_s32(%ends, %w, %v32) : (!llvm.ptr, i64, i32) -> ()
-  %j1 = arith.addi %j, %c1 : i64
-  %w1 = arith.addi %w, %c1 : i64
-  cf.br ^copy(%j1, %w1 : i64, i64)
-^copied:
-  func.call @nx_wr(%s, %c7, %need) : (!llvm.ptr, i64, i64) -> ()
+  %scol = trikeshed.take %rows[%i2] : !rows -> !l64
+  %st = trikeshed.anchor %scol[%rowi] : !l64 -> i64 {
+  ^bb0:
+    trikeshed.yield %stv : i64
+  }
+  %fromi = arith.index_cast %from : i64 to index
+  %counti = arith.index_cast %count : i64 to index
+  %mine = trikeshed.slice %pendS[%fromi, %counti] : !s32 -> !s32
+  %e = trikeshed.drain %mine, %ends : !s32, !l32 -> index
+  func.call @nx_wr(%s, %c3, %top) : (!llvm.ptr, i64, i64) -> ()
   func.call @nx_wr(%s, %c4, %from) : (!llvm.ptr, i64, i64) -> ()
   %rooted = func.call @nx_rd(%s, %c11) : (!llvm.ptr, i64) -> i64
-  %isr = arith.cmpi ne, %rooted, %c0 : i64
   %bal = arith.cmpi eq, %top, %c0 : i64
+  %isr = arith.cmpi ne, %rooted, %c0 : i64
   %set = arith.andi %isr, %bal : i1
   cf.cond_br %set, ^setstop, ^ok
 ^setstop:
@@ -466,7 +458,8 @@ func.func private @nx_semi(%s: !llvm.ptr, %at: i64) {
 ^pend:
   %np = func.call @nx_rd(%s, %c4) : (!llvm.ptr, i64) -> i64
   %pend = func.call @nx_rp(%s, %c15) : (!llvm.ptr, i64) -> !llvm.ptr
-  func.call @nx_s64(%pend, %np, %at) : (!llvm.ptr, i64, i64) -> ()
+  %at32 = arith.trunci %at : i64 to i32
+  func.call @nx_s32(%pend, %np, %at32) : (!llvm.ptr, i64, i32) -> ()
   %np1 = arith.addi %np, %c1 : i64
   func.call @nx_wr(%s, %c4, %np1) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^ret
@@ -486,7 +479,8 @@ func.func private @nx_comma(%s: !llvm.ptr, %at: i64) {
 ^pend:
   %np = func.call @nx_rd(%s, %c4) : (!llvm.ptr, i64) -> i64
   %pend = func.call @nx_rp(%s, %c15) : (!llvm.ptr, i64) -> !llvm.ptr
-  func.call @nx_s64(%pend, %np, %at) : (!llvm.ptr, i64, i64) -> ()
+  %at32 = arith.trunci %at : i64 to i32
+  func.call @nx_s32(%pend, %np, %at32) : (!llvm.ptr, i64, i32) -> ()
   %np1 = arith.addi %np, %c1 : i64
   func.call @nx_wr(%s, %c4, %np1) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^ret
@@ -495,7 +489,7 @@ func.func private @nx_comma(%s: !llvm.ptr, %at: i64) {
 }
 // an identifier [i, i+len): with/assert owe their band's next semicolon; let opens a band (unless a '{' follows)
 // that its in closes (Scanner::word)
-func.func private @nx_word(%s: !llvm.ptr, %i: i64, %len: i64) -> i32 {
+func.func private @nx_word(%s: !llvm.ptr, %i: i64, %len: i64, %rows: !rows, %ends: !l32, %pendS: !s32, %ebase: i64) -> i32 {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
   %c2 = arith.constant 2 : i64
@@ -604,10 +598,10 @@ func.func private @nx_word(%s: !llvm.ptr, %i: i64, %len: i64) -> i32 {
   %nb = arith.xori %bn, %true : i1
   cf.cond_br %nb, ^letopen, ^ok
 ^letopen:
-  %st1 = func.call @nx_open(%s, %c108, %i) : (!llvm.ptr, i64, i64) -> i32
-  cf.br ^ret(%st1 : i32)
+  func.call @nx_open(%s, %c108, %i, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^ok
 ^in:
-  %st2 = func.call @nx_close(%s, %c108, %c108, %i) : (!llvm.ptr, i64, i64, i64) -> i32
+  %st2 = func.call @nx_close(%s, %c108, %c108, %i, %rows, %ends, %pendS, %ebase) : (!llvm.ptr, i64, i64, i64, !rows, !l32, !s32, i64) -> i32
   cf.br ^ret(%st2 : i32)
 ^ok:
   cf.br ^ret(%z32 : i32)
@@ -656,40 +650,30 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %f11 = llvm.getelementptr %rec[0, 11] : (!llvm.ptr) -> !llvm.ptr, !rec
   %endcap0 = llvm.load %f11 : !llvm.ptr -> i64
   %s = llvm.alloca %c1 x !stt : (i64) -> !llvm.ptr
-  %c1001 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1001, %start0) : (!llvm.ptr, i64, i64) -> ()
-  %c1002 = arith.constant 1 : i64
-  func.call @nx_wr(%s, %c1002, %n0) : (!llvm.ptr, i64, i64) -> ()
-  %c1003 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1003, %c1) : (!llvm.ptr, i64, i64) -> ()
-  %c1004 = arith.constant 3 : i64
-  func.call @nx_wr(%s, %c1004, %c0) : (!llvm.ptr, i64, i64) -> ()
-  %c1005 = arith.constant 4 : i64
-  func.call @nx_wr(%s, %c1005, %c0) : (!llvm.ptr, i64, i64) -> ()
-  %c1006 = arith.constant 5 : i64
-  func.call @nx_wr(%s, %c1006, %c0) : (!llvm.ptr, i64, i64) -> ()
-  %c1007 = arith.constant 6 : i64
-  func.call @nx_wr(%s, %c1007, %rows0) : (!llvm.ptr, i64, i64) -> ()
-  %c1008 = arith.constant 7 : i64
-  func.call @nx_wr(%s, %c1008, %nends0) : (!llvm.ptr, i64, i64) -> ()
+  // the fill: the band columns and the statement ends, sized by nothing (the room is checked once, at the drain)
+  %rows = trikeshed.lane : !rows
+  %ends = trikeshed.lane : !l32
+  // the caller's columns as the series the drains write, and the pending ends as n + 1 i32 slots
+  %spand = func.call @cfx_desc(%span0, %rowcap0) : (!llvm.ptr, i64) -> !d
+  %spanm = builtin.unrealized_conversion_cast %spand : !d to !m64
+  %kindd = func.call @cfx_desc(%kind0, %rowcap0) : (!llvm.ptr, i64) -> !d
+  %kindm = builtin.unrealized_conversion_cast %kindd : !d to !m8
+  %stmtsd = func.call @cfx_desc(%stmts0, %rowcap0) : (!llvm.ptr, i64) -> !d
+  %stmtsm = builtin.unrealized_conversion_cast %stmtsd : !d to !m64
+  %endsd = func.call @cfx_desc(%ends0, %endcap0) : (!llvm.ptr, i64) -> !d
+  %endsm = builtin.unrealized_conversion_cast %endsd : !d to !m32
+  func.call @nx_wr(%s, %c0, %start0) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c1, %n0) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c2, %c1) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c3, %c0) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c4, %c0) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c5, %c0) : (!llvm.ptr, i64, i64) -> ()
   %c1009 = arith.constant 8 : i64
   func.call @nx_wr(%s, %c1009, %n0) : (!llvm.ptr, i64, i64) -> ()
-  %c1010 = arith.constant 9 : i64
-  func.call @nx_wr(%s, %c1010, %rowcap0) : (!llvm.ptr, i64, i64) -> ()
-  %c1011 = arith.constant 10 : i64
-  func.call @nx_wr(%s, %c1011, %endcap0) : (!llvm.ptr, i64, i64) -> ()
   %c1012 = arith.constant 11 : i64
   func.call @nx_wr(%s, %c1012, %rooted0) : (!llvm.ptr, i64, i64) -> ()
   %c1013 = arith.constant 12 : i64
   func.call @nx_wp(%s, %c1013, %src0) : (!llvm.ptr, i64, !llvm.ptr) -> ()
-  %c1014 = arith.constant 16 : i64
-  func.call @nx_wp(%s, %c1014, %span0) : (!llvm.ptr, i64, !llvm.ptr) -> ()
-  %c1015 = arith.constant 17 : i64
-  func.call @nx_wp(%s, %c1015, %kind0) : (!llvm.ptr, i64, !llvm.ptr) -> ()
-  %c1016 = arith.constant 18 : i64
-  func.call @nx_wp(%s, %c1016, %stmts0) : (!llvm.ptr, i64, !llvm.ptr) -> ()
-  %c1017 = arith.constant 19 : i64
-  func.call @nx_wp(%s, %c1017, %ends0) : (!llvm.ptr, i64, !llvm.ptr) -> ()
   // the state stack (n + 1 bytes), the band stack (3 (n + 1) words) and the pending ends (n + 1 words): the caller's
   // scratch (rec fields 12-14, kept between scans), not allocated here: a lazy rooted scan of a band ran per band met,
   // and allocating 33 bytes a byte of the WHOLE source each time was an mmap, a munmap and their faults on Linux (B69)
@@ -709,37 +693,117 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %pend64 = llvm.ptrtoint %pendp : !llvm.ptr to i64
   %c1020 = arith.constant 15 : i64
   func.call @nx_wr(%s, %c1020, %pend64) : (!llvm.ptr, i64, i64) -> ()
+  %pendd = func.call @cfx_desc(%pendp, %n1) : (!llvm.ptr, i64) -> !d
+  %pendm = builtin.unrealized_conversion_cast %pendd : !d to !m32
+  %pendS = trikeshed.text %pendm : !m32 -> !s32
   func.call @nx_s8(%stp, %c0, %z8) : (!llvm.ptr, i64, i8) -> ()
+  %i0 = arith.constant 0 : index
+  %i1 = arith.constant 1 : index
+  %i2 = arith.constant 2 : index
+  %i3 = arith.constant 3 : index
+  %c1080 = arith.constant 32 : i8
+  %c1082 = arith.constant 9 : i8
+  %c1084 = arith.constant 13 : i8
+  %c1086 = arith.constant 10 : i8
+  %c1091 = arith.constant 35 : i8
+  %c1093 = arith.constant 40 : i8
+  %c1095 = arith.constant 41 : i8
+  %c1097 = arith.constant 91 : i8
+  %c1099 = arith.constant 93 : i8
+  %c1101 = arith.constant 123 : i8
+  %c1103 = arith.constant 125 : i8
+  %c1105 = arith.constant 34 : i8
+  %c1107 = arith.constant 36 : i8
+  %c1109 = arith.constant 39 : i8
+  %c1111 = arith.constant 59 : i8
+  %c1113 = arith.constant 44 : i8
+  %c1115 = arith.constant 64 : i8
+  %c1117 = arith.constant 63 : i8
+  %c1119 = arith.constant 42 : i8
+  %c1121 = arith.constant 61 : i8
+  %c1123 = arith.constant 58 : i8
+  %c1125 = arith.constant 33 : i8
+  %c1127 = arith.constant 38 : i8
+  %c1129 = arith.constant 124 : i8
+  %c1131 = arith.constant 62 : i8
+  %c1141 = arith.constant 60 : i8
+  %c1143 = arith.constant 46 : i8
+  %c1145 = arith.constant 45 : i8
+  %c1147 = arith.constant 43 : i8
+  %c1153 = arith.constant 47 : i8
+  %c1155 = arith.constant 126 : i8
+  %c1164 = arith.constant 40 : i64
+  %c1179 = arith.constant 91 : i64
+  %c1194 = arith.constant 123 : i64
+  %c1211 = arith.constant 36 : i64
+  %c1227 = arith.constant 34 : i64
+  %c1350 = arith.constant 10 : i64
+  %c1357 = arith.constant 33 : i64
+  %c1361 = arith.constant 35 : i64
+  %c1365 = arith.constant 37 : i64
+  %c1367 = arith.constant 38 : i64
+  %c1369 = arith.constant 39 : i64
+  %c1470 = arith.constant 92 : i8
   cf.br ^main
 ^ok:
-  %rO = func.call @nx_finish(%s, %rec, %z32) : (!llvm.ptr, !llvm.ptr, i32) -> i32
-  llvm.return %rO : i32
+  cf.br ^fin(%z32 : i32)
 ^bad:
-  %rB = func.call @nx_finish(%s, %rec, %o32) : (!llvm.ptr, !llvm.ptr, i32) -> i32
-  llvm.return %rB : i32
+  cf.br ^fin(%o32 : i32)
 ^room:
-  %rR = func.call @nx_finish(%s, %rec, %t32) : (!llvm.ptr, !llvm.ptr, i32) -> i32
-  llvm.return %rR : i32
+  %rR = func.call @nx_finish(%rec, %t32, %rows0, %nends0) : (!llvm.ptr, i32, i64, i64) -> i32
+  func.return %rR : i32
+^fin(%code: i32):
+  %nrows = trikeshed.size %rows : !rows
+  %nrowsi = arith.index_cast %nrows : index to i64
+  %nrO = arith.addi %rows0, %nrowsi : i64
+  %overR = arith.cmpi ugt, %nrO, %rowcap0 : i64
+  %nends = trikeshed.size %ends : !l32
+  %nendsi = arith.index_cast %nends : index to i64
+  %neO = arith.addi %nends0, %nendsi : i64
+  %overE = arith.cmpi ugt, %neO, %endcap0 : i64
+  %over = arith.ori %overR, %overE : i1
+  cf.cond_br %over, ^room, ^drain
+^drain:
+  // span is one series: the row's open in the high half, its close (0 until it closed) in the low
+  %opens = trikeshed.take %rows[%i0] : !rows -> !l64
+  %closes = trikeshed.take %rows[%i3] : !rows -> !l64
+  %spans = trikeshed.series %nrows : !s64 {
+  ^bb0(%k: index):
+    %o = trikeshed.at %opens[%k] : !l64, index -> i64
+    %cl = trikeshed.at %closes[%k] : !l64, index -> i64
+    %sh = arith.shli %o, %c32 : i64
+    %v = arith.ori %sh, %cl : i64
+    trikeshed.yield %v : i64
+  }
+  %r0i = arith.index_cast %rows0 : i64 to index
+  %spanv = memref.subview %spanm[%r0i] [%nrows] [1] : !m64 to !m64
+  %x = trikeshed.drain %spans, %spanv : !s64, !m64 -> index
+  %kinds = trikeshed.take %rows[%i1] : !rows -> !l8
+  %kindv = memref.subview %kindm[%r0i] [%nrows] [1] : !m8 to !m8
+  %y = trikeshed.drain %kinds, %kindv : !l8, !m8 -> index
+  %stmtsc = trikeshed.take %rows[%i2] : !rows -> !l64
+  %stmtsv = memref.subview %stmtsm[%r0i] [%nrows] [1] : !m64 to !m64
+  %z = trikeshed.drain %stmtsc, %stmtsv : !l64, !m64 -> index
+  %e0i = arith.index_cast %nends0 : i64 to index
+  %endsv = memref.subview %endsm[%e0i] [%nends] [1] : !m32 to !m32
+  %w = trikeshed.drain %ends, %endsv : !l32, !m32 -> index
+  %rD = func.call @nx_finish(%rec, %code, %nrO, %neO) : (!llvm.ptr, i32, i64, i64) -> i32
+  func.return %rD : i32
 ^main:
-  %c1021 = arith.constant 0 : i64
-  %v1022 = func.call @nx_rd(%s, %c1021) : (!llvm.ptr, i64) -> i64
-  %c1023 = arith.constant 1 : i64
-  %v1024 = func.call @nx_rd(%s, %c1023) : (!llvm.ptr, i64) -> i64
+  %v1022 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
+  %v1024 = func.call @nx_rd(%s, %c1) : (!llvm.ptr, i64) -> i64
   %v1025 = arith.cmpi uge, %v1022, %v1024 : i64
   %v1026 = arith.cmpi ult, %v1024, %n0 : i64
   %v1027 = arith.andi %v1025, %v1026 : i1
   cf.cond_br %v1027, ^ok, ^main2
 ^main2:
-  %c1028 = arith.constant 0 : i64
-  %v1029 = func.call @nx_rd(%s, %c1028) : (!llvm.ptr, i64) -> i64
+  %v1029 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
   %v1030 = arith.cmpi uge, %v1029, %n0 : i64
   cf.cond_br %v1030, ^atend, ^dispatch
 ^dispatch:
-  %c1031 = arith.constant 2 : i64
-  %v1032 = func.call @nx_rd(%s, %c1031) : (!llvm.ptr, i64) -> i64
+  %v1032 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1033 = arith.subi %v1032, %c1 : i64
-  %c1034 = arith.constant 13 : i64
-  %v1035 = func.call @nx_rp(%s, %c1034) : (!llvm.ptr, i64) -> !llvm.ptr
+  %v1035 = func.call @nx_rp(%s, %c1018) : (!llvm.ptr, i64) -> !llvm.ptr
   %v1036 = func.call @nx_a8(%v1035, %v1033) : (!llvm.ptr, i64) -> i8
   %v1037 = arith.extui %v1036 : i8 to i64
   %v1038 = arith.cmpi eq, %v1037, %c2 : i64
@@ -753,134 +817,98 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
 ^b2:
   cf.cond_br %v1042, ^inpath, ^deflt
 ^atend:
-  %c1043 = arith.constant 2 : i64
-  %v1044 = func.call @nx_rd(%s, %c1043) : (!llvm.ptr, i64) -> i64
+  %v1044 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1045 = arith.subi %v1044, %c1 : i64
-  %c1046 = arith.constant 13 : i64
-  %v1047 = func.call @nx_rp(%s, %c1046) : (!llvm.ptr, i64) -> !llvm.ptr
+  %v1047 = func.call @nx_rp(%s, %c1018) : (!llvm.ptr, i64) -> !llvm.ptr
   %v1048 = func.call @nx_a8(%v1047, %v1045) : (!llvm.ptr, i64) -> i8
   %v1049 = arith.extui %v1048 : i8 to i64
   %v1050 = arith.cmpi eq, %v1049, %c4 : i64
   cf.cond_br %v1050, ^atend_pop, ^atend2
 ^atend_pop:
-  %c1051 = arith.constant 2 : i64
-  %v1052 = func.call @nx_rd(%s, %c1051) : (!llvm.ptr, i64) -> i64
+  %v1052 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1053 = arith.subi %v1052, %c1 : i64
-  %c1054 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1054, %v1053) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c2, %v1053) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 ^atend2:
-  %c1055 = arith.constant 2 : i64
-  %v1056 = func.call @nx_rd(%s, %c1055) : (!llvm.ptr, i64) -> i64
+  %v1056 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1057 = arith.subi %v1056, %c1 : i64
-  %c1058 = arith.constant 13 : i64
-  %v1059 = func.call @nx_rp(%s, %c1058) : (!llvm.ptr, i64) -> !llvm.ptr
+  %v1059 = func.call @nx_rp(%s, %c1018) : (!llvm.ptr, i64) -> !llvm.ptr
   %v1060 = func.call @nx_a8(%v1059, %v1057) : (!llvm.ptr, i64) -> i8
   %v1061 = arith.extui %v1060 : i8 to i64
   %v1062 = arith.cmpi eq, %v1061, %c5 : i64
   cf.cond_br %v1062, ^bad, ^final
 ^final:
-  %c1063 = arith.constant 2 : i64
-  %v1064 = func.call @nx_rd(%s, %c1063) : (!llvm.ptr, i64) -> i64
-  %c1065 = arith.constant 3 : i64
-  %v1066 = func.call @nx_rd(%s, %c1065) : (!llvm.ptr, i64) -> i64
+  %v1064 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
+  %v1066 = func.call @nx_rd(%s, %c3) : (!llvm.ptr, i64) -> i64
   %v1067 = arith.cmpi eq, %v1064, %c1 : i64
   %v1068 = arith.cmpi eq, %v1066, %c0 : i64
   %v1069 = arith.andi %v1067, %v1068 : i1
   cf.cond_br %v1069, ^ok, ^bad
 ^deflt:
-  %c1070 = arith.constant 0 : i64
-  %v1071 = func.call @nx_rd(%s, %c1070) : (!llvm.ptr, i64) -> i64
-  %c1072 = arith.constant 1 : i64
-  %v1073 = func.call @nx_rd(%s, %c1072) : (!llvm.ptr, i64) -> i64
+  %v1071 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
+  %v1073 = func.call @nx_rd(%s, %c1) : (!llvm.ptr, i64) -> i64
   %v1074 = arith.cmpi uge, %v1071, %v1073 : i64
   cf.cond_br %v1074, ^main, ^d_body
 ^d_body:
-  %c1075 = arith.constant 0 : i64
-  %v1076 = func.call @nx_rd(%s, %c1075) : (!llvm.ptr, i64) -> i64
+  %v1076 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
   %v1077 = func.call @nx_at(%src0, %n0, %v1076) : (!llvm.ptr, i64, i64) -> i8
   %t1078 = llvm.mlir.addressof @nx_idstart : !llvm.ptr
   %v1079 = func.call @nx_cls(%t1078, %v1077) : (!llvm.ptr, i8) -> i1
   cf.cond_br %v1079, ^d_id, ^d_sw
 ^d_sw:
-  %c1080 = arith.constant 32 : i8
   %v1081 = arith.cmpi eq, %v1077, %c1080 : i8
-  %c1082 = arith.constant 9 : i8
   %v1083 = arith.cmpi eq, %v1077, %c1082 : i8
-  %c1084 = arith.constant 13 : i8
   %v1085 = arith.cmpi eq, %v1077, %c1084 : i8
-  %c1086 = arith.constant 10 : i8
   %v1087 = arith.cmpi eq, %v1077, %c1086 : i8
   %v1088 = arith.ori %v1081, %v1083 : i1
   %v1089 = arith.ori %v1088, %v1085 : i1
   %v1090 = arith.ori %v1089, %v1087 : i1
   cf.cond_br %v1090, ^d_ws, ^b3
 ^b3:
-  %c1091 = arith.constant 35 : i8
   %v1092 = arith.cmpi eq, %v1077, %c1091 : i8
   cf.cond_br %v1092, ^d_hash, ^b4
 ^b4:
-  %c1093 = arith.constant 40 : i8
   %v1094 = arith.cmpi eq, %v1077, %c1093 : i8
   cf.cond_br %v1094, ^d_lparen, ^b5
 ^b5:
-  %c1095 = arith.constant 41 : i8
   %v1096 = arith.cmpi eq, %v1077, %c1095 : i8
   cf.cond_br %v1096, ^d_rparen, ^b6
 ^b6:
-  %c1097 = arith.constant 91 : i8
   %v1098 = arith.cmpi eq, %v1077, %c1097 : i8
   cf.cond_br %v1098, ^d_lbracket, ^b7
 ^b7:
-  %c1099 = arith.constant 93 : i8
   %v1100 = arith.cmpi eq, %v1077, %c1099 : i8
   cf.cond_br %v1100, ^d_rbracket, ^b8
 ^b8:
-  %c1101 = arith.constant 123 : i8
   %v1102 = arith.cmpi eq, %v1077, %c1101 : i8
   cf.cond_br %v1102, ^d_lbrace, ^b9
 ^b9:
-  %c1103 = arith.constant 125 : i8
   %v1104 = arith.cmpi eq, %v1077, %c1103 : i8
   cf.cond_br %v1104, ^d_rbrace, ^b10
 ^b10:
-  %c1105 = arith.constant 34 : i8
   %v1106 = arith.cmpi eq, %v1077, %c1105 : i8
   cf.cond_br %v1106, ^d_dquote, ^b11
 ^b11:
-  %c1107 = arith.constant 36 : i8
   %v1108 = arith.cmpi eq, %v1077, %c1107 : i8
   cf.cond_br %v1108, ^d_dollar, ^b12
 ^b12:
-  %c1109 = arith.constant 39 : i8
   %v1110 = arith.cmpi eq, %v1077, %c1109 : i8
   cf.cond_br %v1110, ^d_quote, ^b13
 ^b13:
-  %c1111 = arith.constant 59 : i8
   %v1112 = arith.cmpi eq, %v1077, %c1111 : i8
   cf.cond_br %v1112, ^d_semi, ^b14
 ^b14:
-  %c1113 = arith.constant 44 : i8
   %v1114 = arith.cmpi eq, %v1077, %c1113 : i8
   cf.cond_br %v1114, ^d_comma, ^b15
 ^b15:
-  %c1115 = arith.constant 64 : i8
   %v1116 = arith.cmpi eq, %v1077, %c1115 : i8
-  %c1117 = arith.constant 63 : i8
   %v1118 = arith.cmpi eq, %v1077, %c1117 : i8
-  %c1119 = arith.constant 42 : i8
   %v1120 = arith.cmpi eq, %v1077, %c1119 : i8
-  %c1121 = arith.constant 61 : i8
   %v1122 = arith.cmpi eq, %v1077, %c1121 : i8
-  %c1123 = arith.constant 58 : i8
   %v1124 = arith.cmpi eq, %v1077, %c1123 : i8
-  %c1125 = arith.constant 33 : i8
   %v1126 = arith.cmpi eq, %v1077, %c1125 : i8
-  %c1127 = arith.constant 38 : i8
   %v1128 = arith.cmpi eq, %v1077, %c1127 : i8
-  %c1129 = arith.constant 124 : i8
   %v1130 = arith.cmpi eq, %v1077, %c1129 : i8
-  %c1131 = arith.constant 62 : i8
   %v1132 = arith.cmpi eq, %v1077, %c1131 : i8
   %v1133 = arith.ori %v1116, %v1118 : i1
   %v1134 = arith.ori %v1133, %v1120 : i1
@@ -892,15 +920,11 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1140 = arith.ori %v1139, %v1132 : i1
   cf.cond_br %v1140, ^d_op, ^b16
 ^b16:
-  %c1141 = arith.constant 60 : i8
   %v1142 = arith.cmpi eq, %v1077, %c1141 : i8
   cf.cond_br %v1142, ^d_lt, ^b17
 ^b17:
-  %c1143 = arith.constant 46 : i8
   %v1144 = arith.cmpi eq, %v1077, %c1143 : i8
-  %c1145 = arith.constant 45 : i8
   %v1146 = arith.cmpi eq, %v1077, %c1145 : i8
-  %c1147 = arith.constant 43 : i8
   %v1148 = arith.cmpi eq, %v1077, %c1147 : i8
   %v1149 = arith.ori %v1144, %v1146 : i1
   %v1150 = arith.ori %v1149, %v1148 : i1
@@ -910,11 +934,9 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1152 = func.call @nx_cls(%t1151, %v1077) : (!llvm.ptr, i8) -> i1
   cf.cond_br %v1152, ^d_digit, ^b19
 ^b19:
-  %c1153 = arith.constant 47 : i8
   %v1154 = arith.cmpi eq, %v1077, %c1153 : i8
   cf.cond_br %v1154, ^d_slash, ^b20
 ^b20:
-  %c1155 = arith.constant 126 : i8
   %v1156 = arith.cmpi eq, %v1077, %c1155 : i8
   cf.cond_br %v1156, ^d_general, ^b21
 ^b21:
@@ -923,178 +945,120 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1157 = arith.addi %v1076, %c1 : i64
   %t1158 = llvm.mlir.addressof @nx_ws : !llvm.ptr
   %v1159 = func.call @nx_run(%src0, %n0, %v1157, %t1158) : (!llvm.ptr, i64, i64, !llvm.ptr) -> i64
-  %c1160 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1160, %v1159) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1159) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_hash:
   %v1161 = arith.addi %v1076, %c1 : i64
   %v1162 = func.call @nx_skipline(%src0, %n0, %v1161) : (!llvm.ptr, i64, i64) -> i64
-  %c1163 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1163, %v1162) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1162) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_lparen:
-  %c1164 = arith.constant 40 : i64
-  %v1165 = func.call @nx_open(%s, %c1164, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1166 = arith.constant 2 : i32
-  %v1167 = arith.cmpi eq, %v1165, %c1166 : i32
-  cf.cond_br %v1167, ^room, ^b22
+  func.call @nx_open(%s, %c1164, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b22
 ^b22:
   %v1168 = arith.addi %v1076, %c1 : i64
-  %c1169 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1169, %v1168) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1168) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_rparen:
-  %c1170 = arith.constant 40 : i64
-  %c1171 = arith.constant 40 : i64
-  %v1172 = func.call @nx_close(%s, %c1170, %c1171, %v1076) : (!llvm.ptr, i64, i64, i64) -> i32
-  %c1173 = arith.constant 1 : i32
-  %v1174 = arith.cmpi eq, %v1172, %c1173 : i32
-  cf.cond_br %v1174, ^bad, ^b23
-^b23:
-  %c1175 = arith.constant 2 : i32
-  %v1176 = arith.cmpi eq, %v1172, %c1175 : i32
-  cf.cond_br %v1176, ^room, ^b24
+  %v1172 = func.call @nx_close(%s, %c1164, %c1164, %v1076, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1174 = arith.cmpi eq, %v1172, %o32 : i32
+  cf.cond_br %v1174, ^bad, ^b24
 ^b24:
   %v1177 = arith.addi %v1076, %c1 : i64
-  %c1178 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1178, %v1177) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1177) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_lbracket:
-  %c1179 = arith.constant 91 : i64
-  %v1180 = func.call @nx_open(%s, %c1179, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1181 = arith.constant 2 : i32
-  %v1182 = arith.cmpi eq, %v1180, %c1181 : i32
-  cf.cond_br %v1182, ^room, ^b25
+  func.call @nx_open(%s, %c1179, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b25
 ^b25:
   %v1183 = arith.addi %v1076, %c1 : i64
-  %c1184 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1184, %v1183) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1183) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_rbracket:
-  %c1185 = arith.constant 91 : i64
-  %c1186 = arith.constant 91 : i64
-  %v1187 = func.call @nx_close(%s, %c1185, %c1186, %v1076) : (!llvm.ptr, i64, i64, i64) -> i32
-  %c1188 = arith.constant 1 : i32
-  %v1189 = arith.cmpi eq, %v1187, %c1188 : i32
-  cf.cond_br %v1189, ^bad, ^b26
-^b26:
-  %c1190 = arith.constant 2 : i32
-  %v1191 = arith.cmpi eq, %v1187, %c1190 : i32
-  cf.cond_br %v1191, ^room, ^b27
+  %v1187 = func.call @nx_close(%s, %c1179, %c1179, %v1076, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1189 = arith.cmpi eq, %v1187, %o32 : i32
+  cf.cond_br %v1189, ^bad, ^b27
 ^b27:
   %v1192 = arith.addi %v1076, %c1 : i64
-  %c1193 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1193, %v1192) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1192) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_lbrace:
   func.call @nx_push(%s, %c1) : (!llvm.ptr, i64) -> ()
-  %c1194 = arith.constant 123 : i64
-  %v1195 = func.call @nx_open(%s, %c1194, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1196 = arith.constant 2 : i32
-  %v1197 = arith.cmpi eq, %v1195, %c1196 : i32
-  cf.cond_br %v1197, ^room, ^b28
+  func.call @nx_open(%s, %c1194, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b28
 ^b28:
   %v1198 = arith.addi %v1076, %c1 : i64
-  %c1199 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1199, %v1198) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1198) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_rbrace:
-  %c1200 = arith.constant 2 : i64
-  %v1201 = func.call @nx_rd(%s, %c1200) : (!llvm.ptr, i64) -> i64
+  %v1201 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1202 = arith.subi %v1201, %c1 : i64
-  %c1203 = arith.constant 13 : i64
-  %v1204 = func.call @nx_rp(%s, %c1203) : (!llvm.ptr, i64) -> !llvm.ptr
+  %v1204 = func.call @nx_rp(%s, %c1018) : (!llvm.ptr, i64) -> !llvm.ptr
   %v1205 = func.call @nx_a8(%v1204, %v1202) : (!llvm.ptr, i64) -> i8
   %v1206 = arith.extui %v1205 : i8 to i64
   %v1207 = arith.cmpi ne, %v1206, %c0 : i64
   %v1208 = arith.select %v1207, %v1202, %v1201 : i64
-  %c1209 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1209, %v1208) : (!llvm.ptr, i64, i64) -> ()
-  %c1210 = arith.constant 123 : i64
-  %c1211 = arith.constant 36 : i64
-  %v1212 = func.call @nx_close(%s, %c1210, %c1211, %v1076) : (!llvm.ptr, i64, i64, i64) -> i32
-  %c1213 = arith.constant 1 : i32
-  %v1214 = arith.cmpi eq, %v1212, %c1213 : i32
-  cf.cond_br %v1214, ^bad, ^b29
-^b29:
-  %c1215 = arith.constant 2 : i32
-  %v1216 = arith.cmpi eq, %v1212, %c1215 : i32
-  cf.cond_br %v1216, ^room, ^b30
+  func.call @nx_wr(%s, %c2, %v1208) : (!llvm.ptr, i64, i64) -> ()
+  %v1212 = func.call @nx_close(%s, %c1194, %c1211, %v1076, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1214 = arith.cmpi eq, %v1212, %o32 : i32
+  cf.cond_br %v1214, ^bad, ^b30
 ^b30:
   %v1217 = arith.addi %v1076, %c1 : i64
-  %c1218 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1218, %v1217) : (!llvm.ptr, i64, i64) -> ()
-  %c1219 = arith.constant 2 : i64
-  %v1220 = func.call @nx_rd(%s, %c1219) : (!llvm.ptr, i64) -> i64
+  func.call @nx_wr(%s, %c0, %v1217) : (!llvm.ptr, i64, i64) -> ()
+  %v1220 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1221 = arith.subi %v1220, %c1 : i64
-  %c1222 = arith.constant 13 : i64
-  %v1223 = func.call @nx_rp(%s, %c1222) : (!llvm.ptr, i64) -> !llvm.ptr
+  %v1223 = func.call @nx_rp(%s, %c1018) : (!llvm.ptr, i64) -> !llvm.ptr
   %v1224 = func.call @nx_a8(%v1223, %v1221) : (!llvm.ptr, i64) -> i8
   %v1225 = arith.extui %v1224 : i8 to i64
   %v1226 = arith.cmpi ule, %v1225, %c1 : i64
   cf.cond_br %v1226, ^deflt, ^main
 ^d_dquote:
   func.call @nx_push(%s, %c2) : (!llvm.ptr, i64) -> ()
-  %c1227 = arith.constant 34 : i64
-  %v1228 = func.call @nx_open(%s, %c1227, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1229 = arith.constant 2 : i32
-  %v1230 = arith.cmpi eq, %v1228, %c1229 : i32
-  cf.cond_br %v1230, ^room, ^b31
+  func.call @nx_open(%s, %c1227, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b31
 ^b31:
   %v1231 = arith.addi %v1076, %c1 : i64
-  %c1232 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1232, %v1231) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1231) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 ^d_dollar:
   %v1233 = arith.addi %v1076, %c1 : i64
   %v1234 = func.call @nx_at(%src0, %n0, %v1233) : (!llvm.ptr, i64, i64) -> i8
-  %c1235 = arith.constant 123 : i8
-  %v1236 = arith.cmpi eq, %v1234, %c1235 : i8
+  %v1236 = arith.cmpi eq, %v1234, %c1101 : i8
   cf.cond_br %v1236, ^d_dollar_interp, ^d_dollar_skip
 ^d_dollar_interp:
   func.call @nx_push(%s, %c1) : (!llvm.ptr, i64) -> ()
-  %c1237 = arith.constant 36 : i64
-  %v1238 = func.call @nx_open(%s, %c1237, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1239 = arith.constant 2 : i32
-  %v1240 = arith.cmpi eq, %v1238, %c1239 : i32
-  cf.cond_br %v1240, ^room, ^b32
+  func.call @nx_open(%s, %c1211, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b32
 ^b32:
   %v1241 = arith.addi %v1076, %c2 : i64
-  %c1242 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1242, %v1241) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1241) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_dollar_skip:
   %v1243 = arith.addi %v1076, %c1 : i64
-  %c1244 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1244, %v1243) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1243) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_quote:
   %v1245 = arith.addi %v1076, %c1 : i64
   %v1246 = func.call @nx_at(%src0, %n0, %v1245) : (!llvm.ptr, i64, i64) -> i8
-  %c1247 = arith.constant 39 : i8
-  %v1248 = arith.cmpi eq, %v1246, %c1247 : i8
+  %v1248 = arith.cmpi eq, %v1246, %c1109 : i8
   cf.cond_br %v1248, ^d_general, ^d_quote_skip
 ^d_quote_skip:
   %v1249 = arith.addi %v1076, %c1 : i64
-  %c1250 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1250, %v1249) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1249) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_semi:
   func.call @nx_semi(%s, %v1076) : (!llvm.ptr, i64) -> ()
   %v1251 = arith.addi %v1076, %c1 : i64
-  %c1252 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1252, %v1251) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1251) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_comma:
   func.call @nx_comma(%s, %v1076) : (!llvm.ptr, i64) -> ()
   %v1253 = arith.addi %v1076, %c1 : i64
-  %c1254 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1254, %v1253) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1253) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_op:
   %v1255 = arith.addi %v1076, %c1 : i64
-  %c1256 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1256, %v1255) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1255) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_lt:
   %v1257 = arith.addi %v1076, %c1 : i64
@@ -1104,53 +1068,44 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   cf.cond_br %v1260, ^d_general, ^d_lt_skip
 ^d_lt_skip:
   %v1261 = arith.addi %v1076, %c1 : i64
-  %c1262 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1262, %v1261) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1261) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_dot:
   %v1263 = arith.addi %v1076, %c1 : i64
   %t1264 = llvm.mlir.addressof @nx_pathchar : !llvm.ptr
   %v1265 = func.call @nx_run(%src0, %n0, %v1263, %t1264) : (!llvm.ptr, i64, i64, !llvm.ptr) -> i64
   %v1266 = func.call @nx_at(%src0, %n0, %v1265) : (!llvm.ptr, i64, i64) -> i8
-  %c1267 = arith.constant 47 : i8
-  %v1268 = arith.cmpi eq, %v1266, %c1267 : i8
+  %v1268 = arith.cmpi eq, %v1266, %c1153 : i8
   cf.cond_br %v1268, ^d_general, ^d_dot_skip
 ^d_dot_skip:
   %v1269 = arith.addi %v1076, %c1 : i64
-  %c1270 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1270, %v1269) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1269) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_digit:
   %v1271 = arith.addi %v1076, %c1 : i64
   %t1272 = llvm.mlir.addressof @nx_pathchar : !llvm.ptr
   %v1273 = func.call @nx_run(%src0, %n0, %v1271, %t1272) : (!llvm.ptr, i64, i64, !llvm.ptr) -> i64
   %v1274 = func.call @nx_at(%src0, %n0, %v1273) : (!llvm.ptr, i64, i64) -> i8
-  %c1275 = arith.constant 47 : i8
-  %v1276 = arith.cmpi eq, %v1274, %c1275 : i8
+  %v1276 = arith.cmpi eq, %v1274, %c1153 : i8
   cf.cond_br %v1276, ^d_general, ^d_digit2
 ^d_digit2:
   %v1277 = arith.addi %v1076, %c1 : i64
   %t1278 = llvm.mlir.addressof @nx_digit : !llvm.ptr
   %v1279 = func.call @nx_run(%src0, %n0, %v1277, %t1278) : (!llvm.ptr, i64, i64, !llvm.ptr) -> i64
-  %c1280 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1280, %v1279) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1279) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_slash:
   %v1281 = arith.addi %v1076, %c1 : i64
   %v1282 = func.call @nx_at(%src0, %n0, %v1281) : (!llvm.ptr, i64, i64) -> i8
-  %c1283 = arith.constant 47 : i8
-  %v1284 = arith.cmpi eq, %v1282, %c1283 : i8
+  %v1284 = arith.cmpi eq, %v1282, %c1153 : i8
   cf.cond_br %v1284, ^d_slash_op, ^d_slash2
 ^d_slash_op:
   %v1285 = arith.addi %v1076, %c2 : i64
-  %c1286 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1286, %v1285) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1285) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_slash2:
-  %c1287 = arith.constant 42 : i8
-  %v1288 = arith.cmpi eq, %v1282, %c1287 : i8
-  %c1289 = arith.constant 36 : i8
-  %v1290 = arith.cmpi eq, %v1282, %c1289 : i8
+  %v1288 = arith.cmpi eq, %v1282, %c1119 : i8
+  %v1290 = arith.cmpi eq, %v1282, %c1107 : i8
   %t1291 = llvm.mlir.addressof @nx_pathchar : !llvm.ptr
   %v1292 = func.call @nx_cls(%t1291, %v1282) : (!llvm.ptr, i8) -> i1
   %v1293 = arith.ori %v1288, %v1290 : i1
@@ -1158,32 +1113,25 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   cf.cond_br %v1294, ^d_general, ^d_slash_skip
 ^d_slash_skip:
   %v1295 = arith.addi %v1076, %c1 : i64
-  %c1296 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1296, %v1295) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1295) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_skip:
   %v1297 = arith.addi %v1076, %c1 : i64
-  %c1298 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1298, %v1297) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1297) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_id:
   %v1299 = arith.addi %v1076, %c1 : i64
   %t1300 = llvm.mlir.addressof @nx_idcharnq : !llvm.ptr
   %v1301 = func.call @nx_run(%src0, %n0, %v1299, %t1300) : (!llvm.ptr, i64, i64, !llvm.ptr) -> i64
   %v1302 = func.call @nx_at(%src0, %n0, %v1301) : (!llvm.ptr, i64, i64) -> i8
-  %c1303 = arith.constant 46 : i8
-  %v1304 = arith.cmpi eq, %v1302, %c1303 : i8
-  %c1305 = arith.constant 43 : i8
-  %v1306 = arith.cmpi eq, %v1302, %c1305 : i8
+  %v1304 = arith.cmpi eq, %v1302, %c1143 : i8
+  %v1306 = arith.cmpi eq, %v1302, %c1147 : i8
   %v1307 = arith.ori %v1304, %v1306 : i1
-  %c1308 = arith.constant 39 : i8
-  %v1309 = arith.cmpi eq, %v1302, %c1308 : i8
+  %v1309 = arith.cmpi eq, %v1302, %c1109 : i8
   %v1310 = arith.ori %v1307, %v1309 : i1
-  %c1311 = arith.constant 47 : i8
-  %v1312 = arith.cmpi eq, %v1302, %c1311 : i8
+  %v1312 = arith.cmpi eq, %v1302, %c1153 : i8
   %v1313 = arith.ori %v1310, %v1312 : i1
-  %c1314 = arith.constant 58 : i8
-  %v1315 = arith.cmpi eq, %v1302, %c1314 : i8
+  %v1315 = arith.cmpi eq, %v1302, %c1123 : i8
   %v1316 = arith.ori %v1313, %v1315 : i1
   cf.cond_br %v1316, ^d_id_path, ^d_id_word
 ^d_id_word:
@@ -1191,28 +1139,20 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1318 = arith.cmpi ule, %v1317, %c6 : i64
   cf.cond_br %v1318, ^d_id_word6, ^d_id_word_done
 ^d_id_word6:
-  %v1319 = func.call @nx_word(%s, %v1076, %v1317) : (!llvm.ptr, i64, i64) -> i32
-  %c1320 = arith.constant 1 : i32
-  %v1321 = arith.cmpi eq, %v1319, %c1320 : i32
-  cf.cond_br %v1321, ^bad, ^b33
-^b33:
-  %c1322 = arith.constant 2 : i32
-  %v1323 = arith.cmpi eq, %v1319, %c1322 : i32
-  cf.cond_br %v1323, ^room, ^b34
+  %v1319 = func.call @nx_word(%s, %v1076, %v1317, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1321 = arith.cmpi eq, %v1319, %o32 : i32
+  cf.cond_br %v1321, ^bad, ^b34
 ^b34:
   cf.br ^d_id_word_done
 ^d_id_word_done:
-  %c1324 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1324, %v1301) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1301) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_id_path:
   %t1325 = llvm.mlir.addressof @nx_pathchar : !llvm.ptr
   %v1326 = func.call @nx_run(%src0, %n0, %v1301, %t1325) : (!llvm.ptr, i64, i64, !llvm.ptr) -> i64
   %v1327 = func.call @nx_at(%src0, %n0, %v1326) : (!llvm.ptr, i64, i64) -> i8
-  %c1328 = arith.constant 47 : i8
-  %v1329 = arith.cmpi eq, %v1327, %c1328 : i8
-  %c1330 = arith.constant 58 : i8
-  %v1331 = arith.cmpi eq, %v1327, %c1330 : i8
+  %v1329 = arith.cmpi eq, %v1327, %c1153 : i8
+  %v1331 = arith.cmpi eq, %v1327, %c1123 : i8
   %v1332 = arith.ori %v1329, %v1331 : i1
   cf.cond_br %v1332, ^d_general, ^d_id_mid
 ^d_id_mid:
@@ -1223,217 +1163,150 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1337 = arith.cmpi ule, %v1336, %c6 : i64
   cf.cond_br %v1337, ^d_id_mid6, ^d_id_mid_done
 ^d_id_mid6:
-  %v1338 = func.call @nx_word(%s, %v1076, %v1336) : (!llvm.ptr, i64, i64) -> i32
-  %c1339 = arith.constant 1 : i32
-  %v1340 = arith.cmpi eq, %v1338, %c1339 : i32
-  cf.cond_br %v1340, ^bad, ^b35
-^b35:
-  %c1341 = arith.constant 2 : i32
-  %v1342 = arith.cmpi eq, %v1338, %c1341 : i32
-  cf.cond_br %v1342, ^room, ^b36
+  %v1338 = func.call @nx_word(%s, %v1076, %v1336, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1340 = arith.cmpi eq, %v1338, %o32 : i32
+  cf.cond_br %v1340, ^bad, ^b36
 ^b36:
   cf.br ^d_id_mid_done
 ^d_id_mid_done:
   %v1343 = arith.addi %v1076, %v1336 : i64
-  %c1344 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1344, %v1343) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1343) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^deflt
 ^d_general:
   %v1345 = func.call @nixfe_confix_match(%src0, %n0, %v1076) : (!llvm.ptr, i64, i64) -> i64
   %v1346 = arith.shrui %v1345, %c32 : i64
   %v1347 = arith.andi %v1345, %mask : i64
   %v1348 = arith.addi %v1076, %v1346 : i64
-  %c1349 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1349, %v1348) : (!llvm.ptr, i64, i64) -> ()
-  %c1350 = arith.constant 10 : i64
+  func.call @nx_wr(%s, %c0, %v1348) : (!llvm.ptr, i64, i64) -> ()
   %v1351 = arith.cmpi ult, %v1347, %c1350 : i64
   cf.cond_br %v1351, ^d_gen_word, ^d_gen_sw
 ^d_gen_word:
-  %v1352 = func.call @nx_word(%s, %v1076, %v1346) : (!llvm.ptr, i64, i64) -> i32
-  %c1353 = arith.constant 1 : i32
-  %v1354 = arith.cmpi eq, %v1352, %c1353 : i32
-  cf.cond_br %v1354, ^bad, ^b37
-^b37:
-  %c1355 = arith.constant 2 : i32
-  %v1356 = arith.cmpi eq, %v1352, %c1355 : i32
-  cf.cond_br %v1356, ^room, ^b38
+  %v1352 = func.call @nx_word(%s, %v1076, %v1346, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1354 = arith.cmpi eq, %v1352, %o32 : i32
+  cf.cond_br %v1354, ^bad, ^b38
 ^b38:
   cf.br ^d_gen_sw
 ^d_gen_sw:
-  %c1357 = arith.constant 33 : i64
   %v1358 = arith.cmpi eq, %v1347, %c1357 : i64
   cf.cond_br %v1358, ^g_interp, ^b39
 ^b39:
-  %c1359 = arith.constant 34 : i64
-  %v1360 = arith.cmpi eq, %v1347, %c1359 : i64
+  %v1360 = arith.cmpi eq, %v1347, %c1227 : i64
   cf.cond_br %v1360, ^g_rbrace, ^b40
 ^b40:
-  %c1361 = arith.constant 35 : i64
   %v1362 = arith.cmpi eq, %v1347, %c1361 : i64
   cf.cond_br %v1362, ^g_lbrace, ^b41
 ^b41:
-  %c1363 = arith.constant 36 : i64
-  %v1364 = arith.cmpi eq, %v1347, %c1363 : i64
+  %v1364 = arith.cmpi eq, %v1347, %c1211 : i64
   cf.cond_br %v1364, ^g_dquote, ^b42
 ^b42:
-  %c1365 = arith.constant 37 : i64
   %v1366 = arith.cmpi eq, %v1347, %c1365 : i64
   cf.cond_br %v1366, ^g_ind, ^b43
 ^b43:
-  %c1367 = arith.constant 38 : i64
   %v1368 = arith.cmpi eq, %v1347, %c1367 : i64
   cf.cond_br %v1368, ^g_pathstart, ^b44
 ^b44:
-  %c1369 = arith.constant 39 : i64
   %v1370 = arith.cmpi eq, %v1347, %c1369 : i64
   cf.cond_br %v1370, ^g_path, ^b45
 ^b45:
-  %c1371 = arith.constant 40 : i64
-  %v1372 = arith.cmpi eq, %v1347, %c1371 : i64
+  %v1372 = arith.cmpi eq, %v1347, %c1164 : i64
   cf.cond_br %v1372, ^g_path, ^b46
 ^b46:
   cf.br ^deflt
 ^g_interp:
   func.call @nx_push(%s, %c1) : (!llvm.ptr, i64) -> ()
-  %c1373 = arith.constant 36 : i64
-  %v1374 = func.call @nx_open(%s, %c1373, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1375 = arith.constant 2 : i32
-  %v1376 = arith.cmpi eq, %v1374, %c1375 : i32
-  cf.cond_br %v1376, ^room, ^b47
+  func.call @nx_open(%s, %c1211, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b47
 ^b47:
   cf.br ^deflt
 ^g_rbrace:
-  %c1377 = arith.constant 2 : i64
-  %v1378 = func.call @nx_rd(%s, %c1377) : (!llvm.ptr, i64) -> i64
+  %v1378 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1379 = arith.subi %v1378, %c1 : i64
-  %c1380 = arith.constant 13 : i64
-  %v1381 = func.call @nx_rp(%s, %c1380) : (!llvm.ptr, i64) -> !llvm.ptr
+  %v1381 = func.call @nx_rp(%s, %c1018) : (!llvm.ptr, i64) -> !llvm.ptr
   %v1382 = func.call @nx_a8(%v1381, %v1379) : (!llvm.ptr, i64) -> i8
   %v1383 = arith.extui %v1382 : i8 to i64
   %v1384 = arith.cmpi ne, %v1383, %c0 : i64
   %v1385 = arith.select %v1384, %v1379, %v1378 : i64
-  %c1386 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1386, %v1385) : (!llvm.ptr, i64, i64) -> ()
-  %c1387 = arith.constant 123 : i64
-  %c1388 = arith.constant 36 : i64
-  %v1389 = func.call @nx_close(%s, %c1387, %c1388, %v1076) : (!llvm.ptr, i64, i64, i64) -> i32
-  %c1390 = arith.constant 1 : i32
-  %v1391 = arith.cmpi eq, %v1389, %c1390 : i32
-  cf.cond_br %v1391, ^bad, ^b48
-^b48:
-  %c1392 = arith.constant 2 : i32
-  %v1393 = arith.cmpi eq, %v1389, %c1392 : i32
-  cf.cond_br %v1393, ^room, ^b49
+  func.call @nx_wr(%s, %c2, %v1385) : (!llvm.ptr, i64, i64) -> ()
+  %v1389 = func.call @nx_close(%s, %c1194, %c1211, %v1076, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1391 = arith.cmpi eq, %v1389, %o32 : i32
+  cf.cond_br %v1391, ^bad, ^b49
 ^b49:
-  %c1394 = arith.constant 2 : i64
-  %v1395 = func.call @nx_rd(%s, %c1394) : (!llvm.ptr, i64) -> i64
+  %v1395 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1396 = arith.subi %v1395, %c1 : i64
-  %c1397 = arith.constant 13 : i64
-  %v1398 = func.call @nx_rp(%s, %c1397) : (!llvm.ptr, i64) -> !llvm.ptr
+  %v1398 = func.call @nx_rp(%s, %c1018) : (!llvm.ptr, i64) -> !llvm.ptr
   %v1399 = func.call @nx_a8(%v1398, %v1396) : (!llvm.ptr, i64) -> i8
   %v1400 = arith.extui %v1399 : i8 to i64
   %v1401 = arith.cmpi ule, %v1400, %c1 : i64
   cf.cond_br %v1401, ^deflt, ^main
 ^g_lbrace:
   func.call @nx_push(%s, %c1) : (!llvm.ptr, i64) -> ()
-  %c1402 = arith.constant 123 : i64
-  %v1403 = func.call @nx_open(%s, %c1402, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1404 = arith.constant 2 : i32
-  %v1405 = arith.cmpi eq, %v1403, %c1404 : i32
-  cf.cond_br %v1405, ^room, ^b50
+  func.call @nx_open(%s, %c1194, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b50
 ^b50:
   cf.br ^deflt
 ^g_dquote:
   func.call @nx_push(%s, %c2) : (!llvm.ptr, i64) -> ()
-  %c1406 = arith.constant 34 : i64
-  %v1407 = func.call @nx_open(%s, %c1406, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1408 = arith.constant 2 : i32
-  %v1409 = arith.cmpi eq, %v1407, %c1408 : i32
-  cf.cond_br %v1409, ^room, ^b51
+  func.call @nx_open(%s, %c1227, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b51
 ^b51:
   cf.br ^main
 ^g_ind:
   func.call @nx_push(%s, %c3) : (!llvm.ptr, i64) -> ()
-  %c1410 = arith.constant 39 : i64
-  %v1411 = func.call @nx_open(%s, %c1410, %v1076) : (!llvm.ptr, i64, i64) -> i32
-  %c1412 = arith.constant 2 : i32
-  %v1413 = arith.cmpi eq, %v1411, %c1412 : i32
-  cf.cond_br %v1413, ^room, ^b52
+  func.call @nx_open(%s, %c1369, %v1076, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b52
 ^b52:
   cf.br ^main
 ^g_pathstart:
-  %c1414 = arith.constant 126 : i8
-  %v1415 = arith.cmpi eq, %v1077, %c1414 : i8
+  %v1415 = arith.cmpi eq, %v1077, %c1155 : i8
   %v1416 = func.call @nx_pathseg(%src0, %n0, %v1076) : (!llvm.ptr, i64, i64) -> i64
   %v1417 = arith.addi %v1076, %c2 : i64
   %v1418 = arith.addi %v1076, %v1416 : i64
   %v1419 = arith.select %v1415, %v1417, %v1418 : i64
-  %c1420 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1420, %v1419) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1419) : (!llvm.ptr, i64, i64) -> ()
   func.call @nx_push(%s, %c5) : (!llvm.ptr, i64) -> ()
   cf.br ^main
 ^g_path:
   %v1421 = arith.subi %v1346, %c1 : i64
   %v1422 = arith.addi %v1076, %v1421 : i64
   %v1423 = func.call @nx_at(%src0, %n0, %v1422) : (!llvm.ptr, i64, i64) -> i8
-  %c1424 = arith.constant 47 : i8
-  %v1425 = arith.cmpi eq, %v1423, %c1424 : i8
+  %v1425 = arith.cmpi eq, %v1423, %c1153 : i8
   %v1426 = arith.select %v1425, %c5, %c4 : i64
   func.call @nx_push(%s, %v1426) : (!llvm.ptr, i64) -> ()
   cf.br ^main
 ^string:
-  %c1427 = arith.constant 0 : i64
-  %v1428 = func.call @nx_rd(%s, %c1427) : (!llvm.ptr, i64) -> i64
+  %v1428 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
   %v1429 = arith.cmpi uge, %v1428, %n0 : i64
   cf.cond_br %v1429, ^bad, ^s_body
 ^s_body:
-  %c1430 = arith.constant 0 : i64
-  %v1431 = func.call @nx_rd(%s, %c1430) : (!llvm.ptr, i64) -> i64
+  %v1431 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
   %v1432 = func.call @nx_at(%src0, %n0, %v1431) : (!llvm.ptr, i64, i64) -> i8
-  %c1433 = arith.constant 36 : i8
-  %v1434 = arith.cmpi eq, %v1432, %c1433 : i8
+  %v1434 = arith.cmpi eq, %v1432, %c1107 : i8
   %v1435 = arith.addi %v1431, %c1 : i64
   %v1436 = func.call @nx_at(%src0, %n0, %v1435) : (!llvm.ptr, i64, i64) -> i8
-  %c1437 = arith.constant 123 : i8
-  %v1438 = arith.cmpi eq, %v1436, %c1437 : i8
+  %v1438 = arith.cmpi eq, %v1436, %c1101 : i8
   %v1439 = arith.andi %v1434, %v1438 : i1
   cf.cond_br %v1439, ^s_interp, ^s_quote
 ^s_interp:
   func.call @nx_push(%s, %c1) : (!llvm.ptr, i64) -> ()
-  %c1440 = arith.constant 36 : i64
-  %v1441 = func.call @nx_open(%s, %c1440, %v1431) : (!llvm.ptr, i64, i64) -> i32
-  %c1442 = arith.constant 2 : i32
-  %v1443 = arith.cmpi eq, %v1441, %c1442 : i32
-  cf.cond_br %v1443, ^room, ^b53
+  func.call @nx_open(%s, %c1211, %v1431, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b53
 ^b53:
   %v1444 = arith.addi %v1431, %c2 : i64
-  %c1445 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1445, %v1444) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1444) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 ^s_quote:
-  %c1446 = arith.constant 34 : i8
-  %v1447 = arith.cmpi eq, %v1432, %c1446 : i8
+  %v1447 = arith.cmpi eq, %v1432, %c1105 : i8
   cf.cond_br %v1447, ^s_close, ^s_run_init
 ^s_close:
-  %c1448 = arith.constant 2 : i64
-  %v1449 = func.call @nx_rd(%s, %c1448) : (!llvm.ptr, i64) -> i64
+  %v1449 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1450 = arith.subi %v1449, %c1 : i64
-  %c1451 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1451, %v1450) : (!llvm.ptr, i64, i64) -> ()
-  %c1452 = arith.constant 34 : i64
-  %c1453 = arith.constant 34 : i64
-  %v1454 = func.call @nx_close(%s, %c1452, %c1453, %v1431) : (!llvm.ptr, i64, i64, i64) -> i32
-  %c1455 = arith.constant 1 : i32
-  %v1456 = arith.cmpi eq, %v1454, %c1455 : i32
-  cf.cond_br %v1456, ^bad, ^b54
-^b54:
-  %c1457 = arith.constant 2 : i32
-  %v1458 = arith.cmpi eq, %v1454, %c1457 : i32
-  cf.cond_br %v1458, ^room, ^b55
+  func.call @nx_wr(%s, %c2, %v1450) : (!llvm.ptr, i64, i64) -> ()
+  %v1454 = func.call @nx_close(%s, %c1227, %c1227, %v1431, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1456 = arith.cmpi eq, %v1454, %o32 : i32
+  cf.cond_br %v1456, ^bad, ^b55
 ^b55:
   %v1459 = arith.addi %v1431, %c1 : i64
-  %c1460 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1460, %v1459) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1459) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 ^s_run_init:
   cf.br ^s_run(%v1431 : i64)
@@ -1450,14 +1323,12 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1466 = arith.addi %js, %c1 : i64
   cf.br ^s_run(%v1466 : i64)
 ^s_r2:
-  %c1467 = arith.constant 34 : i8
-  %v1468 = arith.cmpi eq, %v1462, %c1467 : i8
+  %v1468 = arith.cmpi eq, %v1462, %c1105 : i8
   cf.cond_br %v1468, ^s_end(%js : i64), ^s_r3
 ^s_r3:
   %v1469 = arith.cmpi eq, %v1462, %z8 : i8
   cf.cond_br %v1469, ^bad, ^s_r4
 ^s_r4:
-  %c1470 = arith.constant 92 : i8
   %v1471 = arith.cmpi eq, %v1462, %c1470 : i8
   cf.cond_br %v1471, ^s_bs, ^s_dollar
 ^s_bs:
@@ -1477,12 +1348,10 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   cf.cond_br %v1478, ^s_end(%js : i64), ^s_d2
 ^s_d2:
   %v1479 = func.call @nx_at(%src0, %n0, %v1477) : (!llvm.ptr, i64, i64) -> i8
-  %c1480 = arith.constant 123 : i8
-  %v1481 = arith.cmpi eq, %v1479, %c1480 : i8
+  %v1481 = arith.cmpi eq, %v1479, %c1101 : i8
   cf.cond_br %v1481, ^s_end(%js : i64), ^s_d3
 ^s_d3:
-  %c1482 = arith.constant 34 : i8
-  %v1483 = arith.cmpi eq, %v1479, %c1482 : i8
+  %v1483 = arith.cmpi eq, %v1479, %c1105 : i8
   cf.cond_br %v1483, ^s_dq, ^s_d4
 ^s_dq:
   cf.br ^s_end(%v1477 : i64)
@@ -1490,8 +1359,7 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1484 = arith.cmpi eq, %v1479, %z8 : i8
   cf.cond_br %v1484, ^bad, ^s_d5
 ^s_d5:
-  %c1485 = arith.constant 92 : i8
-  %v1486 = arith.cmpi eq, %v1479, %c1485 : i8
+  %v1486 = arith.cmpi eq, %v1479, %c1470 : i8
   cf.cond_br %v1486, ^s_dbs, ^s_dskip
 ^s_dbs:
   %v1487 = arith.addi %js, %c2 : i64
@@ -1511,17 +1379,14 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1493 = arith.cmpi eq, %je, %v1431 : i64
   cf.cond_br %v1493, ^bad, ^s_end2
 ^s_end2:
-  %c1494 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1494, %je) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %je) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^string
 ^ind:
-  %c1495 = arith.constant 0 : i64
-  %v1496 = func.call @nx_rd(%s, %c1495) : (!llvm.ptr, i64) -> i64
+  %v1496 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
   %v1497 = arith.cmpi uge, %v1496, %n0 : i64
   cf.cond_br %v1497, ^bad, ^i_body
 ^i_body:
-  %c1498 = arith.constant 0 : i64
-  %v1499 = func.call @nx_rd(%s, %c1498) : (!llvm.ptr, i64) -> i64
+  %v1499 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
   cf.br ^i_run(%v1499 : i64)
 ^i_run(%ji: i64):
   %v1500 = arith.cmpi uge, %ji, %n0 : i64
@@ -1551,19 +1416,16 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1510 = arith.cmpi eq, %v1509, %z8 : i8
   cf.cond_br %v1510, ^bad, ^i_r5
 ^i_r5:
-  %c1511 = arith.constant 36 : i8
-  %v1512 = arith.cmpi eq, %v1501, %c1511 : i8
-  %c1513 = arith.constant 123 : i8
-  %v1514 = arith.cmpi ne, %v1509, %c1513 : i8
-  %c1515 = arith.constant 39 : i8
-  %v1516 = arith.cmpi ne, %v1509, %c1515 : i8
+  %v1512 = arith.cmpi eq, %v1501, %c1107 : i8
+  %v1514 = arith.cmpi ne, %v1509, %c1101 : i8
+  %v1516 = arith.cmpi ne, %v1509, %c1109 : i8
   %v1517 = arith.andi %v1514, %v1516 : i1
   %v1518 = arith.andi %v1512, %v1517 : i1
   cf.cond_br %v1518, ^i_adv2, ^i_r6
 ^i_r6:
-  %v1519 = arith.cmpi eq, %v1501, %c1515 : i8
-  %v1520 = arith.cmpi ne, %v1509, %c1515 : i8
-  %v1521 = arith.cmpi ne, %v1509, %c1511 : i8
+  %v1519 = arith.cmpi eq, %v1501, %c1109 : i8
+  %v1520 = arith.cmpi ne, %v1509, %c1109 : i8
+  %v1521 = arith.cmpi ne, %v1509, %c1107 : i8
   %v1522 = arith.andi %v1520, %v1521 : i1
   %v1523 = arith.andi %v1519, %v1522 : i1
   cf.cond_br %v1523, ^i_adv2, ^b58
@@ -1576,123 +1438,91 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1525 = arith.cmpi ugt, %jie, %v1499 : i64
   cf.cond_br %v1525, ^i_adv, ^i_stop
 ^i_adv:
-  %c1526 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1526, %jie) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %jie) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^ind
 ^i_stop:
   %v1527 = func.call @nx_at(%src0, %n0, %v1499) : (!llvm.ptr, i64, i64) -> i8
   %v1528 = arith.addi %v1499, %c1 : i64
   %v1529 = func.call @nx_at(%src0, %n0, %v1528) : (!llvm.ptr, i64, i64) -> i8
-  %c1530 = arith.constant 39 : i8
-  %v1531 = arith.cmpi eq, %v1527, %c1530 : i8
-  %v1532 = arith.cmpi eq, %v1529, %c1530 : i8
+  %v1531 = arith.cmpi eq, %v1527, %c1109 : i8
+  %v1532 = arith.cmpi eq, %v1529, %c1109 : i8
   %v1533 = arith.andi %v1531, %v1532 : i1
   cf.cond_br %v1533, ^i_ind2, ^i_interp_chk
 ^i_ind2:
   %v1534 = arith.addi %v1499, %c2 : i64
   %v1535 = func.call @nx_at(%src0, %n0, %v1534) : (!llvm.ptr, i64, i64) -> i8
-  %c1536 = arith.constant 36 : i8
-  %v1537 = arith.cmpi eq, %v1535, %c1536 : i8
+  %v1537 = arith.cmpi eq, %v1535, %c1107 : i8
   cf.cond_br %v1537, ^i_skip3, ^i_ind3
 ^i_ind3:
-  %v1538 = arith.cmpi eq, %v1535, %c1530 : i8
+  %v1538 = arith.cmpi eq, %v1535, %c1109 : i8
   cf.cond_br %v1538, ^i_skip3, ^i_ind4
 ^i_ind4:
-  %c1539 = arith.constant 92 : i8
-  %v1540 = arith.cmpi eq, %v1535, %c1539 : i8
+  %v1540 = arith.cmpi eq, %v1535, %c1470 : i8
   %v1541 = arith.addi %v1499, %c3 : i64
   %v1542 = arith.cmpi ult, %v1541, %n0 : i64
   %v1543 = arith.andi %v1540, %v1542 : i1
   cf.cond_br %v1543, ^i_skip4, ^i_close
 ^i_skip3:
   %v1544 = arith.addi %v1499, %c3 : i64
-  %c1545 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1545, %v1544) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1544) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^ind
 ^i_skip4:
   %v1546 = arith.addi %v1499, %c4 : i64
-  %c1547 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1547, %v1546) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1546) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^ind
 ^i_close:
-  %c1548 = arith.constant 2 : i64
-  %v1549 = func.call @nx_rd(%s, %c1548) : (!llvm.ptr, i64) -> i64
+  %v1549 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1550 = arith.subi %v1549, %c1 : i64
-  %c1551 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1551, %v1550) : (!llvm.ptr, i64, i64) -> ()
-  %c1552 = arith.constant 39 : i64
-  %c1553 = arith.constant 39 : i64
-  %v1554 = func.call @nx_close(%s, %c1552, %c1553, %v1499) : (!llvm.ptr, i64, i64, i64) -> i32
-  %c1555 = arith.constant 1 : i32
-  %v1556 = arith.cmpi eq, %v1554, %c1555 : i32
-  cf.cond_br %v1556, ^bad, ^b59
-^b59:
-  %c1557 = arith.constant 2 : i32
-  %v1558 = arith.cmpi eq, %v1554, %c1557 : i32
-  cf.cond_br %v1558, ^room, ^b60
+  func.call @nx_wr(%s, %c2, %v1550) : (!llvm.ptr, i64, i64) -> ()
+  %v1554 = func.call @nx_close(%s, %c1369, %c1369, %v1499, %rows, %ends, %pendS, %nends0) : (!llvm.ptr, i64, i64, i64, !rows, !l32, !s32, i64) -> i32
+  %v1556 = arith.cmpi eq, %v1554, %o32 : i32
+  cf.cond_br %v1556, ^bad, ^b60
 ^b60:
   %v1559 = arith.addi %v1499, %c2 : i64
-  %c1560 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1560, %v1559) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1559) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 ^i_interp_chk:
-  %c1561 = arith.constant 36 : i8
-  %v1562 = arith.cmpi eq, %v1527, %c1561 : i8
-  %c1563 = arith.constant 123 : i8
-  %v1564 = arith.cmpi eq, %v1529, %c1563 : i8
+  %v1562 = arith.cmpi eq, %v1527, %c1107 : i8
+  %v1564 = arith.cmpi eq, %v1529, %c1101 : i8
   %v1565 = arith.andi %v1562, %v1564 : i1
   cf.cond_br %v1565, ^i_interp, ^i_single
 ^i_interp:
   func.call @nx_push(%s, %c1) : (!llvm.ptr, i64) -> ()
-  %c1566 = arith.constant 36 : i64
-  %v1567 = func.call @nx_open(%s, %c1566, %v1499) : (!llvm.ptr, i64, i64) -> i32
-  %c1568 = arith.constant 2 : i32
-  %v1569 = arith.cmpi eq, %v1567, %c1568 : i32
-  cf.cond_br %v1569, ^room, ^b61
+  func.call @nx_open(%s, %c1211, %v1499, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b61
 ^b61:
   %v1570 = arith.addi %v1499, %c2 : i64
-  %c1571 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1571, %v1570) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1570) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 ^i_single:
-  %v1572 = arith.cmpi eq, %v1527, %c1561 : i8
-  %v1573 = arith.cmpi eq, %v1527, %c1530 : i8
+  %v1572 = arith.cmpi eq, %v1527, %c1107 : i8
+  %v1573 = arith.cmpi eq, %v1527, %c1109 : i8
   %v1574 = arith.ori %v1572, %v1573 : i1
   cf.cond_br %v1574, ^i_skip1, ^bad
 ^i_skip1:
   %v1575 = arith.addi %v1499, %c1 : i64
-  %c1576 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1576, %v1575) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1575) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^ind
 ^inpath:
-  %c1577 = arith.constant 0 : i64
-  %v1578 = func.call @nx_rd(%s, %c1577) : (!llvm.ptr, i64) -> i64
+  %v1578 = func.call @nx_rd(%s, %c0) : (!llvm.ptr, i64) -> i64
   %v1579 = func.call @nx_at(%src0, %n0, %v1578) : (!llvm.ptr, i64, i64) -> i8
   %v1580 = arith.addi %v1578, %c1 : i64
   %v1581 = func.call @nx_at(%src0, %n0, %v1580) : (!llvm.ptr, i64, i64) -> i8
-  %c1582 = arith.constant 36 : i8
-  %v1583 = arith.cmpi eq, %v1579, %c1582 : i8
-  %c1584 = arith.constant 123 : i8
-  %v1585 = arith.cmpi eq, %v1581, %c1584 : i8
+  %v1583 = arith.cmpi eq, %v1579, %c1107 : i8
+  %v1585 = arith.cmpi eq, %v1581, %c1101 : i8
   %v1586 = arith.andi %v1583, %v1585 : i1
   cf.cond_br %v1586, ^p_interp, ^p_run
 ^p_interp:
-  %c1587 = arith.constant 2 : i64
-  %v1588 = func.call @nx_rd(%s, %c1587) : (!llvm.ptr, i64) -> i64
+  %v1588 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1589 = arith.subi %v1588, %c1 : i64
-  %c1590 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1590, %v1589) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c2, %v1589) : (!llvm.ptr, i64, i64) -> ()
   func.call @nx_push(%s, %c4) : (!llvm.ptr, i64) -> ()
   func.call @nx_push(%s, %c1) : (!llvm.ptr, i64) -> ()
-  %c1591 = arith.constant 36 : i64
-  %v1592 = func.call @nx_open(%s, %c1591, %v1578) : (!llvm.ptr, i64, i64) -> i32
-  %c1593 = arith.constant 2 : i32
-  %v1594 = arith.cmpi eq, %v1592, %c1593 : i32
-  cf.cond_br %v1594, ^room, ^b62
+  func.call @nx_open(%s, %c1211, %v1578, %rows) : (!llvm.ptr, i64, i64, !rows) -> ()
+  cf.br ^b62
 ^b62:
   %v1595 = arith.addi %v1578, %c2 : i64
-  %c1596 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1596, %v1595) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1595) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 ^p_run:
   %t1597 = llvm.mlir.addressof @nx_pathchar : !llvm.ptr
@@ -1705,50 +1535,38 @@ func.func @confix_scan_nix(%rec: !llvm.ptr) -> i32 {
   %v1604 = arith.cmpi ugt, %v1603, %c0 : i64
   cf.cond_br %v1604, ^p_cont, ^p_end
 ^p_cont:
-  %c1605 = arith.constant 2 : i64
-  %v1606 = func.call @nx_rd(%s, %c1605) : (!llvm.ptr, i64) -> i64
+  %v1606 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1607 = arith.subi %v1606, %c1 : i64
-  %c1608 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1608, %v1607) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c2, %v1607) : (!llvm.ptr, i64, i64) -> ()
   %v1609 = arith.subi %v1603, %c1 : i64
   %v1610 = arith.addi %v1578, %v1609 : i64
   %v1611 = func.call @nx_at(%src0, %n0, %v1610) : (!llvm.ptr, i64, i64) -> i8
-  %c1612 = arith.constant 47 : i8
-  %v1613 = arith.cmpi eq, %v1611, %c1612 : i8
+  %v1613 = arith.cmpi eq, %v1611, %c1153 : i8
   %v1614 = arith.select %v1613, %c5, %c4 : i64
   func.call @nx_push(%s, %v1614) : (!llvm.ptr, i64) -> ()
   %v1615 = arith.addi %v1578, %v1603 : i64
-  %c1616 = arith.constant 0 : i64
-  func.call @nx_wr(%s, %c1616, %v1615) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c0, %v1615) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 ^p_end:
-  %c1617 = arith.constant 2 : i64
-  %v1618 = func.call @nx_rd(%s, %c1617) : (!llvm.ptr, i64) -> i64
+  %v1618 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1619 = arith.subi %v1618, %c1 : i64
-  %c1620 = arith.constant 13 : i64
-  %v1621 = func.call @nx_rp(%s, %c1620) : (!llvm.ptr, i64) -> !llvm.ptr
+  %v1621 = func.call @nx_rp(%s, %c1018) : (!llvm.ptr, i64) -> !llvm.ptr
   %v1622 = func.call @nx_a8(%v1621, %v1619) : (!llvm.ptr, i64) -> i8
   %v1623 = arith.extui %v1622 : i8 to i64
   %v1624 = arith.cmpi eq, %v1623, %c5 : i64
   cf.cond_br %v1624, ^bad, ^p_pop
 ^p_pop:
-  %c1625 = arith.constant 2 : i64
-  %v1626 = func.call @nx_rd(%s, %c1625) : (!llvm.ptr, i64) -> i64
+  %v1626 = func.call @nx_rd(%s, %c2) : (!llvm.ptr, i64) -> i64
   %v1627 = arith.subi %v1626, %c1 : i64
-  %c1628 = arith.constant 2 : i64
-  func.call @nx_wr(%s, %c1628, %v1627) : (!llvm.ptr, i64, i64) -> ()
+  func.call @nx_wr(%s, %c2, %v1627) : (!llvm.ptr, i64, i64) -> ()
   cf.br ^main
 }
 
 // write the counts back to the record and give the status
-func.func private @nx_finish(%s: !llvm.ptr, %rec: !llvm.ptr, %code: i32) -> i32 {
-  %c6 = arith.constant 6 : i64
-  %c7 = arith.constant 7 : i64
-  %r = func.call @nx_rd(%s, %c6) : (!llvm.ptr, i64) -> i64
-  %e = func.call @nx_rd(%s, %c7) : (!llvm.ptr, i64) -> i64
+func.func private @nx_finish(%rec: !llvm.ptr, %code: i32, %rows: i64, %ends: i64) -> i32 {
   %f8 = llvm.getelementptr %rec[0, 8] : (!llvm.ptr) -> !llvm.ptr, !rec
-  llvm.store %r, %f8 : i64, !llvm.ptr
+  llvm.store %rows, %f8 : i64, !llvm.ptr
   %f9 = llvm.getelementptr %rec[0, 9] : (!llvm.ptr) -> !llvm.ptr, !rec
-  llvm.store %e, %f9 : i64, !llvm.ptr
+  llvm.store %ends, %f9 : i64, !llvm.ptr
   llvm.return %code : i32
 }
