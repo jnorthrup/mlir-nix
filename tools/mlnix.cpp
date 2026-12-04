@@ -587,6 +587,7 @@ int cmdStore(int argc, char **argv, int start) {
     else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") recursive = true;
     else if (a == "--dry-run" || a == "--nix-cli") (a == "--dry-run" ? o.dryRun : nixCli) = true;
+    else if (a == "--nix-env") o.store.quietMissing = true; // nix-env's builds: Nix's buildPaths alone (no missing, no warning)
     else if (a == "--add-root") { if (++i >= argc) usage("'--add-root' requires an argument"); o.addRoot = argv[i]; }
     else if (a == "--indirect") {} // Nix's: accepted, no effect
     else if (a.size() > 1 && a[0] == '-') bad = bad.empty() ? composite::Text(a) : composite::mv(bad); // Nix: the operation first, then "unknown flag"
@@ -621,7 +622,7 @@ int cmdStore(int argc, char **argv, int start) {
       store.buildPaths(drvPaths, o.dryRun);
       for (auto &p : paths) if (!p.ends_with(".drv")) store.ensurePath(p);
       if (o.dryRun) return 0;
-      if (o.addRoot.empty()) gcWarning(); // Nix's realisePath: after the builds, before their paths
+      if (o.addRoot.empty() && !o.store.quietMissing) gcWarning(); // Nix's realisePath: after the builds, before their paths
       int rootNr = 0; // with --add-root R: each path's root R (R-N from the second on, -OUTPUT past out), printed for it
       auto put = [&](const composite::Text &out, std::string_view output) { lineToStdout(o.addRoot.empty() ? out.clone() : permRoot(store, out, o.addRoot, rootNr, output)); };
       for (auto &p : paths)

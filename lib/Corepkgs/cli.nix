@@ -1493,8 +1493,8 @@ let
   # ~/.nix-profile (made a link to the profiles directory's `profile` when missing).  Operations: --query (-q) of the
   # profile's derivations or, with -a, of -f FILE's (else ~/.nix-defexpr's: <nix/env.nix>, in a child evaluation that
   # takes --arg and --argstr), with selectors and Nix's columns, --json or --xml; --list-generations, --rollback,
-  # --switch-generation (-G), --delete-generations, --switch-profile (-S), --version.  Installing, uninstalling and
-  # upgrading are not mlnix's yet.
+  # --switch-generation (-G), --delete-generations, --switch-profile (-S), --version; --install (-i), --uninstall (-e),
+  # --upgrade (-u), --set-flag and --set (envWrite).
   nixEnv = argv:
     let
       usage = msg: procExec { prog = self; args = [ "__usage" msg "nix-env" ]; };
@@ -1513,20 +1513,21 @@ let
           if match "-[a-zA-Z].+" a != null then go acc (splitShort a ++ r)
           else if ops ? ${a} then (if acc.op != null && acc.op != ops.${a} then usage "only one operation may be specified" else go (acc // { op = ops.${a}; }) r)
           else if a == "--help" then go (acc // { help = true; }) r
-          else if elem a [ "--profile" "-p" ] then need a r (v: go (acc // { profile = if hasPrefix "/" v then v else "${toString cwd}/${v}"; }))
+          else if elem a [ "--profile" "-p" ] then need a r (v: go (acc // { profile = absPath v; }))
           else if elem a [ "--file" "-f" ] then need a r (v: go (acc // { file = v; }))
           else if a == "--system-filter" then need a r (v: go (acc // { systemFilter = v; }))
           else if a == "--dry-run" then go (acc // { dryRun = true; notes = acc.notes + "(dry run; not doing anything)\n"; }) r
           else if elem a [ "--prebuilt-only" "-b" ] then go acc r
           else if elem a [ "--arg" "--argstr" ] then need a r (n: r2: need a r2 (v: go (acc // { evalArgs = acc.evalArgs ++ [ a n v ]; })))
-          else if elem a [ "--store" "--store-dir" "-I" ] then need a r (v: go (acc // { evalArgs = acc.evalArgs ++ [ a v ]; }))
+          else if elem a [ "--store" "--store-dir" ] then need a r (v: go (acc // { evalArgs = acc.evalArgs ++ [ a v ]; storeArgs = acc.storeArgs ++ [ a v ]; }))
+          else if a == "-I" then need a r (v: go (acc // { evalArgs = acc.evalArgs ++ [ a v ]; }))
           else if a == "--option" then need a r (_: r2: need a r2 (_: go acc))
           else if elem a [ "--include" "--force-name" ] then need a r (_: go acc)
           else if hasPrefix "-" a then
             (if a == "--from-profile" || (acc.op == "query" && elem a [ "-A" "--attr" ]) || (acc.op == "install" && a == "--priority")
              then need a r (v: go (acc // { flags = acc.flags ++ [ a v ]; })) else go (acc // { flags = acc.flags ++ [ a ]; }) r)
           else go (acc // { opArgs = acc.opArgs ++ [ a ]; }) r;
-      p = go { op = null; help = false; profile = null; file = null; dryRun = false; notes = ""; systemFilter = "*"; evalArgs = [ ]; flags = [ ]; opArgs = [ ]; } argv;
+      p = go { op = null; help = false; profile = null; file = null; dryRun = false; notes = ""; systemFilter = "*"; evalArgs = [ ]; storeArgs = [ ]; flags = [ ]; opArgs = [ ]; } argv;
       defexpr = "${home}/.nix-defexpr";
       profilesDir = "${stateHome}/nix/profiles";
       setup = if !(isNull (fsLstat defexpr)) then null else seqAll [ (mkdirs profilesDir) (mkdirs defexpr)
@@ -1578,7 +1579,7 @@ let
             else let ns = map (s: let n = genNum s; in if isNull n then usage "invalid generation number '${s}'" else n) a; in
               if pr.cur != null && elem pr.cur ns then fail "cannot delete current version of profile ${toJSON profile}" # (PathFmt: quoted)
               else removeVersions p.dryRun (filter (g: elem g.n ns) pr.gens))) ""))
-        else fail "'nix-env --${op}' is not supported by mlnix"))));
+        else envWrite p profile pr))));
 
   # nix-env --query (Nix's opQuery): the installed derivations (the profile's manifest.nix) or with -a those of -f FILE
   # (else ~/.nix-defexpr), filtered by --system-filter and the selectors (a NAME regex and a VERSION: Nix's DrvName),
@@ -1604,30 +1605,11 @@ let
         { skip = false; bad = null; attr = ""; available = false; status = false; noName = false; system = false; description = false; compare = false;
           drvPath = false; outPath = false; meta = false; xml = false; json = false; attrPath = false; } (genList (k: k) (length fl));
       want = { paths = q.outPath || q.status; inherit (q) drvPath meta description; }; # (a set with an outPath is that path to toJSON)
-      # the elements of an expression, from a child evaluation of <nix/env.nix> (its --arg and --argstr auto-call it)
-      # (with no --arg or --argstr a function at the top stays one, as Nix's nix-instantiate leaves it)
-      elementsOf = root: attr: fromJSON (runSelf ([ "instantiate" "--eval" "--strict" "--json" "--read-write-mode" ] ++ p.evalArgs ++ [ "-E"
-        "${if builtins.any (a: elem a [ "--arg" "--argstr" ]) p.evalArgs then "{ ... }@autoArgs:" else "let autoArgs = { }; in"} import <nix/env.nix> { root = ${root}; inherit autoArgs; attrPath = ${quote attr}; want = builtins.fromJSON ${quote (toJSON want)}; }" ]));
-      source = if isNull p.file then "${home}/.nix-defexpr" else if hasPrefix "/" p.file then p.file else "${toString cwd}/${p.file}";
-      srcType = let l = fsLstat (resolveLink source); in if isNull l then null else l.type;
-      avail = if !(q.available || q.compare) then [ ]
-        else if isNull srcType then fail "path '${source}' does not exist"
-        else if srcType == "directory" then [ ] # a channels directory (Nix's _combineChannels): none here
-        else filter (e: p.systemFilter == "*" || e.system == p.systemFilter) (elementsOf "import ${quote source}" q.attr);
-      prof = resolveLink profile;
-      installed = if q.available && !q.compare && !q.status then [ ]
-        else if pathExists (real "${prof}/manifest.json") then fail "profile '${profile}' is incompatible with 'nix-env'; please use 'nix profile' instead"
-        else if pathExists (real "${prof}/manifest.nix") then elementsOf "import ${quote (real "${prof}/manifest.nix")}" "" else [ ];
+      avail = if !(q.available || q.compare) then [ ] else filter (e: p.systemFilter == "*" || e.system == p.systemFilter) (envElements p want (envSource p fail) [ q.attr ]);
+      installed = if q.available && !q.compare && !q.status then [ ] else envInstalled p want fail profile;
       all = if q.available then avail else installed;
       other = if q.available then installed else avail;
-      # Nix's filterBySelector: each selector's matches in order, each element once; a selector matching none is an error,
-      # with up to three names that start like it
-      sels = map (s: let d = builtins.parseDrvName s; in { inherit s d; hits = filter (k: let e = elemAt all k; in
-        (d.name == "*" || match d.name e.pname != null) && (d.version == "" || d.version == e.version)) (genList (k: k) (length all)); })
-        (if p.opArgs == [ ] then [ "*" ] else p.opArgs);
-      bad = filter (x: x.hits == [ ] && x.s != "*") sels;
-      near = n: foldl' (acc: e: if length acc >= 3 || !(hasPrefix n e.pname) then acc else uniq (acc ++ [ e.pname ])) [ ] all;
-      picked = map (elemAt all) (foldl' (acc: x: acc ++ filter (k: !(elem k acc)) x.hits) [ ] sels);
+      picked = filterBySelector fail false all p.opArgs;
       upper = replaceStrings (lowerChars) (upperChars);
       elems = builtins.sort (a: b: upper a.name < upper b.name) picked;
       instPaths = map (e: e.path) installed;
@@ -1665,11 +1647,199 @@ let
     in
     if q.bad != null then usage "unknown flag '${q.bad}'"
     else if q.attrPath && !q.available then usage "--attr-path(-P) only works with --available"
-    else seq installed (seq avail (
-      if bad != [ ] then fail "selector '${(head bad).s}' matches no derivations${let n = near (head bad).d.name; in if n == [ ] then "" else ", maybe you meant:${concatStringsSep "" (map (x: "\n${x}") n)}"}"
-      else if q.json then "${dump2 "" (builtins.listToAttrs (map (e: { name = e.attrPath; value = json e; }) elems))}\n"
+    else seq installed (seq avail (seq picked (
+      if q.json then "${dump2 "" (builtins.listToAttrs (map (e: { name = e.attrPath; value = json e; }) elems))}\n"
       else if q.xml then "<?xml version='1.0' encoding='utf-8'?>\n<items>\n${concatStringsSep "" (map xitem elems)}</items>\n"
-      else table (map row elems)));
+      else table (map row elems))));
+  # Nix's absPath: relative to the working directory, `.`, `..` and repeated slashes resolved
+  absPath = v: "/${concatStringsSep "/" (foldl' (acc: c: if c == "" || c == "." then acc else if c == ".." then (if acc == [ ] then [ ] else init acc) else acc ++ [ c ])
+    [ ] (filter builtins.isString (split "/" (if hasPrefix "/" v then v else "${toString cwd}/${v}"))))}";
+  # nix-env's source expression (Nix's lookupFileArg and loadSourceExpr): -f FILE (a directory: its default.nix), else
+  # ~/.nix-defexpr; a directory of channels is no expression here (`[ ]`)
+  envSource = p: fail:
+    let source = if isNull p.file then "${home}/.nix-defexpr" else if hasPrefix "/" p.file then p.file else "${toString cwd}/${p.file}";
+        l = fsLstat (resolveLink source); in
+    if isNull l then fail "path '${source}' does not exist"
+    else if l.type == "directory" then (if pathExists "${source}/default.nix" then "import ${quote "${source}/default.nix"}" else "[ ]")
+    else "import ${quote source}";
+  # nix-env's elements of an expression (<nix/env.nix>, evaluated in a child that takes --arg and --argstr: with none, a
+  # function at the top stays one, as Nix's nix-instantiate leaves it), along each attribute path, as `want` asks
+  envElements = p: want: root: attrPaths: fromJSON (runSelf ([ "instantiate" "--eval" "--strict" "--json" "--read-write-mode" ] ++ p.evalArgs ++ [ "-E"
+    "${if builtins.any (a: elem a [ "--arg" "--argstr" ]) p.evalArgs then "{ ... }@autoArgs:" else "let autoArgs = { }; in"} import <nix/env.nix> { root = ${root}; inherit autoArgs; attrPaths = builtins.fromJSON ${quote (toJSON attrPaths)}; want = builtins.fromJSON ${quote (toJSON want)}; }" ]));
+  # Nix's queryInstalled: a profile's elements, from its manifest.nix (none without one; a `nix profile` profile refused)
+  envInstalled = p: want: fail: profile:
+    let prof = resolveLink profile; m = resolveLink "${prof}/manifest.nix"; in
+    if pathExists (real "${prof}/manifest.json") then fail "profile ${toJSON profile} is incompatible with 'nix-env'; please use 'nix profile' instead"
+    else if pathExists (real m) then envElements p want "import ${quote m}" [ "" ] else [ ];
+  # Nix's DrvName.matches: the name a regex (\"*\" any), the version equal when given
+  drvMatches = d: e: (d.name == "*" || match d.name e.pname != null) && (d.version == "" || d.version == e.version);
+  # Nix's queryMetaInt "priority" (an integer, or a string of one; else 0) and queryMetaBool "keep"
+  prioOf = e: let x = e.metaValid.priority or 0; m = if builtins.isString x then match "(-?)0*([0-9]+)" x else null; in
+    if builtins.isInt x then x else if m != null then (if head m == "-" then 0 - fromJSON (elemAt m 1) else fromJSON (elemAt m 1)) else 0;
+  isKeep = e: let k = e.metaValid.keep or false; in k == true || k == "true";
+  # Nix's filterBySelector: each selector's matches in order (with newestOnly, pickNewestOnly's best of each name: this
+  # system's, then the highest priority, then the newest version, in name order), each element once; a selector
+  # matching none is an error, with up to three names that start like it
+  filterBySelector = fail: newestOnly: all: args:
+    let
+      ks = genList (k: k) (length all);
+      newest = hits: let r = foldl' (st: k: let m = elemAt all k; c = st.${m.pname} or null; cur = elemAt all c;
+          sys = if c == null then 1 else if m.system == cur.system then 0 else if m.system == builtins.currentSystem then 1 else if cur.system == builtins.currentSystem then -1 else 0;
+          cmp = if sys != 0 then sys else if prioOf cur != prioOf m then (if prioOf cur > prioOf m then 1 else -1) else builtins.compareVersions m.version cur.version; in
+        if cmp > 0 then st // { ${m.pname} = k; } else st) { } hits; in map (n: r.${n}) (attrNames r);
+      sels = map (s: let d = builtins.parseDrvName s; hits = filter (k: drvMatches d (elemAt all k)) ks; in
+        { inherit s d; n = length hits; hits = if newestOnly then newest hits else hits; }) (if args == [ ] then [ "*" ] else args);
+      bad = filter (x: x.n == 0 && x.s != "*") sels;
+      near = n: foldl' (acc: e: if length acc >= 3 || !(hasPrefix n e.pname) then acc else uniq (acc ++ [ e.pname ])) [ ] all;
+    in
+    if bad != [ ] then fail "selector '${(head bad).s}' matches no derivations${let n = near (head bad).d.name; in if n == [ ] then "" else ", maybe you meant:${concatStringsSep "" (map (x: "\n${x}") n)}"}"
+    else map (elemAt all) (foldl' (acc: x: acc ++ filter (k: !(elem k acc)) x.hits) [ ] sels);
+  # libstdc++'s std::partition (bidirectional: from both ends, swapping), as Nix's uninstall leaves its elements:
+  # { arr; split } (pred true before split)
+  stdPartition = pred: arr0:
+    let
+      swap = arr: i: j: genList (k: if k == i then elemAt arr j else if k == j then elemAt arr i else elemAt arr k) (length arr);
+      fwd = arr: i: last: if i == last then i else if pred (elemAt arr i) then fwd arr (i + 1) last else i;
+      back = arr: first: j: if j == first then j else if !(pred (elemAt arr j)) then back arr first (j - 1) else j;
+      loop = arr: first: last: let f = fwd arr first last; in
+        if f == last then { inherit arr; split = f; }
+        else let l = back arr f (last - 1); in if l == f then { inherit arr; split = f; } else loop (swap arr f l) (f + 1) l;
+    in loop arr0 0 (length arr0);
+  # Nix's printAmbiguous: a set's attributes in name order as `{ a = V; }`, a list as `[ V ]`, strings as literals
+  ambiguous = v:
+    if builtins.isAttrs v then "{ ${concatStringsSep "" (map (k: "${k} = ${ambiguous v.${k}}; ") (attrNames v))}}"
+    else if builtins.isList v then "[ ${concatStringsSep "" (map (x: "${ambiguous x} ") v)}]"
+    else if builtins.isString v then quote v else if builtins.isBool v then (if v then "true" else "false")
+    else if isNull v then "null" else toString v;
+  # nix-env's builds (Nix's buildPaths: by name, as its worker takes them; no printMissing, no warning)
+  envBuild = p: ds: if ds == [ ] then null else
+    runSelf ([ "store" "--nix-env" ] ++ p.storeArgs ++ [ "-r" ] ++ builtins.sort (a: b: pathName a < pathName b || (pathName a == pathName b && a < b)) ds);
+  # Nix's printMissing of elements: the derivations to be built
+  envMissing = p: es: let ds = filter (d: d != null) (map (e: e.drvPath) es); in if ds == [ ] then null else runSelf ([ "store" "-r" "--dry-run" ] ++ p.storeArgs ++ ds);
+  # Nix's createGeneration and switchLink: PROFILE-(N+1)-link rooted at the path unless the newest version links there
+  # already, then PROFILE switched to that version
+  switchVersion = storeArgs: pr: path:
+    let last = if pr.gens == [ ] then null else elemAt pr.gens (length pr.gens - 1);
+        same = last != null && (fsLstat last.path).target == path;
+        gen = if same then last.path else "${pr.dir}/${pr.name}-${toString ((if isNull last then 0 else last.n) + 1)}-link"; in
+    seqAll [ (mkdirs pr.dir) (if same then null else runSelf ([ "store" ] ++ storeArgs ++ [ "-r" path "--add-root" gen ])) (switchLink pr gen) ];
+  # Nix's createUserEnv: the elements' derivations built, their manifest (each as a pseudo-derivation: type, name,
+  # system, outPath, outputs and each one's outPath, its valid meta; Nix's printAmbiguous of the list) added as
+  # env-manifest.nix referring to the outputs it installs, Nix's buildenv.nix built on it, the profile switched to that
+  userEnv = p: pr: els:
+    let
+      pseudo = e: { type = "derivation"; inherit (e) name; outPath = e.path; outputs = attrNames e.install; meta = e.metaValid; }
+        // (if e.system == "" then { } else { inherit (e) system; }) // mapAttrs (o: path: { outPath = path; }) e.install;
+      list = map pseudo els;
+      refs = uniq (concatMap (e: builtins.attrValues e.install) els);
+      manifest = builtins.toFile "env-manifest.nix" (builtins.appendContext (ambiguous list) (builtins.listToAttrs (map (r: { name = r; value = { path = true; }; }) refs)));
+      env = import <nix/buildenv.nix> { derivations = list; inherit manifest; };
+    in seq (seqAll [ (envBuild p (filter (d: d != null) (map (e: e.drvPath) els))) (envBuild p [ (builtins.unsafeDiscardStringContext env.drvPath) ])
+      (switchVersion p.storeArgs pr (builtins.unsafeDiscardStringContext env.outPath)) ]) "";
+  # Nix's builtin:buildenv (mlnix runs `nix __buildenv` in the user environment derivation's environment): each of
+  # $derivations' packages (ACTIVE PRIORITY N PATH...) linked into $out as Nix's buildProfile links them, then
+  # $out/manifest.nix to $manifest; a conflict is the builder's error
+  buildEnv =
+    let
+      toks = filter (t: builtins.isString t && t != "") (split "[ \t\n]+" (getEnv "derivations"));
+      pkgs = i: if i >= length toks then [ ] else let c = fromJSON (elemAt toks (i + 2)); in
+        [ { active = elemAt toks i != "false"; priority = fromJSON (elemAt toks (i + 1)); storePaths = genList (k: elemAt toks (i + 3 + k)) c; } ] ++ pkgs (i + 3 + c);
+      ps = pkgs 0;
+      tree = profileTree (builtins.listToAttrs (genList (k: { name = toString k; value = elemAt ps k; }) (length ps)));
+      out = getEnv "out";
+    in
+    if tree ? __conflict then say "" (errorWords (let c = tree.__conflict; in if builtins.isString c then c
+      else "Unable to build profile. There is a conflict for the following files:\n\n  ${toJSON c.a}\n  ${toJSON c.b}")) 1
+    else seq (seqAll [ (emit out tree) (fsSymlink { target = getEnv "manifest"; link = "${out}/manifest.nix"; }) ]) "";
+
+  # nix-env's writes (Nix's opInstall, opUninstall, opUpgrade, opSetFlag, opSet): the elements chosen as Nix chooses
+  # them (queryInstSources: selectors over -f's derivations, newest of each name; -A attribute paths; -E functions of
+  # the expression; store paths; --from-profile's elements), the lines Nix prints, then unless it is a dry run the new
+  # user environment (userEnv) or, for --set, the one derivation's output as the profile's next version
+  envWrite = p: profile: pr:
+    let
+      usage = msg: procExec { prog = self; args = [ "__usage" msg "nix-env" ]; };
+      fail = msg: say "" (errorWords msg) 1;
+      op = p.op; fl = p.flags; has = f: elem f fl;
+      want = { manifest = true; };
+      # each operation's flags (Nix's parseInstallSourceOptions and its own); anything else an unknown flag
+      own = { install = [ "--preserve-installed" "-P" "--remove-all" "-r" "--priority" ]; upgrade = [ "--lt" "--leq" "--eq" "--always" ]; set = [ ]; }.${op} or null;
+      srcFlags = [ "-A" "--attr" "-E" "--from-expression" "--from-profile" ];
+      chk = foldl' (acc: k: let f = elemAt fl k; in
+          if acc.skip then acc // { skip = false; } else if acc.bad != null then acc
+          else if own != null && (f == "--from-profile" || (f == "--priority" && op == "install")) then acc // { skip = true; ${f} = elemAt fl (k + 1); }
+          else if own != null && (elem f srcFlags || elem f own) then acc else acc // { bad = f; })
+        { skip = false; bad = null; "--from-profile" = null; "--priority" = null; } (genList (k: k) (length fl));
+      prio = chk."--priority";
+      src = if chk."--from-profile" != null then "profile" else if has "-A" || has "--attr" then "attrs" else if has "-E" || has "--from-expression" then "exprs"
+        else if p.opArgs != [ ] && match ".*/.*" (head p.opArgs) != null then "paths" else "drvs";
+      installed = envInstalled p want fail profile;
+      absolute = absPath;
+      storePathOf = a: let r = resolveLink (absolute a); rest = substring (builtins.stringLength builtins.storeDir + 1) (builtins.stringLength r) r; in
+        if !(hasPrefix "${builtins.storeDir}/" r) then fail "path '${absolute a}' is not in the Nix store" else "${builtins.storeDir}/${head (split "/" rest)}";
+      # a store path installed as itself (Nix's srcStorePaths: a derivation's `out` output; its name kept, ".drv" too)
+      pathElement = a: let path = storePathOf a; name = pathName path; drv = builtins.match ".*\\.drv" path != null;
+          out = if !drv then path else head (filter (o: pathName o == substring 0 (builtins.stringLength name - 4) name)
+            (lines (runSelf ([ "store" ] ++ p.storeArgs ++ [ "-q" "--outputs" path ])))); n = builtins.parseDrvName name; in
+        { inherit name; pname = n.name; inherit (n) version; system = ""; path = out; drvPath = if drv then path else null; install = { out = out; }; metaValid = { }; };
+      sources = newest: let root = envSource p fail; in
+        if src == "profile" then filterBySelector fail newest (envInstalled p want fail (absolute chk."--from-profile")) p.opArgs
+        else if src == "attrs" then envElements p want root p.opArgs
+        else if src == "exprs" then concatMap (a: envElements p want "(${a}) (${root})" [ "" ]) p.opArgs
+        else if src == "paths" then map pathElement p.opArgs
+        else filterBySelector fail newest (filter (e: p.systemFilter == "*" || e.system == p.systemFilter) (envElements p want root [ "" ])) p.opArgs;
+      # Nix's installDerivations: an installed element of a new one's name replaced (unless -P, or its meta.keep);
+      # with -r none kept and no lines
+      install = let
+          new = map (e: if prio == null then e else e // { metaValid = e.metaValid // { priority = prio; }; }) (sources true);
+          names = map (e: e.pname) new; removeAll = has "-r" || has "--remove-all";
+          olds = map (i: { inherit i; keep = has "-P" || has "--preserve-installed" || !(elem i.pname names) || isKeep i; }) (if removeAll then [ ] else installed);
+          lines = if removeAll then "" else concatStringsSep "" (map (o: if o.keep then "" else "replacing old '${o.i.name}'\n") olds ++ map (e: "installing '${e.name}'\n") new);
+        in if prio != null && match "-?[0-9]+" prio == null then usage "'--priority' requires an integer argument"
+          else note lines (seq (envMissing p new) (if p.dryRun then "" else userEnv p pr (new ++ map (o: o.i) (filter (o: o.keep) olds))));
+      # Nix's uninstallDerivations: each selector (a path: that output; else a name) partitions the elements in place
+      uninstall = let
+          step = st: sel:
+            let pred = if match ".*/.*" sel != null then (let sp = storePathOf sel; in e: e.path != sp) else let d = builtins.parseDrvName sel; in e: !(drvMatches d e);
+                r = stdPartition pred st.elems; gone = genList (k: elemAt r.arr (r.split + k)) (length r.arr - r.split); in
+            { elems = genList (elemAt r.arr) r.split;
+              lines = st.lines + (if gone == [ ] then "warning: selector '${sel}' matched no installed derivations\n" else "") + concatStringsSep "" (map (e: "uninstalling '${e.name}'\n") gone); };
+          r = foldl' step { elems = installed; lines = ""; } p.opArgs;
+        in note r.lines (if p.dryRun then "" else userEnv p pr r.elems);
+      # Nix's upgradeDerivations: each installed element (but a kept one) the best of the source's of its name within the
+      # version bound (--lt, --leq, --eq, --always) and never of a lower priority; the highest priority, then the newest
+      upgrade = let
+          kind = foldl' (k: f: if elem f [ "--lt" "--leq" "--eq" "--always" ] then f else k) "--lt" fl;
+          avail = sources false;
+          pick = i: if isKeep i then { e = i; line = ""; } else
+            let ok = j: prioOf j <= prioOf i && j.pname == i.pname && (let d = builtins.compareVersions i.version j.version; in
+                  if kind == "--lt" then d < 0 else if kind == "--leq" then d <= 0 else if kind == "--eq" then d == 0 else true);
+                best = foldl' (b: j: if !(ok j) then b else if b == null then j
+                  else let d2 = if prioOf j != prioOf b then (if prioOf j < prioOf b then -1 else 1) else builtins.compareVersions b.version j.version; in
+                    if d2 < 0 then j else b) null avail; in
+            if best != null && best.path != i.path
+            then { e = best; line = "${if builtins.compareVersions i.version best.version <= 0 then "upgrading" else "downgrading"} '${i.name}' to '${best.name}'\n"; }
+            else { e = i; line = ""; };
+          picks = map pick installed; new = map (x: x.e) picks;
+        in note (concatStringsSep "" (map (x: x.line) picks)) (seq (envMissing p new) (if p.dryRun then "" else userEnv p pr new));
+      # Nix's opSetFlag: NAME VALUE on the elements the selectors match (the first match's), every selector used
+      setFlag = if length p.opArgs < 2 then usage "not enough arguments to '--set-flag'" else
+        let name = head p.opArgs; value = elemAt p.opArgs 1; ss = tail (tail p.opArgs); ds = map builtins.parseDrvName ss;
+            step = st: e: let k = filter (i: drvMatches (elemAt ds i) e) (genList (i: i) (length ds)); in
+              if k == [ ] then st // { elems = st.elems ++ [ e ]; }
+              else { elems = st.elems ++ [ (e // { metaValid = e.metaValid // { ${name} = value; }; }) ]; hits = st.hits // { ${toString (head k)} = true; };
+                lines = st.lines + "setting flag on '${e.name}'\n"; };
+            r = foldl' step { elems = [ ]; hits = { }; lines = ""; } installed;
+            unused = filter (i: !(r.hits ? ${toString i}) && elemAt ss i != "*") (genList (i: i) (length ss));
+        in note r.lines (if unused != [ ] then fail "selector '${elemAt ss (head unused)}' matches no derivations" else userEnv p pr r.elems);
+      # Nix's opSet: one derivation, built, its output the profile's next version
+      set = let es = sources true; in
+        if length es != 1 then fail "--set requires exactly one derivation"
+        else seq (envMissing p es) (if p.dryRun then "" else seq (envBuild p (filter (d: d != null) [ (head es).drvPath ])) (seq (switchVersion p.storeArgs pr (head es).path) ""));
+    in
+    if chk.bad != null then usage "unknown flag '${chk.bad}'"
+    else if op == "install" then install else if op == "uninstall" then uninstall else if op == "upgrade" then upgrade
+    else if op == "set-flag" then setFlag else set;
   lowerChars = [ "a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "l" "m" "n" "o" "p" "q" "r" "s" "t" "u" "v" "w" "x" "y" "z" ];
   upperChars = [ "A" "B" "C" "D" "E" "F" "G" "H" "I" "J" "K" "L" "M" "N" "O" "P" "Q" "R" "S" "T" "U" "V" "W" "X" "Y" "Z" ];
   # Nix's printTable: each column but the last padded to its widest entry and two spaces (a newline printed as a space)
@@ -1682,5 +1852,6 @@ let
 in
 if head args == "__collect-garbage" then collectGarbage (tail args)
 else if head args == "__env" then nixEnv (tail args)
+else if head args == "__buildenv" then buildEnv
 else if head args == "__prefetch-url" then prefetchUrl (tail args) else
 command line.cmd line.rest

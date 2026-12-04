@@ -344,13 +344,14 @@ struct StoreSettings {
   unsigned cores = 0;
   bool keepFailed = false;
   bool quietBuilds = false;              // a builder's output kept for its failure's report, not shown as it comes (nix build's)
+  bool quietMissing = false;             // buildPaths without printMissing's lines first (nix-env's createUserEnv builds)
   composite::Text system;
   StoreSettings() = default;
   StoreSettings(StoreSettings &&) = default;
   StoreSettings &operator=(StoreSettings &&) = default;
   StoreSettings(const StoreSettings &o)
       : storeDir(o.storeDir.clone()), realRoot(o.realRoot.clone()), stateDir(o.stateDir.clone()), readOnly(o.readOnly), dummy(o.dummy), cores(o.cores),
-        keepFailed(o.keepFailed), quietBuilds(o.quietBuilds), system(o.system.clone()) {}
+        keepFailed(o.keepFailed), quietBuilds(o.quietBuilds), quietMissing(o.quietMissing), system(o.system.clone()) {}
   StoreSettings &operator=(const StoreSettings &o) {
     if (this != &o) { StoreSettings t(o); *this = static_cast<StoreSettings &&>(t); }
     return *this;

@@ -64,12 +64,17 @@ bool enterStore(const composite::Text &real, const composite::Text &logical) {
 #endif
 } // namespace
 
-/// A store path's info as its tree on disk gives it: the path, its NAR's SHA-256 and size (the rest is the caller's).
-static PathInfo infoOf(std::string_view path, const composite::Text &real) {
+/// A store path's info as its tree on disk gives it (the path, its NAR's SHA-256 and size), with its references and
+/// content address (the rest is the caller's).
+static PathInfo infoOf(std::string_view path, const composite::Text &real, SortedSet refs = {}, composite::Text ca = {}) {
   PathInfo info;
   auto [nh, ns] = hashPath(real);
-  info.path = composite::Text(path), info.narHash = nh, info.narSize = ns;
+  info.path = composite::Text(path), info.narHash = nh, info.narSize = ns, info.references = composite::mv(refs), info.ca = composite::mv(ca);
   return info;
+}
+/// Nix's content address of a path added by its contents: fixed:r: (a NAR's hash), text: or fixed: (a file's), the hash
+static composite::Text caOf(FileIngestionMethod m, const Hash &h) {
+  return composite::cat(m == FileIngestionMethod::NixArchive ? "fixed:r:" : m == FileIngestionMethod::Text ? "text:" : "fixed:", h.to_string(HashFormat::Nix32, true));
 }
 
 Store::Store(StoreSettings s) : settings(std::move(s)) {
@@ -245,11 +250,7 @@ composite::Text Store::addToStore(std::string_view name, std::string_view srcPat
     writeFile(real, readFile(srcPath), (st.st_mode & S_IXUSR) ? 0755 : 0644);
   }
   canonicalisePathMetaData(real);
-  PathInfo info = infoOf(dst, real);
-  info.references = refs;
-  info.ca = composite::cat(method == FileIngestionMethod::NixArchive ? "fixed:r:" : method == FileIngestionMethod::Text ? "text:" : "fixed:",
-                           h.to_string(HashFormat::Nix32, true));
-  registerValidPath(info);
+  registerValidPath(infoOf(dst, real, refs, caOf(method, h)));
   return dst;
 }
 
@@ -263,10 +264,7 @@ composite::Text Store::addTextToStore(std::string_view name, std::string_view te
   if (pathExists(real)) deletePathRecursive(real);
   writeFile(real, text, 0644);
   canonicalisePathMetaData(real);
-  PathInfo info = infoOf(dst, real);
-  info.references = refs;
-  info.ca = composite::cat("text:", h.to_string(HashFormat::Nix32, true));
-  registerValidPath(info);
+  registerValidPath(infoOf(dst, real, refs, caOf(FileIngestionMethod::Text, h)));
   return dst;
 }
 
@@ -607,8 +605,8 @@ void Store::buildPaths(const composite::MutableSeries<composite::Text> &drvs, bo
     order.append(d.clone());
   };
   for (auto &d : will) visit(visit, d);
-  if (!order.empty()) log(order.size() == 1 ? composite::Text("this derivation will be built:") : composite::cat("these ", order.size(), " derivations will be built:"));
-  for (auto &d : order) log(composite::cat("  ", d));
+  if (!order.empty() && !settings.quietMissing) log(order.size() == 1 ? composite::Text("this derivation will be built:") : composite::cat("these ", order.size(), " derivations will be built:"));
+  for (auto &d : order) if (!settings.quietMissing) log(composite::cat("  ", d));
   if (!dryRun) for (auto &d : drvs) buildDerivation(d);
 }
 
@@ -670,13 +668,9 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
                                    got.to_string(HashFormat::SRI, true)));
       }
     }
-    PathInfo info = infoOf(path, real);
-    info.references = o.kind == DerivationOutput::CAFixed ? SortedSet{}
-                                                         : scanForReferences(real, candidates);
+    bool fixed = o.kind == DerivationOutput::CAFixed;
+    PathInfo info = infoOf(path, real, fixed ? SortedSet{} : scanForReferences(real, candidates), fixed ? caOf(o.method, o.hash) : composite::Text());
     info.deriver = composite::Text(drvPath), info.ultimate = true; // built here: trusted as Nix's ultimate paths are
-    if (o.kind == DerivationOutput::CAFixed)
-      info.ca = composite::cat(o.method == FileIngestionMethod::NixArchive ? "fixed:r:" : "fixed:",
-                               o.hash.to_string(HashFormat::Nix32, true));
     registerValidPath(info);
   }
   visiting.erase(drvPath);
@@ -730,8 +724,13 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
     env["NIX_ATTRS_SH_FILE"] = top + "/.attrs.sh";
   }
 
-  composite::MutableSeries<composite::Text> args; // argv: the builder's base name, then the arguments, rewritten
-  args.append(baseNameOf(drv.builder));
+  // argv: the builder's base name, then the arguments, rewritten.  builtin:buildenv (Nix's user environment builder) is
+  // mlnix's own, cli.nix's: this program run as `nix __buildenv` with the derivation's environment
+  bool own = drv.builder == "builtin:buildenv";
+  composite::Text prog = own ? nixsys::executablePath() : drv.builder.clone();
+  composite::MutableSeries<composite::Text> args;
+  args.append(own ? composite::Text("nix") : baseNameOf(drv.builder));
+  if (own) args.append(composite::Text("__buildenv"));
   for (auto &a : drv.args) args.append(rewritePlaceholders(a, rewrites));
   composite::Text envBlock, argBlock; // the strings, `k=v` and the arguments, each NUL-ended in one room (BuilderOps.mlir)
   composite::MutableSeries<char *> envp(env.size() + 1), argv(args.size() + 1);
@@ -751,7 +750,7 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
     dup2(open("/dev/null", O_RDONLY), 0); // nothing to read; its output and errors into the pipe
     dup2(pipeFds[1], 1), dup2(pipeFds[1], 2), close(pipeFds[0]), close(pipeFds[1]);
     setsid(), umask(0022); // as Nix's builder: a session of its own, a predictable umask (outputs not group-writable)
-    execve(drv.builder.c_str(), argv.data(), envp.data());
+    execve(prog.c_str(), argv.data(), envp.data());
     fprintf(stderr, "error: executing '%s': %s\n", drv.builder.c_str(), strerror(errno));
     _exit(127);
   }
