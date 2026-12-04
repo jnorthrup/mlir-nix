@@ -681,7 +681,16 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
 extern "C" int64_t nixstore_ts_cstrs(composite::Text *t, const void *rows, int64_t n, int64_t pairs, char **ptrs);
 void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
                        const SortedMap<composite::Text> &outputs) {
-  composite::Text top = nixsys::tempDir(composite::cat("nix-build-", drv.name).c_str());
+  // the build directory: Nix 2.35's (its build-dir default, /nix/var/nix/builds/nix-PID-N) for a store at /nix/store where
+  // that can be made, else a temporary directory
+  static uint32_t serial = uint32_t(nixsys::monotonicNs());
+  composite::Text top;
+  if (settings.realRoot.empty() && settings.storeDir == "/nix/store") try {
+      createDirs("/nix/var/nix/builds");
+      for (int i = 0; i < 100 && top.empty(); i++)
+        if (composite::Text t = composite::cat("/nix/var/nix/builds/nix-", getpid(), "-", serial++); mkdir(t.c_str(), 0700) == 0) top = composite::mv(t);
+    } catch (Error &) {}
+  if (top.empty()) top = nixsys::tempDir(composite::cat("nix-build-", drv.name).c_str());
   if (top.empty()) throw Error(composite::cat("creating build directory: ", strerror(errno)));
 
   SortedMap<composite::Text> env;
@@ -715,7 +724,7 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
   // output paths in the environment, arguments and structured attributes.
   SortedMap<composite::Text> rewrites;
   for (auto &[n, p] : outputs) rewrites[hashPlaceholder(n)] = p.clone();
-  for (auto &[k, v] : drv.env) env[k] = rewritePlaceholders(v, rewrites);
+  if (!drv.structuredAttrs) for (auto &[k, v] : drv.env) env[k] = rewritePlaceholders(v, rewrites); // (else .attrs.*, Nix's initEnv)
   if (drv.structuredAttrs) {
     auto [json, sh] = structuredAttrsFiles(*drv.structuredAttrs, outputs, rewrites);
     writeFile(top + "/.attrs.json", json);

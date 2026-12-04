@@ -125,6 +125,13 @@ template <class V> struct SortedMap {
     return i >= 0 ? begin() + i : settle(i, Row{composite::Text(k), V()});
   }
   V &operator[](std::string_view k) { return place(k)->second; }
+  /// Drops k (SortedSet's erase): false when it was not there.
+  bool erase(std::string_view k) {
+    int64_t i = row(k);
+    if (i < 0) return false;
+    nixstore_ts_rowrotate(rows.data(), i, rows.size(), 1, sizeof(Row)), rows.pop();
+    return true;
+  }
   V &at(std::string_view k) { Row *r = find(k); if (r == end()) throw std::out_of_range(composite::cat("no entry '", k, "'").c_str()); return r->second; }
   const V &at(std::string_view k) const { const Row *r = find(k); if (r == end()) throw std::out_of_range(composite::cat("no entry '", k, "'").c_str()); return r->second; }
   /// An entry, moved in: at the end when it sorts there (the hint is the end), else where it sorts; an existing key keeps its value.

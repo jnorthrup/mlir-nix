@@ -586,7 +586,8 @@ int cmdStore(int argc, char **argv, int start) {
     } else if (a == "--include-outputs") includeOutputs = true;
     else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") recursive = true;
-    else if (a == "--dry-run" || a == "--nix-cli") (a == "--dry-run" ? o.dryRun : nixCli) = true;
+    else if (a == "--dry-run") o.dryRun = true;
+    else if (a == "--nix-cli") nixCli = o.store.quietBuilds = true; // the nix command's: builders' output kept for a failure's report
     else if (a == "--nix-env") o.store.quietMissing = true; // nix-env's builds: Nix's buildPaths alone (no missing, no warning)
     else if (a == "--add-root") { if (++i >= argc) usage("'--add-root' requires an argument"); o.addRoot = argv[i]; }
     else if (a == "--indirect") {} // Nix's: accepted, no effect

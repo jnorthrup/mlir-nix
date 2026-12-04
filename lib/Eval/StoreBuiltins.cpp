@@ -552,8 +552,8 @@ void registerStoreBuiltins(EvalState &state) {
   });
   S.addPrimOp("__readFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text p = st.realisedPath(*args[0], pos);
-    composite::Text real = regularFile(st.realisePath(p, pos));
-    composite::Text s = nixstore::readFile(real);
+    // a corepkg (<nix/get-env.sh>) is read from the binary as import reads it; any other path from its file
+    composite::Text s = p.starts_with("/__corepkgs__/") ? readSource(p) : nixstore::readFile(regularFile(st.realisePath(p, pos)));
     if (s.find('\0') != composite::npos)
       throw EvalError(composite::cat("the contents of the file '", p, "' cannot be represented as a Nix string"), pos);
     NixStringContext refs;
@@ -773,6 +773,21 @@ static void registerBoundary(EvalState &S) {
   S.addPrimOp("storeDerivation", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text drvPath(st.forceStringNoCtx(*args[0], pos));
     st.mkString(v, nixstore::derivationToJSON(st.store->storeDir(), drvPath, st.store->readDerivation(drvPath)));
+  });
+  // storeEnvDerivation { drv; script; json? }: Nix's getDerivationEnvironment (nix develop's): DRV with SCRIPT (get-env.sh,
+  // in the store) its one argument and an input, its reference checks dropped (structured attributes: JSON, the text
+  // without outputChecks), named NAME-env, each input-addressed or fixed output deferred and filled in again; written
+  S.addPrimOp("storeEnvDerivation", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    composite::Text script = pathArg(st, *args[0], "script", pos);
+    nixstore::Derivation drv = st.store->readDerivation(pathArg(st, *args[0], "drv", pos));
+    drv.args = {}, drv.args.append(script.clone()), drv.inputSrcs.insert(script);
+    if (args[0]->attrs->get(st.symbols.create("json"))) drv.structuredAttrs = pathArg(st, *args[0], "json", pos);
+    for (const char *k : {"allowedReferences", "allowedRequisites", "disallowedReferences", "disallowedRequisites"}) drv.env.erase(k);
+    drv.name = composite::cat(drv.name, "-env"), drv.env["name"] = drv.name.clone();
+    for (auto &[n, o] : drv.outputs)
+      if (o.kind == nixstore::DerivationOutput::InputAddressed || o.kind == nixstore::DerivationOutput::CAFixed) o = {}, drv.env[n] = "";
+    st.store->fillInOutputPaths(drv);
+    st.mkString(v, st.store->writeDerivation(std::move(drv)));
   });
   // fsLstat PATH: null where nothing is, else { type ("regular", "directory", "symlink" or "unknown"); size; executable; target
   // (a symlink's, else null); mtime; }
