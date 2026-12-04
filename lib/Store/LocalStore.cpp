@@ -64,6 +64,14 @@ bool enterStore(const composite::Text &real, const composite::Text &logical) {
 #endif
 } // namespace
 
+/// A store path's info as its tree on disk gives it: the path, its NAR's SHA-256 and size (the rest is the caller's).
+static PathInfo infoOf(std::string_view path, const composite::Text &real) {
+  PathInfo info;
+  auto [nh, ns] = hashPath(real);
+  info.path = composite::Text(path), info.narHash = nh, info.narSize = ns;
+  return info;
+}
+
 Store::Store(StoreSettings s) : settings(std::move(s)) {
   if (settings.stateDir.empty())
     settings.stateDir = settings.realRoot.empty() ? composite::cat(nixsys::home(), "/.local/state/mlnix") : settings.realRoot + "/nix/var/mlnix";
@@ -138,7 +146,8 @@ composite::Maybe<PathInfo> Store::queryPathInfo(std::string_view path) {
     else if (r[3 * i] == 1) info.narSize = nixsys::stoValue("stoull", nixsys::readUnsigned(v));
     else if (r[3 * i] == 2) info.references.insert(v);
     else if (r[3 * i] == 3) info.deriver = composite::Text(v);
-    else info.ca = composite::Text(v);
+    else if (r[3 * i] == 4) info.ca = composite::Text(v);
+    else if (r[3 * i] == 5) info.sigs.insert(v); else info.ultimate = true;
   }
   return info;
 }
@@ -152,6 +161,8 @@ void Store::registerValidPath(const PathInfo &info) {
   composite::Text s, h = info.narHash.to_string(HashFormat::Nix32, true);
   nixstore_ts_infotext(&s, info.path.data(), info.path.size(), h.data(), h.size(), info.narSize, info.references.begin(),
                        info.references.size(), info.deriver.data(), info.deriver.size(), info.ca.data(), info.ca.size());
+  for (auto &g : info.sigs) s.put("sig: ").put(g).put("\n"); // then its signatures, and whether it was built here
+  if (info.ultimate) s.put("ultimate: 1\n");
   composite::Text f = infoFile(info.path); // written through `f.tmp` and renamed, and the index told (StoreIndex.mlir)
   if (int64_t rc = nixsi_register(f.c_str(), s.data(), s.size()))
     throw Error(composite::cat(rc == 1 ? "creating" : "writing", " file '", f, ".tmp': ", strerror(errno)));
@@ -234,11 +245,7 @@ composite::Text Store::addToStore(std::string_view name, std::string_view srcPat
     writeFile(real, readFile(srcPath), (st.st_mode & S_IXUSR) ? 0755 : 0644);
   }
   canonicalisePathMetaData(real);
-  PathInfo info;
-  info.path = dst.clone();
-  auto [nh, ns] = hashPath(real);
-  info.narHash = nh;
-  info.narSize = ns;
+  PathInfo info = infoOf(dst, real);
   info.references = refs;
   info.ca = composite::cat(method == FileIngestionMethod::NixArchive ? "fixed:r:" : method == FileIngestionMethod::Text ? "text:" : "fixed:",
                            h.to_string(HashFormat::Nix32, true));
@@ -256,11 +263,7 @@ composite::Text Store::addTextToStore(std::string_view name, std::string_view te
   if (pathExists(real)) deletePathRecursive(real);
   writeFile(real, text, 0644);
   canonicalisePathMetaData(real);
-  PathInfo info;
-  info.path = dst.clone();
-  auto [nh, ns] = hashPath(real);
-  info.narHash = nh;
-  info.narSize = ns;
+  PathInfo info = infoOf(dst, real);
   info.references = refs;
   info.ca = composite::cat("text:", h.to_string(HashFormat::Nix32, true));
   registerValidPath(info);
@@ -667,14 +670,10 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
                                    got.to_string(HashFormat::SRI, true)));
       }
     }
-    PathInfo info;
-    info.path = path.clone();
-    auto [nh, ns] = hashPath(real);
-    info.narHash = nh;
-    info.narSize = ns;
+    PathInfo info = infoOf(path, real);
     info.references = o.kind == DerivationOutput::CAFixed ? SortedSet{}
                                                          : scanForReferences(real, candidates);
-    info.deriver = composite::Text(drvPath);
+    info.deriver = composite::Text(drvPath), info.ultimate = true; // built here: trusted as Nix's ultimate paths are
     if (o.kind == DerivationOutput::CAFixed)
       info.ca = composite::cat(o.method == FileIngestionMethod::NixArchive ? "fixed:r:" : "fixed:",
                                o.hash.to_string(HashFormat::Nix32, true));

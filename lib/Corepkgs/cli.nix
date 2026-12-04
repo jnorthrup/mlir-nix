@@ -415,6 +415,10 @@ let
     if xs == [ ] then acc
     else let a = head xs; r = tail xs; one = r != [ ]; in
       if elem a [ "--store" "--store-dir" ] && one then storeParse (acc // { opts = acc.opts ++ [ a (head r) ]; }) (tail r)
+      # the options that take a value in this sub-command only (path-info's -s is --size; add's -n is --name)
+      else if elem a ({ sign = [ "-k" "--key-file" ]; copy-sigs = [ "-s" "--substituter" ];
+          verify = [ "-s" "--substituter" "-n" "--sigs-needed" "--trusted-public-keys" ]; }.${acc.sub or ""} or [ ]) && one then
+        storeParse (acc // { vals = (acc.vals or { }) // { ${a} = ((acc.vals or { }).${a} or [ ]) ++ [ (head r) ]; }; }) (tail r)
       else if elem a [ "--mode" "-n" "--name" ] && one then storeParse (acc // { ${if a == "--mode" then "mode" else "name"} = head r; }) (tail r)
       else if elem a ignored1 && one then storeParse acc (tail r)
       else if hasPrefix "--" a then storeParse (acc // { flags = acc.flags ++ [ a ]; }) r
@@ -422,7 +426,7 @@ let
       else storeParse (acc // { paths = acc.paths ++ [ a ]; }) r;
   storeCommand = argv:
     let
-      q0 = storeParse { opts = [ ]; flags = [ ]; mode = null; name = null; paths = [ ]; } argv; # the first positional is the command
+      q0 = storeParse { opts = [ ]; flags = [ ]; mode = null; name = null; paths = [ ]; sub = let f = filter (a: !(hasPrefix "-" a)) argv; in if f == [ ] then "" else head f; } argv; # the first positional is the command
       sub = if q0.paths == [ ] then null else head q0.paths;
       q = q0 // { paths = if q0.paths == [ ] then [ ] else tail q0.paths; };
       has = fs: builtins.any (f: elem f q.flags) fs;
@@ -449,8 +453,13 @@ let
           all = if has [ "-r" "--recursive" ] then closure q.paths else q.paths;
           num = n: if has [ "-h" "--human-readable" ] then renderSize true n else pad 11 (toString n);
           closureSize = p: foldl' (a: c: a + (info c).narSize) 0 (closure [ p ]);
-          row = p: p + (if has [ "-s" "--size" ] then "\t${num (info p).narSize}" else "") + (if has [ "-S" "--closure-size" ] then "\t${num (closureSize p)}" else "") + "\n";
-          json = p: let i = info p; in { inherit (i) ca deriver narHash narSize references registrationTime; signatures = [ ]; storeDir = builtins.storeDir; ultimate = i.deriver != null; version = 1; };
+          # Nix's: the path padded to the longest when sizes or signatures follow; --sigs "ultimate", "ca:CA", each signature
+          width = foldl' (m: p: let n = builtins.stringLength p; in if n > m then n else m) 0 all;
+          sigsOf = p: let i = info p; in concatStringsSep " " ((if i.ultimate then [ "ultimate" ] else [ ]) ++ (if isNull i.ca then [ ] else [ "ca:${i.ca}" ]) ++ i.signatures);
+          row = p: (if has [ "-s" "--size" "-S" "--closure-size" "--sigs" ] then "${p}${concatStringsSep "" (genList (_: " ") (width - builtins.stringLength p))}" else p)
+            + (if has [ "-s" "--size" ] then "\t${num (info p).narSize}" else "") + (if has [ "-S" "--closure-size" ] then "\t${num (closureSize p)}" else "")
+            + (if has [ "--sigs" ] then "\t${sigsOf p}" else "") + "\n";
+          json = p: let i = info p; in { inherit (i) ca deriver narHash narSize references registrationTime ultimate; signatures = i.signatures; storeDir = builtins.storeDir; version = 1; };
           bad = filter (p: isNull (info p)) q.paths;
         in
         if q.paths == [ ] then say "" "path \"${toString cwd}\" does not contain a 'flake.nix', searching up\nerror: could not find a flake.nix file\n" 1
@@ -459,6 +468,11 @@ let
           "${toJSON (builtins.listToAttrs (map (p: { name = p; value = json p; }) all))}\n"
         else concatStringsSep "" (map row all);
       diffClosures = diffClosuresWith q.opts;
+      vals = k: (q.vals or { }).${k} or [ ];
+      # what Nix signs (ValidPathInfo::fingerprint): 1;PATH;NARHASH (nix32);NARSIZE;REFERENCES
+      fingerprintOf = p: i: "1;${p};sha256:${builtins.convertHash { hash = i.narHash; toHashFormat = "nix32"; }};${toString i.narSize};${concatStringsSep "," i.references}";
+      validSig = fp: keys: sig: let m = match "([^:]+):(.*)" sig; in m != null && builtins.any (k: let km = match "([^:]+):(.*)" k; in
+        km != null && head km == head m && builtins.cryptoVerify { sig = elemAt m 1; message = fp; key = elemAt km 1; }) keys;
       abs = p: if hasPrefix "/" p then p else "${toString cwd}/${p}";
     in
     if isNull sub then say "" "error: nix store requires a sub-command. Available sub-commands:\n\n${concatStringsSep "" (map (s: "         · ${s}\n") storeSubs)}Try 'nix --help' for more information.\n" 1
@@ -479,8 +493,39 @@ let
       in if m == [ ] then say "" "error: there is no store path corresponding to '${x}'\n" 1 else "${builtins.storeDir}/${head m}\n")
     else if sub == "info" then note "Store URL: local\nVersion: 2.35.4\nTrusted: 1\n" ""
     else if sub == "verify" then
-      (let all = if has [ "-r" "--recursive" ] then closure q.paths else q.paths; in
-      seq (runSelf ([ "store" ] ++ q.opts ++ [ "--verify-path" ] ++ all)) (note (concatStringsSep "" (map (p: "checking '${p}'...\n") all)) ""))
+      (let
+        all = if has [ "-r" "--recursive" ] then closure q.paths else q.paths;
+        needed = let v = vals "--sigs-needed" ++ vals "-n"; in if v == [ ] then 0 else fromJSON (elemAt v (length v - 1));
+        keys = concatMap (k: filter (w: builtins.isString w && w != "") (split "[[:space:]]+" k)) (vals "--trusted-public-keys");
+        # Nix's CmdVerify: an ultimate path is trusted when no signatures are asked for, a content-addressed one always;
+        # else its valid signatures (each key's, against the fingerprint) counted up to the number needed (at least 1)
+        trusted = p: let i = info p; valid = length (filter (validSig (fingerprintOf p i) keys) i.signatures); in
+          (i.ultimate && needed == 0) || !(isNull i.ca) || valid >= (if needed < 1 then 1 else needed);
+        untrusted = if has [ "--no-trust" ] then [ ] else filter (p: !(trusted p)) all;
+      in
+      seq (if has [ "--no-contents" ] then null else runSelf ([ "store" ] ++ q.opts ++ [ "--verify-path" ] ++ all))
+        (if untrusted == [ ] then note (concatStringsSep "" (map (p: "checking '${p}'...\n") all)) ""
+        else say "" (concatStringsSep "" (map (p: "checking '${p}'...\n${if elem p untrusted then "path '${p}' is untrusted\n" else ""}") all)) 2))
+    # sign: Nix's CmdSign: each path's fingerprint signed by the key file, added unless it is there; "added N signatures"
+    else if sub == "sign" then
+      (let kf = vals "-k" ++ vals "--key-file"; all = if has [ "-r" "--recursive" ] then closure q.paths else q.paths; in
+      if kf == [ ] then usageError "required argument '--key-file' is missing"
+      else if !(pathExists (abs (head kf))) then say "" "error: opening file \"${head kf}\": No such file or directory\n" 1
+      else let
+        key = let m = match "([^:]*):(.*)" (replaceStrings [ "\n" ] [ "" ] (readFile (abs (head kf)))); in { name = head m; data = elemAt m 1; };
+        added = foldl' (n: p: n + builtins.storeAddSignatures { path = p; sigs = [ "${key.name}:${builtins.cryptoSign { key = key.data; message = fingerprintOf p (info p); }}" ]; }) 0 all;
+      in note "added ${toString added} signatures\n" "")
+    # copy-sigs: Nix's CmdCopySigs: from each -s store, the signatures of a path whose NAR hash, size and references agree
+    else if sub == "copy-sigs" then
+      (let srcs = vals "-s" ++ vals "--substituter"; in
+      if srcs == [ ] then usageError "you must specify at least one substituter using '-s'"
+      else let
+        fromStore = s: p: let r = procRun { prog = self; args = [ "eval" "--json" "--store" s "--expr" "builtins.storeInfo ${quote p}" ]; }; in if r.status == 0 then fromJSON r.stdout else null;
+        added = foldl' (n: p: let i = info p; theirs = concatMap (s: let o = fromStore s p; in
+            if isNull o || o.narHash != i.narHash || o.narSize != i.narSize || o.references != i.references then [ ] else o.signatures) srcs;
+          new = filter (g: !(elem g i.signatures)) (uniq theirs); in
+          n + (if new == [ ] then 0 else builtins.storeAddSignatures { path = p; sigs = new; })) 0 q.paths;
+      in note "imported ${toString added} signatures\n" "")
     else if sub == "delete" then nixStore ([ "--delete" ] ++ q.paths)
     else if sub == "gc" then
       (if has [ "--dry-run" ] then "${toString (length (lines (runSelf ([ "store" ] ++ q.opts ++ [ "--gc" "--print-dead" ]))))} store paths would be deleted\n"
@@ -1104,7 +1149,7 @@ let
       nar = i: x: "${tmp}/${toString i}.nar";
       plan = genList (i: let x = elemAt copied i; f = infos.${x}; in
         seq (procRun { prog = "sh"; args = [ "-c" "f=$1; shift; exec \"$0\" store \"$@\" > \"$f\"" self (nar i x) ] ++ srcOpts ++ [ "--dump" f.real ]; })
-          { path = x; nar = nar i x; inherit (f) narHash references; deriver = if isNull f.deriver then "" else f.deriver; ca = if isNull f.ca then "" else f.ca; })
+          { path = x; nar = nar i x; inherit (f) narHash references; sigs = f.signatures; deriver = if isNull f.deriver then "" else f.deriver; ca = if isNull f.ca then "" else f.ca; })
         (length copied);
       link = l: genList (i: runSelf ([ "store" ] ++ dstOpts ++ [ "-r" (elemAt targets i) "--add-root" "${l}${if i == 0 then "" else "-${toString i}"}" ])) (length targets);
       outLink = let k = p.kept; i = builtins.filter (j: elem (elemAt k j) [ "-o" "--out-link" ]) (genList (j: j) (length k)); in if i == [ ] then null else elemAt k (head i + 1);

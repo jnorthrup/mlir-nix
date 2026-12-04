@@ -57,7 +57,7 @@ let
       download = run "curl" [ "-fsL" "--retry" "3" "-o" packed "${cache}/${i.URL}" ];
       unpack = run "sh" [ "-c" "${sh} < \"$0\" > \"$1\"" packed nar ];
       fetched = download.status == 0 && unpack.status == 0
-        && (seq (storeImportNar { inherit path nar; narHash = i.NarHash; references = refs; deriver = if (i.Deriver or "unknown-deriver") == "unknown-deriver" then "" else "${storeDir}/${i.Deriver}"; ca = i.CA or ""; }) true);
+        && (seq (storeImportNar { inherit path nar; narHash = i.NarHash; references = refs; deriver = if (i.Deriver or "unknown-deriver") == "unknown-deriver" then "" else "${storeDir}/${i.Deriver}"; ca = i.CA or ""; sigs = sigsOf text; }) true);
     in
     info.status == 0
     && (i.StorePath or "") == path

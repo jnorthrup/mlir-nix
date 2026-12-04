@@ -324,10 +324,11 @@ struct PathInfo {
   SortedSet references;
   composite::Text deriver;
   composite::Text ca;
+  SortedSet sigs; bool ultimate = false; // its signatures (NAME:BASE64); built here (Nix's ultimate trust)
   PathInfo() = default;
   PathInfo(PathInfo &&) = default;
   PathInfo &operator=(PathInfo &&) = default;
-  PathInfo(const PathInfo &o) : path(o.path.clone()), narHash(o.narHash), narSize(o.narSize), references(o.references), deriver(o.deriver.clone()), ca(o.ca.clone()) {}
+  PathInfo(const PathInfo &o) : path(o.path.clone()), narHash(o.narHash), narSize(o.narSize), references(o.references), deriver(o.deriver.clone()), ca(o.ca.clone()), sigs(o.sigs), ultimate(o.ultimate) {}
   PathInfo &operator=(const PathInfo &o) {
     if (this != &o) { PathInfo t(o); *this = static_cast<PathInfo &&>(t); }
     return *this;

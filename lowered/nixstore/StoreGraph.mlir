@@ -8,7 +8,7 @@
 //   nixstore_ts_samecontent  sameContent: the two derivations' token streams walked in step
 //   nixstore_ts_closure      computeFSClosure: the worklist (a stack of frames) and the visited set (bisect + insert)
 //   nixstore_ts_gc           collectGarbage: dead = valid minus live (where + bisect), then the referrer-safe rounds
-//   nixstore_ts_infolines    queryPathInfo's lines (parts at '\n', the first ": ", the five keys)
+//   nixstore_ts_infolines    queryPathInfo's lines (parts at '\n', the first ": ", the seven keys)
 //
 // A window is 16 bytes {const char *p, int64 n}.  A token is 24 bytes {int64 tag, int64 a, int64 b}; tags:
 //   0 a word (a)                 1 a string (a = ptr bits, b = length)      2 a word the fingerprint skips
@@ -28,10 +28,10 @@
 
 memref.global "private" constant @sg_secret : memref<192xi8> = dense<"0xb8fe6c3923a44bbe7c01812cf721ad1cded46de9839097db7240a4a4b7b3671fcb79e64eccc0e578825ad07dccff7221b8084674f743248ee03590e6813a264c3c2852bb91c300cb88d0658b1b532ea371644897a20df94e3819ef46a9deacd8a8fa763fe39c343ff9dcbbc7c70b4f1d8a51e04bcdb45931c89f7ec9d9787364eac5ac8334d3ebc3c581a0fffa1363eb170ddd51b7f0da49d316552629d4689e2b16be587d47a1fc8ff8b8d17ad031ce45cb3a8f95160428afd7fbcabb4b407e">
 memref.global "private" constant @sg_drv : memref<4xi8> = dense<"0x2e647276">
-// queryPathInfo's keys: narHash narSize ref deriver ca, one blob with their offsets and lengths
-memref.global "private" constant @sg_keys : memref<26xi8> = dense<"0x6e6172486173686e617253697a65726566646572697665726361">
-memref.global "private" constant @sg_koff : memref<5xi8> = dense<[0, 7, 14, 17, 24]>
-memref.global "private" constant @sg_klen : memref<5xi8> = dense<[7, 7, 3, 7, 2]>
+// queryPathInfo's keys: narHash narSize ref deriver ca sig ultimate, one blob with their offsets and lengths
+memref.global "private" constant @sg_keys : memref<37xi8> = dense<"0x6e6172486173686e617253697a65726566646572697665726361736967756c74696d617465">
+memref.global "private" constant @sg_koff : memref<7xi8> = dense<[0, 7, 14, 17, 24, 26, 29]>
+memref.global "private" constant @sg_klen : memref<7xi8> = dense<[7, 7, 3, 7, 2, 3, 8]>
 
 func.func private @_ZNK8nixstore4HasheqERKS0_(!llvm.ptr, !llvm.ptr) -> i1
 func.func private @nixstore_walk_room(!llvm.ptr, i64, i64) -> !llvm.ptr
@@ -1416,16 +1416,16 @@ func.func private @gc_lazy(%ctx: !llvm.ptr, %valid: !llvm.ptr, %nvalid: i64, %li
 // queryPathInfo's lines
 //===----------------------------------------------------------------------===//
 
-// the key's place among the five keys, or -1
+// the key's place among the seven keys, or -1
 func.func private @sg_keycode(%key: !s) -> i64 {
-  %kg = memref.get_global @sg_keys : memref<26xi8>
-  %keys = trikeshed.text %kg : memref<26xi8> -> !s
-  %og = memref.get_global @sg_koff : memref<5xi8>
-  %offs = trikeshed.text %og : memref<5xi8> -> !s
-  %lg = memref.get_global @sg_klen : memref<5xi8>
-  %lens = trikeshed.text %lg : memref<5xi8> -> !s
-  %c5 = arith.constant 5 : index
-  %ws = trikeshed.series %c5 : !s64 {
+  %kg = memref.get_global @sg_keys : memref<37xi8>
+  %keys = trikeshed.text %kg : memref<37xi8> -> !s
+  %og = memref.get_global @sg_koff : memref<7xi8>
+  %offs = trikeshed.text %og : memref<7xi8> -> !s
+  %lg = memref.get_global @sg_klen : memref<7xi8>
+  %lens = trikeshed.text %lg : memref<7xi8> -> !s
+  %c7 = arith.constant 7 : index
+  %ws = trikeshed.series %c7 : !s64 {
   ^bb0(%i: index):
     %i64 = arith.index_cast %i : index to i64
     trikeshed.yield %i64 : i64
@@ -1451,7 +1451,7 @@ func.func private @sg_keycode(%key: !s) -> i64 {
 }
 
 // The info file's lines (eachLine: the parts between '\n'); in each the first ": " splits the key from the value.  A line
-// whose key is one of the five gives a record {key, value offset, value length} (3 x i64), in line order; their count is
+// whose key is one of the seven gives a record {key, value offset, value length} (3 x i64), in line order; their count is
 // returned.  The value's reading (parseHash, the number, the sets) stays with the caller.
 func.func @nixstore_ts_infolines(%tp: !llvm.ptr, %tn: i64, %recs: !llvm.ptr) -> i64 {
   %d = func.call @sg_desc(%tp, %tn) : (!llvm.ptr, i64) -> !d

@@ -676,7 +676,7 @@ static composite::MutableSeries<composite::Text> wordsOf(EvalState &st, Value &l
   for (size_t i = 0; i < list.listSize(); i++) words.append(composite::Text(st.forceStringNoCtx(*list.list.elems[i], pos)));
   return words;
 }
-static nixstore::SortedSet refsOf(EvalState &st, Value &set, PosPtr pos) { auto w = wordsOf(st, *namedArg(st, set, "references", pos), pos); return {w.begin(), w.end()}; }
+static nixstore::SortedSet setOf(EvalState &st, Value &set, const char *name, PosPtr pos) { auto w = wordsOf(st, *namedArg(st, set, name, pos), pos); return {w.begin(), w.end()}; }
 
 static void fsEffect(EvalState &st, Value &v, PosPtr pos, const char *what, int rc, std::string_view path) {
   if (rc != 0) throw EvalError(composite::cat("cannot ", what, " '", path, "': ", strerror(errno)), pos);
@@ -722,33 +722,39 @@ static void registerBoundary(EvalState &S) {
   // to those paths and never to itself); its store path
   S.addPrimOp("storeAddTree", [](EvalState &st, A args, Value &v, PosPtr pos) {
     nixstore::Store::FetchWrites writes(*st.store);
-    st.mkString(v, st.store->addToStore(pathArg(st, *args[0], "name", pos), pathArg(st, *args[0], "path", pos), nixstore::FileIngestionMethod::NixArchive, nixstore::HashAlgo::SHA256, nullptr, refsOf(st, *args[0], pos)));
+    st.mkString(v, st.store->addToStore(pathArg(st, *args[0], "name", pos), pathArg(st, *args[0], "path", pos), nixstore::FileIngestionMethod::NixArchive, nixstore::HashAlgo::SHA256, nullptr, setOf(st, *args[0], "references", pos)));
   });
-  // storeImportNar { path; nar; narHash; references; deriver; ca; }: restore the NAR file `nar` as store path `path`, check it
-  // against `narHash`, and register it with its references (what a binary cache's narinfo says).
+  // storeImportNar { path; nar; narHash; references; deriver; ca; sigs; }: restore the NAR file `nar` as store path `path`,
+  // check it against `narHash`, and register it with its references and signatures (what a binary cache's narinfo says).
   S.addPrimOp("storeImportNar", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path = pathArg(st, *args[0], "path", pos), nar = pathArg(st, *args[0], "nar", pos);
     nixstore::PathInfo info;
     info.path = path.clone(), info.deriver = pathArg(st, *args[0], "deriver", pos), info.ca = pathArg(st, *args[0], "ca", pos);
-    info.references = refsOf(st, *args[0], pos);
+    info.references = setOf(st, *args[0], "references", pos), info.sigs = setOf(st, *args[0], "sigs", pos);
     for (auto &r : info.references) // registered only with its closure there (Nix's registerValidPaths)
       if (r != path && !st.store->isValidPath(r)) throw EvalError(composite::cat("path '", r, "' is not valid"), pos);
     nixstore::Store::FetchWrites writes(*st.store);
     composite::Text real = st.store->toReal(path);
     nixstore::Hash want = nixstore::parseHash(pathArg(st, *args[0], "narHash", pos), nullptr);
-    nixstore::createDirs(nixstore::dirOf(real));
-    nixstore::deletePathRecursive(real);
-    nixstore::restorePath(real, nixstore::readFile(nar));
+    nixstore::createDirs(nixstore::dirOf(real)), nixstore::deletePathRecursive(real), nixstore::restorePath(real, nixstore::readFile(nar));
     auto [got, size] = nixstore::hashPath(real);
     if (!(got == want)) {
       nixstore::deletePathRecursive(real);
       throw EvalError(composite::cat("hash mismatch in the NAR of '", path, "': wanted ", want.to_string(nixstore::HashFormat::SRI, true), ", got ",
                                      got.to_string(nixstore::HashFormat::SRI, true)), pos);
     }
-    info.narHash = got;
-    info.narSize = size;
-    st.store->registerValidPath(info);
-    st.mkNull(v);
+    info.narHash = got, info.narSize = size;
+    st.store->registerValidPath(info), st.mkNull(v);
+  });
+  // storeAddSignatures { path; sigs; }: the signatures the valid path lacks added to its info (Nix's addSignatures); how
+  // many were new
+  S.addPrimOp("storeAddSignatures", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    composite::Text path = pathArg(st, *args[0], "path", pos);
+    auto info = st.store->queryPathInfo(path);
+    if (!info) throw EvalError(composite::cat("path '", path, "' is not valid"), pos);
+    size_t had = info->sigs.size();
+    for (auto &s : setOf(st, *args[0], "sigs", pos)) info->sigs.insert(s);
+    st.store->registerValidPath(*info), st.mkInt(v, int64_t(info->sigs.size() - had));
   });
   // cryptoVerify { sig; message; key; }: an Ed25519 signature (base64) over `message` by a public key (base64).
   S.addPrimOp("cryptoVerify", [](EvalState &st, A args, Value &v, PosPtr pos) {
@@ -759,8 +765,7 @@ static void registerBoundary(EvalState &S) {
   // `message`, or for "" the public key; base64, "" for a key that is not 64 bytes (Ed25519.mlir's sign_b64)
   S.addPrimOp("cryptoSign", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text key = pathArg(st, *args[0], "key", pos), msg = pathArg(st, *args[0], "message", pos);
-    char out[64]; // a signature (64) or a public key (32)
-    int64_t n = mlnix_ed25519_sign_b64(out, msg.data(), int64_t(msg.size()), key.data(), int64_t(key.size()));
+    char out[64]; int64_t n = mlnix_ed25519_sign_b64(out, msg.data(), int64_t(msg.size()), key.data(), int64_t(key.size())); // a signature (64) or a public key (32)
     st.mkString(v, n ? nixstore::base64Encode(std::string_view(out, size_t(n))) : composite::Text());
   });
   // storeDerivation DRVPATH: the derivation's record as JSON (the pre-2.33 `nix derivation show` format: <nix/derivation-show.nix>
@@ -794,28 +799,25 @@ static void registerBoundary(EvalState &S) {
     struct tm tmv;
     st.mkInt(v, localtime_r(&t, &tmv) ? int64_t(tmv.tm_gmtoff) : 0);
   });
-  // storeInfo PATH: null unless valid, else its info { narHash (SRI); narSize; references; deriver; ca; registrationTime; }
+  // storeInfo PATH: null unless valid, else its info { narHash (SRI); narSize; references; deriver; ca; registrationTime;
+  // signatures; ultimate; }
   S.addPrimOp("storeInfo", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx; // a store path's own context is no reason to refuse it
     std::string_view p = st.forceString(*args[0], ctx, pos);
     auto info = st.store->queryPathInfo(p);
     if (!info) return st.mkNull(v);
-    struct stat sb; // registered when its info was written
-    EvalState::BindingsBuilder bb(st);
+    struct stat sb; EvalState::BindingsBuilder bb(st); // registered when its info was written
     st.mkString(bb.alloc(st.symbols.create("narHash")), info->narHash.to_string(nixstore::HashFormat::SRI, true));
     st.mkInt(bb.alloc(st.symbols.create("narSize")), int64_t(info->narSize));
-    Value &refs = bb.alloc(st.symbols.create("references"));
-    st.mkList(refs, info->references.size());
-    for (size_t i = 0; i < info->references.size(); i++) st.mkString(*(refs.list.elems[i] = st.allocValue()), info->references.rows[uint32_t(i)]);
+    auto list = [&](const char *k, const nixstore::SortedSet &xs) { Value &l = bb.alloc(st.symbols.create(k)); st.mkList(l, xs.size()); for (size_t i = 0; i < xs.size(); i++) st.mkString(*(l.list.elems[i] = st.allocValue()), xs.rows[uint32_t(i)]); };
+    list("references", info->references), list("signatures", info->sigs), st.mkBool(bb.alloc(st.symbols.create("ultimate")), info->ultimate);
     for (auto [k, s] : {std::pair{"deriver", &info->deriver}, std::pair{"ca", &info->ca}})
       if (s->empty()) st.mkNull(bb.alloc(st.symbols.create(k))); else st.mkString(bb.alloc(st.symbols.create(k)), *s);
     st.mkInt(bb.alloc(st.symbols.create("registrationTime")), stat(st.store->infoFile(p).c_str(), &sb) == 0 ? int64_t(sb.st_mtime) : 0);
     st.mkAttrs(v, bb.finish());
   });
   // A store path where it lies on disk: itself, or inside the chroot store when the store directory is not there.
-  S.addPrimOp("storeReal", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.mkString(v, st.store->toReal(st.forceStringNoCtx(*args[0], pos)));
-  });
+  S.addPrimOp("storeReal", [](EvalState &st, A args, Value &v, PosPtr pos) { st.mkString(v, st.store->toReal(st.forceStringNoCtx(*args[0], pos))); });
   S.addPrimOp("procSelf", [](EvalState &st, A args, Value &v, PosPtr pos) { st.mkString(v, nixsys::executablePath()); });
   // procRun { prog; args; }: run it, standard error shared, and answer { status; stdout; }.
   S.addPrimOp("procRun", [](EvalState &st, A args, Value &v, PosPtr pos) {

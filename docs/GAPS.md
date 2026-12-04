@@ -120,6 +120,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B91 | `nix flake` info, prefetch, archive, check, init, new and lock as Nix 2.35.4's (for flakes without inputs), `nix flake` alone and unknown sub-commands; flake metadata's Locked URL escaped as Nix's (`/` kept) | pass 88, Kali against Nix 2.35.4 (scratch gaps/p49/flake-forms.sh: 23 forms, each in a fresh copy of the fixtures, each side on its own chroot store; stdout, stderr, status and the files the form leaves compared): 0/22 at 0fe9782 (the set then had 22 forms) | flake-forms.sh, test/mlir/nix-flake-init.mlir | **partly closed** (pass 88): 16/23; left: the 7 forms of a flake with inputs (`nix flake lock`/`update`, `metadata`, `show`, `archive` and `nix eval` of a flake with a path input write flake.lock and print "warning: creating lock file ... • Added input" as Nix does: lock-file creation is not done yet), `nix flake clone`, `prefetch-inputs`, a failed check build's report |
 | B92 | flake.lock as Nix 2.35.4's lockFlake writes it for local flakes: inputs locked (nested, flake = false, follows, overrides), the lock's JSON (node names and edges as toJSON's dumpNode, nlohmann's indentation), the "creating" / "updating lock file" warnings with LockFile::diff's Added / Removed / Updated inputs, `nix flake lock`, `nix flake update [INPUT...] --flake`, --no-write-lock-file; flake metadata's Inputs tree, archive's inputs, every command's local installable locked first | pass 89, Kali against Nix 2.35.4 (scratch gaps/p49/flake-forms.sh rewritten: 29 forms, the fixtures at the same absolute path for both sides so the lock files compare byte for byte): 17/29 at 96ecd2b (every form on a flake with inputs failed: no lock file was written) | flake-forms.sh, test/mlir/flake-lock.mlir | **closed** (pass 89): 29/29 |
 | B93 | `nix registry pin`, `nix flake prefetch-inputs`, `nix flake clone` (a path flake), `nix fmt` / `nix formatter run` as Nix 2.35.4's; a builder's umask 0022 as Nix's | pass 90, Kali against Nix 2.35.4 (scratch gaps/p49/misc2-forms.sh: 14 forms, each in a fresh copy of the fixtures and a fresh HOME, the files left compared; a formatter built from a static busybox the flake carries): 0/14 at dd6decc | misc2-forms.sh | **closed** (pass 90): 14/14 |
+| B94 | store path signatures as Nix 2.35.4's: `nix store sign -k KEY [-r]`, `nix store verify` with --sigs-needed, --trusted-public-keys, --no-trust, --no-contents (an ultimate or content-addressed path trusted as Nix's), `nix store copy-sigs -s STORE`, `nix path-info --sigs` and --json's signatures and ultimate; signatures kept in a path's info (sig: lines; ultimate: 1 for a path built here) and carried by substitution (a narinfo's Sig: lines) and `nix copy` | pass 91, Kali against Nix 2.35.4 (scratch gaps/p49/sigs-forms.sh: 19 forms, each on fresh chroot stores holding two added files and two built derivations; keys made by Nix): 4/19 at 4ad9383 | sigs-forms.sh | **closed** (pass 91): 19/19 |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2532,3 +2533,32 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: misc2-forms 14/14 (from 0/14 at dd6decc); every other probe set unchanged.
   On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 127/127, the gate's sets unchanged,
   the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.
+
+### Pass 91 (2026-12-03, from `4ad9383`): store path signatures (B94)
+- First by the list: `nix store sign` / `verify --sigs` / `copy-sigs`, which needed signatures in a path's info (mlnix's
+  PathInfo had none).  Nix's rules from src/nix/sigs.cc, verify.cc, path-info.cc and libstore's path-info.cc
+  (ValidPathInfo::fingerprint: `1;PATH;sha256:NIX32;NARSIZE;REFS`).  A new probe set, scratch
+  gaps/p49/sigs-forms.sh: 19 forms, each on fresh chroot stores holding two added files and two built derivations,
+  keys made by Nix's `nix key generate-secret`.  4/19 at 4ad9383 (the four that need no signature).
+- Done: PathInfo carries `sigs` and `ultimate`; the info file gains `sig:` lines and `ultimate: 1` (a path built here,
+  as Nix's ultimate trust), read through StoreGraph.mlir's key table (seven keys now); storeImportNar takes `sigs`
+  (substitute.nix passes a narinfo's Sig: lines, `nix copy` the source's), storeInfo answers `signatures` and
+  `ultimate`, a new primop storeAddSignatures (Nix's addSignatures: the new ones added, their count).  In cli.nix:
+  `nix store sign -k KEY [-r]` (each path's fingerprint signed with cryptoSign; "added N signatures"), `nix store
+  verify` (CmdVerify: an ultimate path trusted when no signatures are asked for, a content-addressed one always,
+  else its valid signatures counted against --sigs-needed under --trusted-public-keys; "path '...' is untrusted",
+  status 2; --no-trust, --no-contents), `nix store copy-sigs -s STORE` (the signatures of a path whose NAR hash, size
+  and references agree; "imported N signatures"), `nix path-info --sigs` (the path padded to the longest, then
+  "ultimate", "ca:CA" and the signatures) and --json's signatures and ultimate (from the info, no longer guessed from a
+  deriver).  The value-taking options belong to their sub-command (sign's -k; copy-sigs' and verify's -s, verify's
+  -n), since path-info's -s is --size and add's -n is --name: a first version that took -s everywhere failed
+  nstore-forms' `nix path-info -s` (38/40), caught by the full set.
+- C++: the new fields and primop paid by a helper the three registration sites share (a path's info from its tree:
+  path, NAR hash and size) and by merging single statements: 22,142 -> 22,139.
+- Found on the way: Kali's /tmp (a 7.8 GB tmpfs) was full of the chroot and namespace stores the probe harnesses
+  leave (615 of them), and a full /tmp made sets fail where nothing had changed (shell 4/56, hash 20/53, import-drv
+  "0 of 0").  Removed (scratch gaps/p49/kali-tmp-clean.sh: only jim's directories holding nix/store or nix/var, older
+  than 15 minutes, unused), and each set now runs with ~/gaps-mlnix/clean-new-stores.sh after it.
+- Measured on Kali against Nix 2.35.4: sigs-forms 19/19 (from 4/19); every other probe set at its recorded score.  On
+  the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 128/128, the gate's sets unchanged, the
+  parse corpus IDENTICAL.
