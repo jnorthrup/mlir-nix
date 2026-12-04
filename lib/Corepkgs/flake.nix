@@ -153,15 +153,19 @@ let
     else if pathExists flakeFile then lockless sourceInfo outPath
     else throw "path '${toString outPath}' does not contain a 'flake.nix', searching up";
 
-  # No lock file: fetch each declared input at its reference, unpinned (what `nix` does with --no-write-lock-file).
+  # No lock file: fetch each declared input at its reference, unpinned (what `nix` does with --no-write-lock-file); an
+  # input that follows another ("dep/sub") is that one, found from this flake's inputs.
   lockless = sourceInfo: outPath:
     let
       flake = import (outPath + "/flake.nix");
-      inputs = mapAttrs
+      fetched = mapAttrs
         (_: spec:
           let a = normalize (inputRef spec); src = fetchTree a; in
           if spec.flake or true then callFlake src (a.dir or "") else src)
-        (flake.inputs or { });
+        (builtins.removeAttrs (flake.inputs or { }) (builtins.filter (n: flake.inputs.${n} ? follows) (attrNames (flake.inputs or { }))));
+      inputs = mapAttrs (n: spec: if spec ? follows
+        then builtins.foldl' (v: id: v.inputs.${id}) { inputs = fetched; } (builtins.filter (c: builtins.isString c && c != "") (builtins.split "/" spec.follows))
+        else fetched.${n}) (flake.inputs or { });
       outputs = flake.outputs (inputs // { self = result; });
       result = outputs // sourceInfo // { inherit inputs outputs sourceInfo; _type = "flake"; };
     in

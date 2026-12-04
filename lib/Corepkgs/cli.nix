@@ -101,7 +101,7 @@ let
     in if pathExists "${dir}/flake.nix" then dir else note "path \"${dir}\" does not contain a 'flake.nix', searching up\n" (up dir);
   installable = s:
     let o = match "(.*)\\^([^^]*)" s; m = match "([^#]*)#?(.*)" (if isNull o then s else head o); in
-    { ref = refOf (if head m == "" then "." else head m); attr = elemAt m 1; original = s;
+    { ref = lockRef (refOf (if head m == "" then "." else head m)); attr = elemAt m 1; original = s; # a local flake locked first
       outputs = if isNull o then null else if elemAt o 1 == "*" then "*" else uniq (filter builtins.isString (split "," (elemAt o 1))); };
   drvOf = i: (import <nix/installable.nix>) ({ inherit (i) ref; } // (if i.attr == "" then { } else { inherit (i) attr; }));
   # an installable's expression: each wanted output of its derivation, marked outputSpecified, in name order (Nix's set).
@@ -496,25 +496,136 @@ let
   # the source's store path, the date in local time, Nix's fingerprint (sha256 of "path:NARHASH;SUBDIR;LOCKFILE;
   # lastModified=N", the lock file Nix's for no inputs), with --json Nix's object; `show` the output tree as Nix's
   # walk prints it, each node's "evaluating 'ATTR'..." note on stderr.
+  # -- flake.lock: Nix 2.35.4's lockFlake (libflake/flake.cc's computeLocks; lockfile.cc's toJSON, getAllInputs, diff)
+  # for a local flake.  The lock is a tree: a node { locked; original; flake; inputs; key? } whose inputs are
+  # { node = NODE; } or { follows = [ ID ... ]; } (root-relative); `key` is the node's name in the flake.lock it came from.
+  noWriteLock = elem "--no-write-lock-file" args;
+  # a declared input, as Nix's parseFlakeInput: its reference, flake = false, follows (the declaring flake's input path
+  # first) and the overrides of its own inputs (inputs.X.inputs.Y = ...)
+  inputSpec = at: v:
+    let x = if builtins.isString v then { url = v; } else v; in
+    { ref = if x ? url then refAttrs x.url else if x ? type then removeAttrs x [ "flake" "inputs" "follows" ] else null;
+      isFlake = x.flake or true;
+      follows = if x ? follows then at ++ filter (c: builtins.isString c && c != "") (split "/" x.follows) else null;
+      overrides = mapAttrs (_: inputSpec at) (x.inputs or { }); };
+  declaredOf = file: at: mapAttrs (_: inputSpec at) ((import file).inputs or { });
+  # an input's overrides of its inputs, by input path ("dep/sub"), those that set a reference or follows (Nix's
+  # addOverrides); an ancestor's win
+  flatOverrides = q: x: builtins.foldl' (acc: id: let o = x.overrides.${id}; q2 = q ++ [ id ]; in
+    acc // (if !isNull o.ref || !isNull o.follows then { ${concatStringsSep "/" q2} = o; } else { }) // flatOverrides q2 o) { } (attrNames x.overrides);
+  lockedOf = original: src: if original.type == "path" then { inherit (src) lastModified narHash; inherit (original) path type; }
+    else removeAttrs original [ "ref" ] // { inherit (src) narHash; } // (if src ? lastModified then { inherit (src) lastModified; } else { }) // (if src ? rev then { inherit (src) rev; } else { });
+  # computeLocks: each declared input (an override first) locked: follows as an edge; else the old lock's node when its
+  # original is the same and the input is not being updated; else fetched, its own inputs locked under it
+  lockInputs = prefix: declared: overrides: old: updating:
+    let ov = builtins.foldl' (acc: id: acc // flatOverrides (prefix ++ [ id ]) declared.${id}) { } (attrNames declared) // overrides; in
+    mapAttrs (id: d:
+      let
+        q = prefix ++ [ id ]; spec = ov.${concatStringsSep "/" q} or d;
+        oldEdge = if isNull old then null else old.inputs.${id} or null;
+        oldNode = if !isNull oldEdge && oldEdge ? node && oldEdge.node.original == spec.ref then oldEdge.node else null;
+      in
+      if !isNull spec.follows then { follows = spec.follows; }
+      else if !isNull oldNode && !(updating q) then
+        { node = oldNode // { inputs = if spec.isFlake then lockInputs q (declaredOf "${(builtins.fetchTree oldNode.locked).outPath}/flake.nix" q) ov oldNode updating else { }; }; }
+      else let src = builtins.fetchTree spec.ref; in
+        { node = { original = spec.ref; locked = lockedOf spec.ref src; flake = spec.isFlake;
+            inputs = if spec.isFlake then lockInputs q (declaredOf "${src.outPath}/flake.nix" q) ov oldNode updating else { }; }; }) declared;
+  readLock = file:
+    let j = fromJSON (readFile file);
+      nodeAt = k: let n = j.nodes.${k}; in { key = k; locked = n.locked or null; original = n.original or null; flake = n.flake or true;
+        inputs = mapAttrs (_: e: if builtins.isList e then { follows = e; } else { node = nodeAt e; }) (n.inputs or { }); };
+    in nodeAt j.root;
+  # toJSON's dumpNode: depth first in input order, a node named by the input that reaches it first (NAME_2, ... when
+  # taken), a node read from the old lock once however often it is reached
+  lockJSON = root:
+    let
+      dump = st: name: n:
+        if n ? key && st.seen ? ${n.key} then { key = st.seen.${n.key}; inherit st; } else
+        let
+          key = if !(st.keys ? ${name}) then name else head (filter (k: !(st.keys ? ${k})) (genList (i: "${name}_${toString (i + 2)}") (length (attrNames st.keys) + 1)));
+          st1 = st // { keys = st.keys // { ${key} = true; }; seen = st.seen // (if n ? key then { ${n.key} = key; } else { }); };
+          w = builtins.foldl' (acc: id: let e = n.inputs.${id}; in if e ? follows then acc // { ins = acc.ins // { ${id} = e.follows; }; }
+            else let r = dump acc.st id e.node; in { st = r.st; ins = acc.ins // { ${id} = r.key; }; }) { st = st1; ins = { }; } (attrNames n.inputs);
+          json = (if n.inputs == { } then { } else { inputs = w.ins; })
+            // (if isNull n.locked then { } else { inherit (n) locked original; } // (if n.flake then { } else { flake = false; }));
+        in { inherit key; st = w.st // { nodes = w.st.nodes // { ${key} = json; }; }; };
+    in { nodes = (dump { keys = { }; seen = { }; nodes = { }; } "root" root).st.nodes; root = "root"; version = 7; };
+  # getAllInputs: every input path with its edge, in path order (a node's inputs once)
+  flatLock = root: let go = pre: n: concatMap (id: let e = n.inputs.${id}; q = pre ++ [ id ]; in [ { path = q; edge = e; } ] ++ (if e ? node then go q e.node else [ ])) (attrNames n.inputs); in go [ ] root;
+  utcDate = t: let c = civil (t / 86400); in "${toString c.y}-${two c.m}-${two c.d}";
+  utcStamp = t: let s = t - t / 86400 * 86400; in "${utcDate t} ${two (s / 3600)}:${two (s / 60 - s / 3600 * 60)}:${two (s - s / 60 * 60)}";
+  describeEdge = e: if e ? follows then "follows '${concatStringsSep "/" e.follows}'"
+    else "'${builtins.flakeRefToString e.node.locked}'${if e.node.locked ? lastModified then " (${utcDate e.node.locked.lastModified})" else ""}";
+  # LockFile::diff: Added, Removed and Updated inputs, in path order
+  pathLess = a: b: if a == [ ] then b != [ ] else if b == [ ] then false else if head a == head b then pathLess (tail a) (tail b) else head a < head b;
+  diffLocks = old: new:
+    let
+      byKey = l: builtins.listToAttrs (map (x: { name = concatStringsSep "/" x.path; value = x; }) l);
+      o = byKey (flatLock old); n = byKey (flatLock new);
+      same = a: b: if a ? follows || b ? follows then a.follows or null == b.follows or null else a.node.locked == b.node.locked;
+      keys = builtins.sort (a: b: pathLess (o.${a} or n.${a}).path (o.${b} or n.${b}).path) (uniq (attrNames o ++ attrNames n));
+    in concatStringsSep "" (map (k:
+      if !(o ? ${k}) then "• Added input '${k}':\n    ${describeEdge n.${k}.edge}\n"
+      else if !(n ? ${k}) then "• Removed input '${k}'\n"
+      else if same o.${k}.edge n.${k}.edge then ""
+      else "• Updated input '${k}':\n    ${describeEdge o.${k}.edge}\n  → ${describeEdge n.${k}.edge}\n") keys);
+  # the lock of the flake in DIR made current (written, unless --no-write-lock-file), as lockFlake: nothing said when it
+  # does not change; `updating` says which input paths are fetched again
+  ensureLock = dir: updating:
+    let
+      lockFile = "${dir}/flake.lock";
+      exists = pathExists lockFile;
+      old = if exists then readLock lockFile else { locked = null; flake = true; inputs = { }; };
+      new = { locked = null; flake = true; inputs = lockInputs [ ] (declaredOf "${dir}/flake.nix" [ ]) { } old updating; };
+      d = let t = diffLocks old new; in if t == "" then "" else substring 0 (builtins.stringLength t - 1) t;
+      msg = if noWriteLock then "warning: not writing modified lock file of flake 'path:${dir}':\n${d}\n"
+        else if exists then (if d == "" then "warning: updating lock file \"${lockFile}\"\n" else "warning: updating lock file \"${lockFile}\":\n${d}\n")
+        else "warning: creating lock file \"${lockFile}\": \n${d}\n";
+    in
+    if lockJSON old == lockJSON new then new
+    else seq (note msg null) (seq (if noWriteLock then null else builtins.fsWrite { path = lockFile; text = "${dump2 "" (lockJSON new)}\n"; }) new);
+  # an installable's flake locked first, when it is a local one
+  lockRef = r:
+    let dir = if hasPrefix "path:" r then head (match "path:([^?]*).*" r) else r; in
+    if hasPrefix "/" dir && pathExists "${dir}/flake.nix" then seq (ensureLock dir (_: false)) r else r;
+
   flakeCommand = argv:
     let
-      q = storeParse { opts = [ ]; flags = [ ]; mode = null; name = null; paths = [ ]; } argv;
+      # nix flake update [INPUT...] --flake REF: the flake is --flake's (default .), the positionals inputs
+      fi = filter (j: elemAt argv j == "--flake") (genList (j: j) (length argv));
+      argv' = if fi == [ ] then argv else genList (j: elemAt argv (if j < head fi then j else j + 2)) (length argv - 2);
+      q = storeParse { opts = [ ]; flags = [ ]; mode = null; name = null; paths = [ ]; } argv';
       sub = head q.paths;
-      ref = refOf (if length q.paths > 1 then elemAt q.paths 1 else ".");
-      dir = if hasPrefix "path:" ref then substring 5 (builtins.stringLength ref) ref else ref;
+      ref = refOf (if fi != [ ] then elemAt argv (head fi + 1) else if sub != "update" && length q.paths > 1 then elemAt q.paths 1 else ".");
+      dir = if hasPrefix "path:" ref then head (match "path:([^?]*).*" ref) else ref;
+      wanted = if sub == "update" then map (n: filter builtins.isString (split "/" n)) (tail q.paths) else [ ];
+      lockT = seq src (ensureLock dir) (if sub != "update" then (_: false) else if wanted == [ ] then (_: true)
+        else (qp: builtins.any (w: let k = length w; in length qp >= k && genList (i: elemAt qp i) k == w) wanted));
       esc = fromJSON "\"\\u001b\"";
       bold = s: "${esc}[1m${s}${esc}[0m";
-      lk = pathLock dir; src = lk.src; locked = lk.url;
-      flake = builtins.getFlake dir;
-      lock = "{\n  \"nodes\": {\n    \"root\": {}\n  },\n  \"root\": \"root\",\n  \"version\": 7\n}";
+      # the flake's source as fetched before its lock is written (Nix's lockFlake reads the tree first; the lock it
+      # writes goes to the directory, not to that copy)
+      lk = pathLock dir; src = builtins.deepSeq [ lk.src.narHash lk.src.lastModified (toString lk.src.outPath) ] lk.src; locked = lk.url;
+      flake = seq lockT (builtins.getFlake dir);
+      lockJ = lockJSON lockT;
+      lock = dump2 "" lockJ;
       fingerprint = builtins.hashString "sha256" "path:${src.narHash};;${lock};lastModified=${toString src.lastModified}";
       desc = (import "${dir}/flake.nix").description or null;
       stamp = t: let l = t + builtins.utcOffset t; days = l / 86400; s = l - days * 86400; c = civil days; in
         "${toString c.y}-${two c.m}-${two c.d} ${two (s / 3600)}:${two (s / 60 - s / 3600 * 60)}:${two (s - s / 60 * 60)}";
       json = { lastModified = src.lastModified; locked = { __final = true; lastModified = src.lastModified; narHash = src.narHash; path = dir; type = "path"; };
-        locks = { nodes = { root = { }; }; root = "root"; version = 7; }; original = { path = dir; type = "path"; }; originalUrl = "path:${dir}";
+        locks = lockJ; original = { path = dir; type = "path"; }; originalUrl = "path:${dir}";
         path = toString src.outPath; resolved = { path = dir; type = "path"; }; resolvedUrl = "path:${dir}"; url = locked; inherit fingerprint; }
         // (if desc == null then { } else { description = desc; });
+      inputsTree = n: pre: let ids = attrNames n.inputs; k = length ids; in concatStringsSep "" (genList (i:
+        let id = elemAt ids i; e = n.inputs.${id}; lastOne = i == k - 1; c = if lastOne then treeLast else treeConn; in
+        if e ? follows then "${pre}${c}${bold id} follows input '${concatStringsSep "/" e.follows}'\n"
+        else "${pre}${c}${bold id}: ${builtins.flakeRefToString e.node.locked}${if e.node.locked ? lastModified then " (${utcStamp e.node.locked.lastModified})" else ""}\n"
+          + inputsTree e.node "${pre}${if lastOne then treeNull else treeLine}") k);
+      # archive --json: each input's source (follows left out), as Nix's traverse
+      archived = n: mapAttrs (_: e: { inputs = archived e.node; path = builtins.unsafeDiscardStringContext (toString (builtins.fetchTree e.node.locked).outPath); })
+        (builtins.removeAttrs n.inputs (filter (id: n.inputs.${id} ? follows) (attrNames n.inputs)));
       # nix flake show: Nix's tree (its hasContent and visit, for the output kinds a local flake has); a child's header is
       # Nix's ANSI_GREEN prefix, then the name in bold
       sys = builtins.currentSystem;
@@ -557,26 +668,26 @@ let
     in
     if q.paths == [ ] then multiUsage "flake" [ "archive" "check" "clone" "info" "init" "lock" "metadata" "new" "prefetch-inputs" "prefetch" "show" "update" ]
     else if sub == "init" || sub == "new" then flakeInit sub argv
-    else if !(elem sub [ "archive" "check" "info" "lock" "metadata" "prefetch" "show" ]) then
-      (if elem sub [ "clone" "prefetch-inputs" "update" ] then say "" "error: 'nix flake ${sub}' is not supported by mlnix\n" 1 else usageError "'${sub}' is not a recognised command")
+    else if !(elem sub [ "archive" "check" "info" "lock" "metadata" "prefetch" "show" "update" ]) then
+      (if elem sub [ "clone" "prefetch-inputs" ] then say "" "error: 'nix flake ${sub}' is not supported by mlnix\n" 1 else usageError "'${sub}' is not a recognised command")
     else if !(builtins.pathExists "${dir}/flake.nix") then say "" "error: path '${dir}' does not contain a 'flake.nix'\n" 1
-    else if builtins.pathExists "${dir}/flake.lock" || (import "${dir}/flake.nix") ? inputs then say "" "error: 'nix flake ${sub}' of a flake with inputs is not supported by mlnix\n" 1
     else if sub == "metadata" || sub == "info" then
       (if sub == "info" then note "warning: 'nix flake info' is a deprecated alias for 'nix flake metadata'\n" else (x: x))
       (if elem "--json" q.flags then "${toJSON json}\n"
       else concatStringsSep "" [
         "${bold "Resolved URL:"}  path:${dir}\n" "${bold "Locked URL:"}    ${locked}\n"
         (if desc == null then "" else "${bold "Description:"}   ${desc}\n") "${bold "Path:"}          ${src.outPath}\n"
-        "${bold "Last modified:"} ${stamp src.lastModified}\n" "${bold "Fingerprint:"}   ${fingerprint}\n" ])
+        "${bold "Last modified:"} ${stamp src.lastModified}\n" "${bold "Fingerprint:"}   ${fingerprint}\n"
+        (if lockT.inputs == { } then "" else "${bold "Inputs:"}\n${inputsTree lockT ""}") ])
     else if sub == "show" then note shown.err shown.out
     # prefetch: the source in the store, its locked reference without the NAR hash (lazyFetch's), on stderr or --json
     else if sub == "prefetch" then
       (if asJson then "${toJSON prefetched}\n"
       else note (builtins.unsafeDiscardStringContext "Downloaded 'path:${dir}?lastModified=${toString src.lastModified}' to '${toString src.outPath}' (hash '${src.narHash}').\n") "")
     # archive: the flake's source (already in the store) and its inputs' (none here); --json shows them
-    else if sub == "archive" then (if asJson && !(elem "--dry-run" q.flags) then "${toJSON { inputs = { }; path = builtins.unsafeDiscardStringContext (toString src.outPath); }}\n" else "")
-    else if sub == "lock" then "" # nothing to lock: no inputs, no lock file
-    else flakeCheck q dir;
+    else if sub == "archive" then (if asJson && !(elem "--dry-run" q.flags) then "${toJSON { inputs = archived lockT; path = builtins.unsafeDiscardStringContext (toString src.outPath); }}\n" else "")
+    else if sub == "lock" || sub == "update" then seq lockT "" # the lock made current above
+    else seq lockT (flakeCheck q dir);
 
   # nix flake check, Nix 2.35.4's (src/nix/flake.cc's CmdFlakeCheck) for a flake without inputs: "evaluating flake", each
   # output in the order Nix's symbols have (their first appearance in flake.nix, as its parser interns them), checked
