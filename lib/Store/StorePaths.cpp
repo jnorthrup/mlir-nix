@@ -27,12 +27,19 @@ namespace nixstore {
 // File utilities
 //===----------------------------------------------------------------------===//
 
-composite::Text readFile(std::string_view path) {
-  composite::Text s;
-  readChunks(path, [&](auto b) { s.put(b); });
-  return s;
+// The store's files are lowered/nixstore/FileOps.mlir: the system calls (through the C library, the system's words in
+// FileOs<System>.mlir.in), a directory's names filled and folded over, and the wording of what fails.  A forward makes
+// the path a C string and throws the message an entry leaves; nixstore_text_sized is how an entry sizes a Text once.
+extern "C" {
+char *nixstore_text_sized(composite::Text *t, int64_t n) { t->room(size_t(n)), t->bytes.n = uint32_t(n), t->terminate(); return t->begin(); }
+int64_t nixstore_fs_read(const char *path, int64_t n, composite::Text *out);
+int64_t nixstore_fs_write(const char *path, int64_t n, const char *data, int64_t dn, int64_t mode, composite::Text *err);
+int64_t nixstore_fs_exists(const char *path);
+int64_t nixstore_fs_mkdirs(const char *path, int64_t n, composite::Text *err);
+int64_t nixstore_fs_delete(const char *path, int64_t n, composite::Text *err);
 }
-
+composite::Text readFile(std::string_view path) { composite::Text s; if (nixstore_fs_read(nixsys::CStr(path), path.size(), &s)) throw Error(s); return s; }
+// Kept from master: the chunked reader hashFile uses, and the directory listing the store and GC read.
 void readChunks(std::string_view path, Sink each) {
   nixsys::CStr file(path);
   nixprefetch::note('F', file);
@@ -51,43 +58,6 @@ void readChunks(std::string_view path, Sink each) {
   close(fd);
 }
 
-void writeFile(std::string_view path, std::string_view data, mode_t mode) {
-  nixsys::CStr file(path);
-  int fd = open(file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
-  if (fd < 0) throw Error(composite::cat("creating file '", path, "': ", strerror(errno)));
-  size_t off = 0;
-  while (off < data.size()) {
-    ssize_t n = write(fd, data.data() + off, data.size() - off);
-    if (n < 0) {
-      close(fd);
-      throw Error(composite::cat("writing file '", path, "': ", strerror(errno)));
-    }
-    off += n;
-  }
-  close(fd);
-}
-
-bool pathExists(std::string_view path) {
-  struct stat st;
-  nixsys::CStr file(path);
-  nixprefetch::note('L', file);
-  return lstat(file, &st) == 0;
-}
-
-void createDirs(std::string_view path) {
-  if (path.empty() || path == "/") return;
-  struct stat st;
-  nixsys::CStr file(path);
-  if (lstat(file, &st) == 0) {
-    if (S_ISDIR(st.st_mode)) return;
-    if (S_ISLNK(st.st_mode) && stat(file, &st) == 0 && S_ISDIR(st.st_mode)) return;
-    throw Error(composite::cat("'", path, "' is not a directory"));
-  }
-  createDirs(dirOf(path));
-  if (mkdir(file, 0777) != 0 && errno != EEXIST)
-    throw Error(composite::cat("creating directory '", path, "': ", strerror(errno)));
-}
-
 composite::MutableSeries<composite::Text> dirNames(std::string_view path, bool *ok) {
   composite::MutableSeries<composite::Text> names;
   DIR *d = opendir(nixsys::CStr(path));
@@ -99,91 +69,24 @@ composite::MutableSeries<composite::Text> dirNames(std::string_view path, bool *
   return names;
 }
 
-void deletePathRecursive(std::string_view path) {
-  struct stat st;
-  nixsys::CStr file(path);
-  if (lstat(file, &st) != 0) return;
-  if (S_ISDIR(st.st_mode)) {
-    chmod(file, st.st_mode | S_IRWXU);
-    for (auto &n : dirNames(path)) deletePathRecursive(composite::cat(path, '/', n));
-    if (rmdir(file) != 0) throw Error(composite::cat("removing '", path, "': ", strerror(errno)));
-  } else {
-    if (unlink(file) != 0) throw Error(composite::cat("removing '", path, "': ", strerror(errno)));
-  }
+void writeFile(std::string_view path, std::string_view data, mode_t mode) { composite::Text e; if (nixstore_fs_write(nixsys::CStr(path), path.size(), data.data(), data.size(), mode, &e)) throw Error(e); }
+bool pathExists(std::string_view path) { return nixstore_fs_exists(nixsys::CStr(path)); }
+void createDirs(std::string_view path) { composite::Text e; if (nixstore_fs_mkdirs(nixsys::CStr(path), path.size(), &e)) throw Error(e); }
+void deletePathRecursive(std::string_view path) { composite::Text e; if (nixstore_fs_delete(nixsys::CStr(path), path.size(), &e)) throw Error(e); }
+
+// baseNameOf and dirOf are lowered/nixstore/PathOps.mlir (the slash algebra) and jsonFloat is JsonFloat.mlir (the
+// shortest round-tripping digits, format_buffer's layout, one combine drained once); StorePathMake.mlir's nixstore_tx_*
+// size the Text to the entry's bound and cut it to what was written.  The snprintf, a variadic call, is this callback.
+extern "C" {
+int64_t nixstore_jf_sci(double d, int64_t prec, char *buf) { return snprintf(buf, 64, "%.*e", int(prec - 1), d); }
+void nixstore_tx_basename(const char *p, int64_t n, composite::Text *out);
+void nixstore_tx_dirname(const char *p, int64_t n, composite::Text *out);
+void nixstore_tx_jsonfloat(double d, composite::Text *out);
 }
+composite::Text baseNameOf(std::string_view p) { composite::Text t; nixstore_tx_basename(p.data(), p.size(), &t); return t; }
+composite::Text dirOf(std::string_view p) { composite::Text t; nixstore_tx_dirname(p.data(), p.size(), &t); return t; }
+composite::Text jsonFloat(double d) { composite::Text t; nixstore_tx_jsonfloat(d, &t); return t; }
 
-// nixstore::baseNameOf and dirOf are hollowed out to MLIR: lowered/nixstore/PathOps.mlir (trikeshed.at / slice / text /
-// drain over the byte series), built into NixStore by lib/CMakeLists.txt.  The bridges size the Text and adopt the
-// drained bytes; the slash algebra is gone from here.
-extern "C" size_t nixstore_ts_basename(const char *p, size_t n, char *out);
-extern "C" size_t nixstore_ts_dirname(const char *p, size_t n, char *out);
-
-composite::Text baseNameOf(std::string_view p) {
-  return composite::written(p.size(), [&](char *o, size_t) { return nixstore_ts_basename(p.data(), p.size(), o); });
-}
-
-composite::Text dirOf(std::string_view p) { // room for "." when there is no slash
-  return composite::written(p.size() + 1, [&](char *o, size_t) { return nixstore_ts_dirname(p.data(), p.size(), o); });
-}
-
-// jsonFloat is lowered/nixstore/JsonFloat.mlir (nlohmann's grisu2 digits, format_buffer's layout, one combine drained
-// once): the text at the start of 64 bytes of room, the digits at 40.
-extern "C" int64_t nixstore_ts_jsonfloat(double, char *);
-composite::Text jsonFloat(double d) { return composite::written(64, [&](char *o, size_t) { return nixstore_ts_jsonfloat(d, o); }); }
-
-// runProgram's argv pointer fill is lowered/nixstore/StorePathOps.mlir (allocation-free, it runs in the fork child):
-// into[0]=prog, into[k+1]=args[k].c_str() (the Text row's NUL-terminated data ptr), into[n+1]=null.
-extern "C" int64_t nixstore_ts_argv(const char *, const void *, int64_t, char **);
-
-int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args, composite::Text *out,
-               const composite::Text *input, std::string_view cwd) {
-  int outPipe[2], inPipe[2];
-  if (pipe(outPipe) != 0) throw Error("pipe failed");
-  if (input && pipe(inPipe) != 0) throw Error("pipe failed");
-  nixsys::CStr progC(prog), cwdC(cwd); // made before the fork, where an allocation is safe: the child only reads them
-  pid_t pid = fork();
-  if (pid < 0) throw Error("fork failed");
-  if (pid == 0) {
-    if (!cwd.empty() && chdir(cwdC) != 0) _exit(127);
-    dup2(outPipe[1], 1);
-    close(outPipe[0]);
-    close(outPipe[1]);
-    if (input) {
-      dup2(inPipe[0], 0);
-      close(inPipe[0]);
-      close(inPipe[1]);
-    } else {
-      int nul = open("/dev/null", O_RDONLY);
-      dup2(nul, 0);
-    }
-    composite::MutableSeries<char *> argv(args.size() + 2);
-    nixstore_ts_argv(progC.c_str(), args.data(), int64_t(args.size()), argv.data());
-    execvp(progC, argv.data());
-    _exit(127);
-  }
-  close(outPipe[1]);
-  if (input) {
-    close(inPipe[0]);
-    size_t off = 0;
-    while (off < input->size()) {
-      ssize_t n = write(inPipe[1], input->data() + off, input->size() - off);
-      if (n <= 0) break;
-      off += n;
-    }
-    close(inPipe[1]);
-  }
-  char buf[65536];
-  while (true) {
-    ssize_t n = read(outPipe[0], buf, sizeof buf);
-    if (n <= 0) break;
-    if (out) out->put(buf, size_t(n));
-  }
-  close(outPipe[0]);
-  int status;
-  waitpid(pid, &status, 0);
-  if (WIFEXITED(status)) return WEXITSTATUS(status);
-  return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
-}
 
 //===----------------------------------------------------------------------===//
 // NAR
@@ -290,6 +193,7 @@ struct Prehash {
 /// The trees by root, filtered or not; built before the helper starts and only read after, so the tries need no lock.
 composite::Patricia<Prehash *> *prehashes = nullptr; // [2]
 
+
 /// A tree being hashed is waited for here (the evaluator asks for one now and then): the helper signals after each tree it finishes.
 nixsys::Lock prehashLock;
 nixsys::Signal prehashDone;
@@ -315,8 +219,14 @@ char typeOf(std::string_view path) {
   if (lstat(nixsys::CStr(path), &st) != 0) return 0;
   return S_ISREG(st.st_mode) ? 'r' : S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 's' : 'u';
 }
-std::string_view typeName(char t) { // none for 0: the caller finds it itself
-  return t == 'r' ? "regular" : t == 'd' ? "directory" : t == 's' ? "symlink" : t == 'u' ? "unknown" : std::string_view();
+std::string_view typeName(char t) {
+  switch (t) {
+  case 'r': return "regular";
+  case 'd': return "directory";
+  case 's': return "symlink";
+  case 'u': return "unknown";
+  default: return {}; // the filter finds it itself
+  }
 }
 
 void startPrehash() {
@@ -440,360 +350,104 @@ void restorePath(std::string_view path, std::string_view nar) {
 // Store paths
 //===----------------------------------------------------------------------===//
 
-// nixstore::checkName / outputPathName / isStorePath / storePathName / storePathHashPart are hollowed out to MLIR:
-// lowered/nixstore/StoreName.mlir (trikeshed.at / slice / text / compare / combine / drain over the byte series), built
-// into NixStore by lib/CMakeLists.txt.  checkName's scan answers a code and the first illegal index; the error wording
-// stays here.  The other bridges size the Text and adopt the drained bytes; the naming algebra is gone from here.
-extern "C" int nixstore_ts_checkname(const char *p, size_t n, size_t *bad);
-extern "C" size_t nixstore_ts_outputname(const char *d, size_t dn, const char *o, size_t on, char *out);
-extern "C" bool nixstore_ts_isstorepath(const char *sd, size_t ss, const char *pd, size_t ps);
-extern "C" size_t nixstore_ts_storename(const char *p, size_t n, char *out);
-extern "C" size_t nixstore_ts_storehash(const char *p, size_t n, char *out);
+// The store's path names are lowered/nixstore/StorePathMake.mlir: checkName's wording over StoreName.mlir's scan; a
+// path made of its fingerprint `type:algo:hex:storeDir:name` (StorePathOps.mlir), that fingerprint's SHA-256 folded to 20
+// bytes, and `storeDir/nix32-name`; the types `text[:ref]*`, `source[:ref]*`, `output:<output>`; the placeholder; a
+// path cut to its store path.  An entry that can fail leaves its message in the Text, which the forward throws.
+// nixstore::isInStore is IsInStore.mlir under its own name.
+extern "C" {
+int64_t nixstore_ts_namecheck(const char *p, int64_t n, composite::Text *err);
+int64_t nixstore_ts_makestorepath(const char *sd, int64_t sdn, const char *type, int64_t tn, const Hash *h, const char *name, int64_t nn, composite::Text *out);
+int64_t nixstore_ts_textpath(const char *sd, int64_t sdn, const char *name, int64_t nn, const Hash *h, const void *refs, int64_t nrefs, composite::Text *out);
+int64_t nixstore_ts_fixedpath(const char *sd, int64_t sdn, const char *name, int64_t nn, int64_t method, const Hash *h, const void *refs, int64_t nrefs, composite::Text *out);
+int64_t nixstore_ts_outputpath(const char *sd, int64_t sdn, const char *output, int64_t on, const Hash *h, const char *drvName, int64_t dn, composite::Text *out);
+void nixstore_ts_placeholder(const char *output, int64_t on, composite::Text *out);
+int64_t nixstore_ts_tostorepath(const char *sd, int64_t sdn, const char *p, int64_t n, composite::Text *out);
+bool nixstore_ts_isstorepath(const char *sd, size_t ss, const char *pd, size_t ps);
+void nixstore_tx_outputname(const char *d, int64_t dn, const char *o, int64_t on, composite::Text *out);
+void nixstore_tx_storename(const char *p, int64_t n, composite::Text *out);
+void nixstore_tx_storehash(const char *p, int64_t n, composite::Text *out);
+}
+static_assert(sizeof(composite::Text) == 16 && offsetof(composite::Growable<char>, n) == 8, "a set's rows as StorePathOps.mlir reads them");
 
+// master's wording with a path: a path already made is refused by its name, as Nix's StorePath refuses it
+// ("path '<hash>-<name>' is not a valid store path: " in front of the name's message)
 void checkName(std::string_view name, std::string_view path) {
-  size_t bad = 0;
-  int r = nixstore_ts_checkname(name.data(), name.size(), &bad);
-  if (r == 0) return;
-  // a path already made is refused by its name, as Nix's StorePath refuses it: "path '<hash>-<name>' is not a valid store path: "
-  composite::Text pre = path.empty() ? composite::Text() : composite::cat("path '", path, "' is not a valid store path: "), q = composite::cat(pre, "name '", name, "'");
-  if (r == 1) throw Error(composite::cat(pre, "name must not be empty"));
-  if (r == 2) throw Error(composite::cat(q, " must be no longer than 211 characters"));
-  if (r == 3 || r == 5) throw Error(composite::cat(q, " is not valid"));
-  if (r == 4) throw Error(composite::cat(q, " is not valid: first dash-separated component must not be '.'"));
-  if (r == 6) throw Error(composite::cat(q, " is not valid: first dash-separated component must not be '..'"));
-  throw Error(composite::cat(q, " contains illegal character '", name[bad], "'"));
+  composite::Text e;
+  if (!nixstore_ts_namecheck(name.data(), name.size(), &e)) return;
+  if (path.empty()) throw Error(e);
+  throw Error(composite::cat("path '", path, "' is not a valid store path: ", e));
 }
-
-// The store-path name algebra is lowered/nixstore/StorePathOps.mlir (one lazy combine of the pieces drained once,
-// fill-drain): the fingerprint `type:algo:hex:storeDir:name`, the path `storeDir/nix32-name`, makeType's
-// `type[:ref]*[:self]`.  The hex/nix32 digits are composed in the entry; checkName/compressHash/hashString and the
-// error wording stay here.  The store path hashes stay byte-identical (the fingerprint is what is hashed).
-extern "C" int64_t nixstore_ts_pathfp(const char *, int64_t, const char *, int64_t, const char *, int64_t,
-                                           const char *, int64_t, const char *, int64_t, char *, int64_t);
-extern "C" int64_t nixstore_ts_storepath(const char *, int64_t, const char *, int64_t, const char *, int64_t, char *, int64_t);
-extern "C" int64_t nixstore_ts_maketype(const char *, int64_t, const void *, int64_t, int64_t, char *, int64_t);
-static_assert(sizeof(composite::Text) == 16 && offsetof(composite::Growable<char>, n) == 8, "Text row layout the entry reads");
-namespace {
-// A Text drained by an entry that answers the bytes written, or -needed when the room (bound) is short.
-template <class F> composite::Text drained(size_t bound, F call) {
-  composite::Text s;
-  s.resize(bound);
-  int64_t w = call(s.begin(), int64_t(bound));
-  if (w < 0) { s.resize(size_t(-w)); w = call(s.begin(), -w); }
-  s.truncate(size_t(w));
-  return s;
+composite::Text makeStorePath(std::string_view storeDir, std::string_view type, const Hash &hash, std::string_view name) {
+  composite::Text s; if (nixstore_ts_makestorepath(storeDir.data(), storeDir.size(), type.data(), type.size(), &hash, name.data(), name.size(), &s)) throw Error(s); return s;
 }
-} // namespace
-
-composite::Text makeStorePath(std::string_view storeDir, std::string_view type, const Hash &hash,
-                              std::string_view name) {
-  std::string_view algo = algoName(hash.algo);
-  size_t hn = hash.size();
-  composite::Text s;
-  s.resize(type.size() + algo.size() + 2 * hn + storeDir.size() + name.size() + 4);
-  s.truncate(size_t(nixstore_ts_pathfp(type.data(), type.size(), algo.data(), algo.size(),
-      reinterpret_cast<const char *>(hash.bytes), int64_t(hn), storeDir.data(), storeDir.size(), name.data(),
-      name.size(), s.begin(), s.size())));
-  Hash h = compressHash(hashString(HashAlgo::SHA256, s), 20);
-  composite::Text path;
-  path.resize(storeDir.size() + 34 + name.size());
-  path.truncate(size_t(nixstore_ts_storepath(storeDir.data(), storeDir.size(),
-      reinterpret_cast<const char *>(h.bytes), 20, name.data(), name.size(), path.begin(), path.size())));
-  checkName(name, {path.data() + storeDir.size() + 1, path.size() - storeDir.size() - 1});
-  return path;
+composite::Text makeTextPath(std::string_view storeDir, std::string_view name, const Hash &hash, const SortedSet &refs) {
+  composite::Text s; if (nixstore_ts_textpath(storeDir.data(), storeDir.size(), name.data(), name.size(), &hash, refs.rows.data(), int64_t(refs.size()), &s)) throw Error(s); return s;
 }
-
-composite::Text makeType(std::string_view storeDir, std::string_view type, const SortedSet &refs,
-                         bool hasSelfRef) {
-  return drained(type.size() + 5, [&](char *into, int64_t cap) {
-    return nixstore_ts_maketype(type.data(), type.size(), refs.rows.data(), int64_t(refs.size()), hasSelfRef, into, cap);
-  });
+composite::Text makeFixedOutputPath(std::string_view storeDir, std::string_view name, FileIngestionMethod method, const Hash &hash, const SortedSet &refs) {
+  composite::Text s; if (nixstore_ts_fixedpath(storeDir.data(), storeDir.size(), name.data(), name.size(), int64_t(method), &hash, refs.rows.data(), int64_t(refs.size()), &s)) throw Error(s); return s;
 }
-
-composite::Text makeTextPath(std::string_view storeDir, std::string_view name, const Hash &hash,
-                             const SortedSet &refs) {
-  return makeStorePath(storeDir, makeType(storeDir, "text", refs, false), hash, name);
+composite::Text outputPathName(std::string_view drvName, std::string_view output) { composite::Text t; nixstore_tx_outputname(drvName.data(), drvName.size(), output.data(), output.size(), &t); return t; }
+composite::Text makeOutputPath(std::string_view storeDir, std::string_view output, const Hash &drvHash, std::string_view drvName) {
+  composite::Text s; if (nixstore_ts_outputpath(storeDir.data(), storeDir.size(), output.data(), output.size(), &drvHash, drvName.data(), drvName.size(), &s)) throw Error(s); return s;
 }
-
-composite::Text makeFixedOutputPath(std::string_view storeDir, std::string_view name,
-                                    FileIngestionMethod method, const Hash &hash,
-                                    const SortedSet &refs) {
-  if (method == FileIngestionMethod::Text) return makeTextPath(storeDir, name, hash, refs);
-  if (method == FileIngestionMethod::NixArchive && hash.algo == HashAlgo::SHA256)
-    return makeStorePath(storeDir, makeType(storeDir, "source", refs, false), hash, name);
-  if (!refs.empty())
-    throw Error(composite::cat("fixed output derivation '", name,
-                               "' is not allowed to refer to other store paths."));
-  composite::Text payload = composite::cat("fixed:out:", method == FileIngestionMethod::NixArchive ? "r:" : "",
-                                           hash.to_string(HashFormat::Base16, true), ":");
-  return makeStorePath(storeDir, "output:out", hashString(HashAlgo::SHA256, payload), name);
-}
-
-composite::Text outputPathName(std::string_view drvName, std::string_view output) {
-  composite::Text t;
-  t.resize(drvName.size() + 1 + output.size());
-  t.truncate(nixstore_ts_outputname(drvName.data(), drvName.size(), output.data(), output.size(), t.begin()));
-  return t;
-}
-
-composite::Text makeOutputPath(std::string_view storeDir, std::string_view output, const Hash &drvHash,
-                               std::string_view drvName) {
-  return makeStorePath(storeDir, composite::cat("output:", output), drvHash,
-                       outputPathName(drvName, output));
-}
-
-composite::Text hashPlaceholder(std::string_view output) {
-  Hash h = hashString(HashAlgo::SHA256, composite::cat("nix-output:", output));
-  return composite::cat("/", h.to_string(HashFormat::Nix32, false));
-}
-
-// nixstore::isInStore is hollowed out to MLIR: lowered/nixstore/IsInStore.mlir, built into NixStore by lib/CMakeLists.txt.
-
-composite::Text toStorePath(std::string_view storeDir, std::string_view path) {
-  if (!isInStore(storeDir, path)) throw Error(composite::cat("path '", path, "' is not in the Nix store"));
-  auto slash = path.find('/', storeDir.size() + 1);
-  return composite::Text(slash == std::string_view::npos ? path : path.substr(0, slash));
-}
-
-bool isStorePath(std::string_view storeDir, std::string_view path) {
-  return nixstore_ts_isstorepath(storeDir.data(), storeDir.size(), path.data(), path.size());
-}
-
-composite::Text storePathName(std::string_view storePath) {
-  composite::Text t;
-  t.resize(storePath.size());
-  t.truncate(nixstore_ts_storename(storePath.data(), storePath.size(), t.begin()));
-  return t;
-}
-
-composite::Text storePathHashPart(std::string_view storePath) {
-  composite::Text t;
-  t.resize(32);
-  t.truncate(nixstore_ts_storehash(storePath.data(), storePath.size(), t.begin()));
-  return t;
-}
+composite::Text hashPlaceholder(std::string_view output) { composite::Text t; nixstore_ts_placeholder(output.data(), output.size(), &t); return t; }
+composite::Text toStorePath(std::string_view storeDir, std::string_view path) { composite::Text t; if (nixstore_ts_tostorepath(storeDir.data(), storeDir.size(), path.data(), path.size(), &t)) throw Error(t); return t; }
+bool isStorePath(std::string_view storeDir, std::string_view path) { return nixstore_ts_isstorepath(storeDir.data(), storeDir.size(), path.data(), path.size()); }
+composite::Text storePathName(std::string_view storePath) { composite::Text t; nixstore_tx_storename(storePath.data(), storePath.size(), &t); return t; }
+composite::Text storePathHashPart(std::string_view storePath) { composite::Text t; nixstore_tx_storehash(storePath.data(), storePath.size(), &t); return t; }
 
 //===----------------------------------------------------------------------===//
 // Derivations
 //===----------------------------------------------------------------------===//
 
-composite::Text DerivationOutput::methodAlgo() const {
-  std::string_view prefix = method == FileIngestionMethod::NixArchive ? "r:"
-                            : method == FileIngestionMethod::Text      ? "text:"
-                                                                       : "";
-  return composite::cat(prefix, algoName(kind == CAFixed ? hash.algo : hashAlgo));
+// What stands between a Derivation and its texts is lowered/nixstore/DrvMarshal.mlir: it reads the Derivation's rows
+// where they lie, gives them to the ATerm writer (DrvUnparse.mlir) and the JSON writer (DrvJson.mlir), and takes the
+// ATerm reader's strings (DrvParse.mlir).  Here: a forward each, the layouts DrvMarshal.mlir reads held by a
+// static_assert, and the callbacks that make a row in the Derivation the reader fills (a row allocates).
+static_assert(sizeof(Derivation) == 152 && offsetof(Derivation, outputs) == 16 && offsetof(Derivation, inputDrvs) == 32 && offsetof(Derivation, inputSrcs) == 48 &&
+                  offsetof(Derivation, platform) == 64 && offsetof(Derivation, builder) == 80 && offsetof(Derivation, args) == 96 && offsetof(Derivation, env) == 112 &&
+                  offsetof(Derivation, structuredAttrs) == 128 && offsetof(composite::Maybe<composite::Text>, v) == 8 &&
+                  sizeof(SortedMap<DerivationOutput>::Row) == 120 && offsetof(SortedMap<DerivationOutput>::Row, second) == 16 && offsetof(DerivationOutput, kind) == 0 &&
+                  offsetof(DerivationOutput, path) == 8 && offsetof(DerivationOutput, method) == 24 && offsetof(DerivationOutput, hashAlgo) == 28 &&
+                  offsetof(DerivationOutput, hash) == 32 && sizeof(SortedMap<SortedSet>::Row) == 32 && sizeof(SortedMap<composite::Text>::Row) == 32 &&
+                  sizeof(SortedSet) == 16 && sizeof(composite::MutableSeries<composite::Text>) == 16 && sizeof(Hash) == 68,
+              "DrvMarshal.mlir reads a Derivation where it lies");
+extern "C" {
+void nixstore_ts_methodalgo(const DerivationOutput *o, composite::Text *out);
+int64_t nixstore_ts_drvfixedpath(const DerivationOutput *o, const char *sd, int64_t sdn, const char *drvName, int64_t dn, const char *output, int64_t on, composite::Text *out);
+int64_t nixstore_ts_isfixed(const Derivation *d);
+void nixstore_ts_drvtext(const Derivation *d, int64_t mask, const DrvInputs *inputs, composite::Text *out);
+void nixstore_ts_drvhash(const Derivation *d, int64_t mask, const DrvInputs *inputs, Hash *h);
+void nixstore_ts_drvjsontext(const char *path, int64_t pn, const Derivation *d, composite::Text *out);
+int64_t nixstore_ts_drvread(const char *text, int64_t n, Derivation *d, composite::Text *err);
+void nixstore_drv_out(Derivation *d, const char *id, int64_t idn, int64_t kind, int64_t method, int64_t algo, const Hash *h, const char *path, int64_t pn) {
+  DerivationOutput o;
+  o.kind = DerivationOutput::Kind(kind), o.method = FileIngestionMethod(method), o.hashAlgo = HashAlgo(algo);
+  if (h) o.hash = *h;
+  if (pn) o.path = composite::Text(std::string_view(path, size_t(pn)));
+  d->outputs[std::string_view(id, size_t(idn))] = composite::mv(o);
+}
+SortedSet *nixstore_drv_in(Derivation *d, const char *p, int64_t n) { SortedSet &s = d->inputDrvs[std::string_view(p, size_t(n))]; s = SortedSet(); return &s; }
+void nixstore_set_insert(SortedSet *s, const char *p, int64_t n) { s->insert(std::string_view(p, size_t(n))); }
+void nixstore_texts_append(composite::MutableSeries<composite::Text> *a, const char *p, int64_t n) { a->append(composite::Text(std::string_view(p, size_t(n)))); }
+void nixstore_drv_env(Derivation *d, const char *k, int64_t kn, const char *v, int64_t vn) { d->env[std::string_view(k, size_t(kn))] = composite::Text(std::string_view(v, size_t(vn))); }
 }
 
-composite::Text DerivationOutput::fixedPath(std::string_view storeDir, std::string_view drvName,
-                                            std::string_view output) const {
-  return makeFixedOutputPath(storeDir, outputPathName(drvName, output), method, hash);
+composite::Text DerivationOutput::methodAlgo() const { composite::Text t; nixstore_ts_methodalgo(this, &t); return t; }
+composite::Text DerivationOutput::fixedPath(std::string_view storeDir, std::string_view drvName, std::string_view output) const {
+  composite::Text t; if (nixstore_ts_drvfixedpath(this, storeDir.data(), storeDir.size(), drvName.data(), drvName.size(), output.data(), output.size(), &t)) throw Error(t); return t;
 }
-
-bool Derivation::isFixed() const {
-  return outputs.size() == 1 && outputs.begin()->first == "out" &&
-         outputs.begin()->second.kind == DerivationOutput::CAFixed;
-}
-
-// The derivation ATerm text is composed in lowered/nixstore/DrvUnparse.mlir (trikeshed.combineAll + combine + drain over
-// series<i8>, built into NixStore by lib/CMakeLists.txt): one lazy composition of the whole ATerm drained once into a
-// pre-sized buffer.  The bridge here only marshals the Derivation into flat record arrays -- normalizing each output's
-// kind to its (name,path,algo,hash) fields, applying maskOutputs and slotting __json into the env order -- sizes the Text
-// and adopts the drained bytes.  The composition loop, the two Out sinks and the ATerm escape helpers are gone from here.
-namespace {
-struct DrvWin { const char *p; size_t n; };
-struct DrvOut { DrvWin name, path, algo, hash; };
-struct DrvIn { DrvWin path; const DrvWin *outs; size_t nouts; };
-struct DrvEnv { DrvWin key, val; };
-struct DrvBuf {
-  composite::MutableSeries<DrvOut> outs;
-  composite::MutableSeries<composite::Text> owned; // the methodAlgo / hash strings the records point into
-  composite::MutableSeries<DrvIn> ins;
-  composite::MutableSeries<DrvWin> inouts, srcs, args;
-  composite::MutableSeries<DrvEnv> env;
-  composite::MutableSeries<int64_t> kinds; // each output's DerivationOutput::Kind (the JSON writer's fields)
-  DrvWin platform, builder;
-  size_t bound = 0;
-};
-} // namespace
-extern "C" int64_t nixstore_ts_unparse(const DrvOut *, int64_t, const DrvIn *, int64_t, const DrvWin *, int64_t,
-                                       const char *, int64_t, const char *, int64_t, const DrvWin *, int64_t,
-                                       const DrvEnv *, int64_t, char *, int64_t);
-
-namespace {
-void marshalDrv(const Derivation &d, bool maskOutputs, const DrvInputs *actualInputs, DrvBuf &b) {
-  auto win = [](const composite::Text &t) { return DrvWin{t.data(), t.size()}; };
-  auto winv = [](std::string_view v) { return DrvWin{v.data(), v.size()}; };
-  const DrvWin empty{"", 0};
-  const auto &inputs = actualInputs ? *actualInputs : d.inputDrvs;
-  b.outs.reserve(d.outputs.size());
-  b.owned.reserve(2 * d.outputs.size());
-  b.ins.reserve(inputs.size());
-  size_t totalOuts = 0;
-  for (const auto &[path, outs] : inputs) totalOuts += outs.size();
-  b.inouts.reserve(totalOuts);
-  b.srcs.reserve(d.inputSrcs.size());
-  b.args.reserve(d.args.size());
-  b.env.reserve(d.env.size() + 1);
-  for (const auto &[name, o] : d.outputs) {
-    DrvWin pw = empty, aw = empty, hw = empty;
-    switch (o.kind) {
-    case DerivationOutput::InputAddressed:
-      pw = maskOutputs ? empty : win(o.path);
-      break;
-    case DerivationOutput::CAFixed: {
-      pw = maskOutputs ? empty : win(o.path);
-      composite::Text a = o.methodAlgo(), h = o.hash.to_string(HashFormat::Base16, false);
-      aw = win(a); hw = win(h); b.owned.append(composite::mv(a)); b.owned.append(composite::mv(h));
-      break;
-    }
-    case DerivationOutput::CAFloating: {
-      composite::Text a = o.methodAlgo(); aw = win(a); b.owned.append(composite::mv(a));
-      break;
-    }
-    case DerivationOutput::Deferred:
-      break;
-    case DerivationOutput::Impure: {
-      composite::Text a = o.methodAlgo(); aw = win(a); b.owned.append(composite::mv(a)); hw = winv("impure");
-      break;
-    }
-    }
-    b.outs.append(DrvOut{win(name), pw, aw, hw}); b.kinds.append(int64_t(o.kind));
-  }
-  for (const auto &[path, outs] : inputs) {
-    const DrvWin *base = b.inouts.data() + b.inouts.size();
-    for (const composite::Text &o : outs) b.inouts.append(win(o));
-    b.ins.append(DrvIn{win(path), base, outs.size()});
-  }
-  for (const composite::Text &p : d.inputSrcs) b.srcs.append(win(p));
-  b.platform = win(d.platform);
-  b.builder = win(d.builder);
-  for (const composite::Text &a : d.args) b.args.append(win(a));
-  // The environment in key order, with __json (the structured attributes, which win over an env entry of that name) at
-  // its place in that order; an output's value is masked when maskOutputs.  Nothing is copied and no map is built.
-  auto isOutput = [&](std::string_view k) {
-    for (const auto &[name, o] : d.outputs)
-      if (name == k) return true;
-    return false;
-  };
-  auto addEnv = [&](std::string_view k, std::string_view v) {
-    b.env.append(DrvEnv{winv(k), maskOutputs && isOutput(k) ? empty : winv(v)});
-  };
-  constexpr std::string_view kJson = "__json";
-  bool json = d.structuredAttrs.has_value();
-  for (const auto &[k, v] : d.env) {
-    if (json && std::string_view(k) >= kJson) { addEnv(kJson, *d.structuredAttrs); json = false; }
-    if (d.structuredAttrs && k == kJson) continue;
-    addEnv(k, v);
-  }
-  if (json) addEnv(kJson, *d.structuredAttrs);
-  // A worst-case bound: every field quoted (2 + n) or escaped (2 + 2n), plus structural slack per element.  The entry
-  // also answers -needed when cap is short, so the bridge retries; the bound only keeps that to one call.
-  size_t bytes = b.platform.n + b.builder.n, fields = 2;
-  for (const DrvOut &o : b.outs) { bytes += o.name.n + o.path.n + o.algo.n + o.hash.n; fields += 4; }
-  for (const DrvIn &i : b.ins) { bytes += i.path.n; fields += 1; for (size_t j = 0; j < i.nouts; j++) { bytes += i.outs[j].n; fields += 1; } }
-  for (const DrvWin &s : b.srcs) { bytes += s.n; fields += 1; }
-  for (const DrvWin &a : b.args) { bytes += a.n; fields += 1; }
-  for (const DrvEnv &e : b.env) { bytes += e.key.n + e.val.n; fields += 2; }
-  b.bound = 2 * bytes + 2 * fields + 16 * (b.outs.size() + b.ins.size() + b.srcs.size() + b.args.size() + b.env.size() + 1) + 64;
-}
-} // namespace
-
-composite::Text Derivation::unparse(bool maskOutputs, const DrvInputs *actualInputs) const {
-  DrvBuf b;
-  marshalDrv(*this, maskOutputs, actualInputs, b);
-  return drained(b.bound, [&](char *into, int64_t cap) {
-    return nixstore_ts_unparse(b.outs.data(), b.outs.size(), b.ins.data(), b.ins.size(), b.srcs.data(), b.srcs.size(),
-                               b.platform.p, b.platform.n, b.builder.p, b.builder.n, b.args.data(), b.args.size(),
-                               b.env.data(), b.env.size(), into, cap);
-  });
-}
-
-Hash Derivation::hashUnparsed(bool maskOutputs, const DrvInputs *actualInputs) const {
-  composite::Text t = unparse(maskOutputs, actualInputs);
-  HashSink h(HashAlgo::SHA256);
-  h.update(std::string_view(t.data(), t.size()));
-  return h.finish();
-}
-
-// parseDerivation's walk over the ATerm text is lowered/nixstore/DrvParse.mlir: it decodes every string into the room,
-// records it in `wins` in text order, counts the lists ([outputs, inputs, srcs, args, env, each input's outputs]) and
-// answers -1 or the old parser's failure offset.  Building the Derivation stays here: the outputs' kinds and methods,
-// parseHashAlgo/parseHash and their errors (first, for the outputs the walk read before an ATerm error: the old parser
-// classified each output as it went), __json, and the sorted maps and sets.
-extern "C" int64_t nixstore_ts_drvparse(const char *, int64_t, char *, DrvWin *, int64_t *);
-
+bool Derivation::isFixed() const { return nixstore_ts_isfixed(this); }
+composite::Text Derivation::unparse(bool maskOutputs, const DrvInputs *actualInputs) const { composite::Text t; nixstore_ts_drvtext(this, maskOutputs, actualInputs, &t); return t; }
+Hash Derivation::hashUnparsed(bool maskOutputs, const DrvInputs *actualInputs) const { Hash h; nixstore_ts_drvhash(this, maskOutputs, actualInputs, &h); return h; }
 Derivation parseDerivation(std::string_view text, composite::Text name) {
   Derivation d;
+  composite::Text e;
   d.name = composite::mv(name);
-  size_t half = text.size() / 2 + 2;
-  composite::Text room;
-  room.resize(text.size());
-  composite::MutableSeries<DrvWin> wins(half);
-  composite::MutableSeries<int64_t> counts(half + 5);
-  int64_t fail = nixstore_ts_drvparse(text.data(), int64_t(text.size()), room.begin(), wins.data(), counts.data());
-  const DrvWin *w = wins.data();
-  const int64_t *c = counts.data();
-  auto next = [&] { const DrvWin &x = *w++; return std::string_view(x.p, x.n); };
-  for (int64_t i = 0; i < c[0]; i++) {
-    std::string_view id = next(), path = next(), a = next(), hash = next();
-    DerivationOutput o;
-    if (!a.empty()) {
-      o.method = FileIngestionMethod::Flat;
-      if (a.rfind("r:", 0) == 0) { o.method = FileIngestionMethod::NixArchive; a = a.substr(2); }
-      else if (a.rfind("text:", 0) == 0) { o.method = FileIngestionMethod::Text; a = a.substr(5); }
-      auto ha = parseHashAlgo(a);
-      if (!ha) throw Error(composite::cat("unknown hash algorithm '", a, "' in derivation"));
-      o.hashAlgo = *ha;
-      if (hash == "impure") o.kind = DerivationOutput::Impure;
-      else if (!hash.empty()) {
-        o.kind = DerivationOutput::CAFixed;
-        o.hash = parseHash(hash, *ha);
-        o.path = composite::Text(path);
-      } else o.kind = DerivationOutput::CAFloating;
-    } else if (path.empty()) {
-      o.kind = DerivationOutput::Deferred;
-    } else {
-      o.kind = DerivationOutput::InputAddressed;
-      o.path = composite::Text(path);
-    }
-    d.outputs[id] = composite::mv(o);
-  }
-  if (fail >= 0) throw Error(composite::cat("invalid derivation (ATerm parse error at offset ", size_t(fail), ")"));
-  for (int64_t i = 0; i < c[1]; i++) {
-    std::string_view path = next();
-    SortedSet outs;
-    for (int64_t j = 0; j < c[5 + i]; j++) outs.insert(next());
-    d.inputDrvs[path] = composite::mv(outs);
-  }
-  for (int64_t i = 0; i < c[2]; i++) d.inputSrcs.insert(next());
-  d.platform = composite::Text(next());
-  d.builder = composite::Text(next());
-  for (int64_t i = 0; i < c[3]; i++) d.args.append(composite::Text(next()));
-  for (int64_t i = 0; i < c[4]; i++) {
-    std::string_view k = next(), v = next();
-    if (k == "__json") d.structuredAttrs = composite::Text(v);
-    else d.env[k] = composite::Text(v);
-  }
+  if (nixstore_ts_drvread(text.data(), text.size(), &d, &e)) throw Error(e);
   return d;
 }
-
-// derivationToJSON's whole composition is lowered/nixstore/DrvJson.mlir (fill-drain over the record arrays marshalDrv
-// makes with maskOutputs off, where __json sits in the env at its place in key order, plus each output's kind).
-extern "C" int64_t nixstore_ts_drvjson(const char *, int64_t, const DrvOut *, int64_t, const int64_t *, const DrvIn *,
-                                       int64_t, const DrvWin *, int64_t, const char *, int64_t, const char *, int64_t,
-                                       const char *, int64_t, const DrvWin *, int64_t, const DrvEnv *, int64_t, char *,
-                                       int64_t);
-
-composite::Text derivationToJSON(std::string_view storeDir, std::string_view drvPath, const Derivation &drv) {
-  DrvBuf b;
-  marshalDrv(drv, false, nullptr, b);
-  (void)storeDir;
-  return drained(3 * b.bound + 6 * (drvPath.size() + drv.name.size()) + 128, [&](char *into, int64_t cap) {
-    return nixstore_ts_drvjson(drvPath.data(), drvPath.size(), b.outs.data(), b.outs.size(), b.kinds.data(),
-                               b.ins.data(), b.ins.size(), b.srcs.data(), b.srcs.size(), drv.name.data(),
-                               drv.name.size(), b.platform.p, b.platform.n, b.builder.p, b.builder.n, b.args.data(),
-                               b.args.size(), b.env.data(), b.env.size(), into, cap);
-  });
-}
+composite::Text derivationToJSON(std::string_view storeDir, std::string_view drvPath, const Derivation &drv) { composite::Text t; nixstore_ts_drvjsontext(drvPath.data(), drvPath.size(), &drv, &t); return t; }
 
 } // namespace nixstore

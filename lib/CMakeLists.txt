@@ -54,8 +54,10 @@ target_link_libraries(NixStore PUBLIC LLVMSupport)
 # within 5% of each from 1 KiB to 16 MiB, faster on shorter inputs), so neither is linked.  On x86_64 a CPU without SHA-NI
 # runs the portable rounds, at about half the rate of libcrypto's AVX2 code (230 against 485 MB/s on a Skylake), so there
 # libcrypto is linked when there is one (libcrypto.a preferred: loading libcrypto.so is 0.6 ms of the 10 ms an `eval -E 1`
-# takes, the static one 0.15 ms).
+# takes, the static one 0.15 ms).  Which one a HashSink calls is a module of three forwards, linked below:
+# lowered/nixstore/Sha256Own.mlir or Sha256OpenSsl.mlir.
 set(MLNIX_SHA256 "auto" CACHE STRING "SHA-256 code: auto (the MLIR module; on x86_64 OpenSSL if found), mlir or openssl")
+set(MLNIX_SHA256_SINK Own)
 if(MLNIX_SHA256 STREQUAL "openssl" OR (MLNIX_SHA256 STREQUAL "auto" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"))
   set(OPENSSL_USE_STATIC_LIBS ON)
   find_package(OpenSSL QUIET)
@@ -64,7 +66,7 @@ if(MLNIX_SHA256 STREQUAL "openssl" OR (MLNIX_SHA256 STREQUAL "auto" AND CMAKE_SY
     find_package(OpenSSL)
   endif()
   if(OPENSSL_FOUND)
-    target_compile_definitions(NixStore PRIVATE MLNIX_SHA256_OPENSSL=1)
+    set(MLNIX_SHA256_SINK OpenSsl)
     target_link_libraries(NixStore PUBLIC OpenSSL::Crypto)
   elseif(MLNIX_SHA256 STREQUAL "openssl")
     message(FATAL_ERROR "MLNIX_SHA256=openssl, but OpenSSL was not found")
@@ -194,6 +196,13 @@ endif()
 foreach(part ${MLNIX_SHA256_HW})
   mlnix_lower_interface(NixStore lowered/nixstore/Sha256${part}.mlir Sha256${part})
 endforeach()
+mlnix_lower_interface(NixStore lowered/nixstore/Sha256${MLNIX_SHA256_SINK}.mlir Sha256Sink)
+# lib/Store/Hash.cpp's bodies (Hash.cpp keeps a forward each where a C++ type crosses; nixstore::hashSize is defined here
+# under its own name): a HashSink's dispatch to the digests' modules, hashString, hashFile (the file read 64 KiB at a
+# time through the C library), Hash::to_string (the Text sized once; the prefix one combine drained, the digits
+# Encoders.mlir's), parseHashAlgo (trikeshed.compare against the names), and parseHash's and parseHashAllowEmpty's wording
+# over HashParse.mlir's parser (the words by its code from a table of spans, one combine drained into the Text thrown).
+mlnix_lower_trikeshed(NixStore lowered/nixstore/HashOps.mlir HashOps)
 # MD5 and SHA-1 (lib/Store/Hash.cpp's llvm::MD5 / llvm::SHA1 contexts are gone; HashSink calls these entries on the same
 # 112-byte context shape as SHA-512's).  Each is the Sha512.mlir pattern: block words by trikeshed.fold over 4-byte slices,
 # the rounds as scf loops, the padding one combine drained into the context's buffer.
@@ -201,15 +210,37 @@ mlnix_lower_trikeshed(NixStore lowered/nixstore/Md5.mlir Md5)
 mlnix_lower_trikeshed(NixStore lowered/nixstore/Sha1.mlir Sha1)
 # Additional lowered interfaces from digest-sha256-mlir branch
 mlnix_lower_trikeshed(NixStore lowered/nixstore/Ed25519.mlir Ed25519)
-# The byte encoders appendBase16, appendNix32, base64Encode (lib/Store/Hash.cpp's bodies are gone; the bridges size the
-# Text and call these entries).  The encoding algebra is trikeshed.series / at / alpha / drain over the byte series.
+# The byte encoders (base 16, Nix's base 32, base 64) that HashOps.mlir and the store-path modules call with a room sized
+# for the digits.  The encoding algebra is trikeshed.series / at / alpha / drain over the byte series.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/Encoders.mlir Encoders)
-# The pure path algebra of nixstore::baseNameOf / dirOf (StorePaths.cpp's bodies are gone; the bridges size the Text and
-# call these entries).  The slash algebra is trikeshed.at / slice / text / drain over the byte series.
+# The pure path algebra of nixstore::baseNameOf / dirOf (StorePaths.cpp's bodies are gone; StorePathMake.mlir sizes the
+# Text and calls these entries).  The slash algebra is trikeshed.at / slice / text / drain over the byte series.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/PathOps.mlir PathOps)
+# The store's files (StorePaths.cpp's readFile, writeFile, pathExists, createDirs and deletePathRecursive are forwards):
+# FileOps.mlir makes the system calls through the C library, sizes a file's Text once to what the file says it holds,
+# fills a directory's names and folds over them, and words what fails (one combine drained into the caller's Text).  The
+# system's words it needs beside the store index's are the system's module, made for the machine: an Intel Mac's stat is
+# stat$INODE64, and a stat record's mode is at 24 on Linux x86_64 and at 16 in the kernel's generic layout.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/FileOps.mlir FileOps)
+if(APPLE)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    set(NIXFS_INODE64 "$INODE64")
+  else()
+    set(NIXFS_INODE64 "")
+  endif()
+  configure_file(${PROJECT_SOURCE_DIR}/lowered/nixstore/FileOsDarwin.mlir.in ${MLNIX_LOWERED_DIR}/FileOs.mlir @ONLY)
+else()
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    set(NIXFS_ST_MODE 24)
+  else()
+    set(NIXFS_ST_MODE 16)
+  endif()
+  configure_file(${PROJECT_SOURCE_DIR}/lowered/nixstore/FileOsLinux.mlir.in ${MLNIX_LOWERED_DIR}/FileOs.mlir @ONLY)
+endif()
+mlnix_lower_interface(NixStore ${MLNIX_LOWERED_DIR}/FileOs.mlir FileOs)
 # The pure store-path naming algebra of nixstore::checkName / outputPathName / isStorePath / storePathName /
-# storePathHashPart (StorePaths.cpp's bodies are gone; checkName's bridge keeps the error wording, the others size the
-# Text and call these entries).  The naming rules are trikeshed.at / slice / text / compare / combine / drain over the
+# storePathHashPart (StorePaths.cpp's bodies are gone; StorePathMake.mlir words checkName's refusals and sizes the
+# Texts).  The naming rules are trikeshed.at / slice / text / compare / combine / drain over the
 # byte series; isStorePath calls the IsInStore entry beside it.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/StoreName.mlir StoreName)
 # The prefetch list's row and order algebra (Prefetch.cpp's list reading, mints table, entry order, ring slot driver, line
@@ -230,31 +261,42 @@ mlnix_lower_trikeshed(NixStore lowered/nixstore/NarFraming.mlir NarFraming)
 # The hash-name parser (parseHash with parseRest's prefixes, type checks, length dispatch and digests) and compressHash
 # (the XOR fold): lowered/nixstore/HashParse.mlir.  Its nix32 and base64 digests call Decoders.mlir's entries by symbol.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/HashParse.mlir HashParse)
-# nixstore::jsonFloat (StorePaths.cpp's body is gone; the bridge sizes the Text): nlohmann's dump of a double, grisu2's
-# digits (its boundaries, cached powers, the rounded diyfp product, digit generation and rounding) and format_buffer's
-# cases as the extents of one combine of slices (sign, literals, zeros, digits, the exponent's digits) drained once.
-mlnix_lower_trikeshed(NixStore lowered/nixstore/JsonFloat.mlir JsonFloat --lift-cf-to-scf --convert-ub-to-llvm)
+# nixstore::jsonFloat (StorePaths.cpp's body is gone; it keeps the snprintf callback, StorePathMake.mlir sizes the Text): the
+# shortest round-tripping "%.*e" digits (strtod called here) cut by where/alpha/fold, nlohmann's format_buffer cases as
+# the extents of one combine of slices (sign, literals, zeros, digits, the exponent's digits) drained once.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/JsonFloat.mlir JsonFloat --lift-cf-to-scf --convert-ub-to-llvm) # master's flags, kept
 # The store-path name algebra of StorePaths.cpp (makeStorePath's fingerprint `type:algo:hex:storeDir:name` and path
-# `storeDir/nix32-name`, makeType's `type[:ref]*[:self]`, runProgram's argv pointer fill are gone; the bridges keep
-# checkName/compressHash/hashString and the Text sizing).  Each is ONE lazy combine of the pieces drained once into a
-# pre-sized buffer (fill-drain); the hex/nix32 digits are the Encoders algebra inlined as a piece.  Store hashes stay
-# byte-identical.  The argv fill reads the Text rows' data pointers, allocation-free (it runs in the fork child).
+# `storeDir/nix32-name`, a type `type[:ref]*[:self]`, runProgram's argv pointer fill).  Each is ONE lazy combine of the
+# pieces drained once into a pre-sized buffer (fill-drain); the hex/nix32 digits are the Encoders algebra inlined as a
+# piece.  Store hashes stay byte-identical.  The argv fill reads the Text rows' data pointers, allocation-free (it runs
+# in the fork child).
 mlnix_lower_trikeshed(NixStore lowered/nixstore/StorePathOps.mlir StorePathOps)
-# The derivation ATerm writer nixstore::unparseTo (StorePaths.cpp's composition loop, TextOut/HashOut and the
-# escapeInto/appendEscaped helpers are gone; the bridges marshal the Derivation into record arrays, apply maskOutputs
-# and slot __json, size the Text and call this entry).  The whole ATerm composition is trikeshed.combineAll / combine /
-# slice / text / at / drain over series<i8>: one variadic combine of section views, each list a combineAll, each escaped
-# string a combineAll over a constant ATerm escape table, drained once into a pre-sized buffer (fill-drain).
+# The store's path names composed (StorePaths.cpp keeps a forward each): checkName's wording over StoreName.mlir's scan
+# (the words by its code from a table of spans, one combine drained into the Text thrown); makeStorePath (the
+# fingerprint drained into room on the stack, its SHA-256 folded to 20 bytes, the path drained into the Text sized once);
+# makeTextPath, makeFixedOutputPath and makeOutputPath (the type and the hashed payload each a combine drained);
+# hashPlaceholder; toStorePath (the slash after the store name found by one fold); and the Texts of baseNameOf, dirOf,
+# outputPathName, storePathName, storePathHashPart and jsonFloat, sized to the entry's bound and cut to what it wrote.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/StorePathMake.mlir StorePathMake)
+# The derivation ATerm writer (Derivation::unparse and hashUnparsed).  The whole ATerm composition is
+# trikeshed.combineAll / combine / slice / text / at / drain over series<i8>: one variadic combine of section views, each
+# list a combineAll, each escaped string a combineAll over a constant ATerm escape table, drained once (fill-drain) into
+# the Text sized to it, or into a room whose SHA-256 is the answer.  It reads the records DrvMarshal.mlir gives it.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/DrvUnparse.mlir DrvUnparse)
-# The derivation ATerm reader nixstore::parseDerivation (StorePaths.cpp's ATermParser and its walk are gone; the bridge
-# builds the Derivation from the decoded strings, keeping the outputs' kinds, parseHashAlgo/parseHash and their errors,
-# __json and the sorted maps).  The walk of the fixed Derive(...) structure is trikeshed.at / slice / compare / drain
-# over series<i8> (each run between escapes a slice drained into the room), a failure offset passed through every step.
+# The derivation ATerm reader's walk (parseDerivation).  The walk of the fixed Derive(...) structure is trikeshed.at /
+# slice / compare / drain over series<i8> (each run between escapes a slice drained into the room), a failure offset
+# passed through every step; DrvMarshal.mlir gives the decoded strings to the Derivation.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/DrvParse.mlir DrvParse)
-# The derivation JSON writer nixstore::derivationToJSON (StorePaths.cpp's composition is gone; the bridge reuses
-# marshalDrv's record arrays plus each output's kind).  One variadic trikeshed.combine of literal slices, escaped strings
-# (combineAll over Nix's JSON escape table) and list combineAlls, drained once into a pre-sized buffer (fill-drain).
+# The derivation JSON writer (derivationToJSON).  One variadic trikeshed.combine of literal slices, escaped strings
+# (combineAll over Nix's JSON escape table) and list combineAlls, drained once into the Text sized to it (fill-drain).
 mlnix_lower_trikeshed(NixStore lowered/nixstore/DrvJson.mlir DrvJson)
+# What stands between a Derivation and those three (StorePaths.cpp's marshalDrv, unparse, hashUnparsed, parseDerivation,
+# derivationToJSON, methodAlgo, fixedPath and isFixed are forwards; it keeps the callbacks that make a row).  A
+# Derivation's rows are read where they lie (the input derivations, the sources, the arguments and the environment are
+# given to the writers as they are); the outputs' windows by kind are one series, drained once with their kinds; the
+# environment with __json at its place is one combine of the rows around the place a bisect finds; a masked value is a
+# bisect of the rows for each output's name; the reader's windows are walked by folds over their words.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/DrvMarshal.mlir DrvMarshal)
 # structuredAttrsFiles whole (.attrs.json and .attrs.sh; StructuredAttrs.cpp's DOM, parser and shell writer are gone, the
 # bridge keeps the record's arrays and the rooms).  __json is read by confix.checked (JsonRead.mlir's
 # scan, linked into NixEval), each object's members put in key order by trikeshed.sorted, the placeholders rewritten by a
@@ -289,6 +331,38 @@ endif()
 # bisected into it); registerValidPath's info file as one combine drained once.  runBuilder's placeholders are
 # StructuredAttrsOps' rewrite (nixstore_ts_rewrite, through rewritePlaceholders).
 mlnix_lower_trikeshed(NixStore lowered/nixstore/BuilderOps.mlir BuilderOps)
+# The store's build and add path (LocalStore.cpp's bodies are gone; what calls them names the entries and keeps the
+# error an entry returns with).  StoreWords.mlir: every message of the path as data, one combineAll over a message's
+# bytes drained once.  StoreWalks.mlir: the trees read and made through the C library (canonicalisePathMetaData,
+# copyRecursive, scanForReferences' walk, collectGarbage's roots): a path composed in place (one combine an entry), a
+# directory's names a fill read back in order.  What the C library does not give under one name and one layout
+# everywhere is the system's module (lstat's answer, errno, the times, waitpid's status, PATH_MAX), made for the machine:
+# an Intel Mac's calls end in $INODE64, and st_mode lies where the machine's Linux puts it.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/StoreWords.mlir StoreWords)
+mlnix_lower_trikeshed(NixStore lowered/nixstore/StoreWalks.mlir StoreWalks)
+# StoreRun.mlir: the processes (runProgram; runBuilder, whose environment is a fill of (name, value) rows drained once in
+# name order with the last of equal names kept: sorted, where, one combineAll; builtin:fetchurl), through the C library's
+# pipe, fork, execve and waitpid.
+mlnix_lower_trikeshed(NixStore lowered/nixstore/StoreRun.mlir StoreRun)
+# StoreAdd.mlir: what the store gains: addToStore and addTextToStore (a hash, the path it names, the object written,
+# made canonical and registered), addPermRoot's links, and realise (a chain of steps, the walks over a derivation's
+# outputs, inputs and sources folds with the status carried).
+mlnix_lower_trikeshed(NixStore lowered/nixstore/StoreAdd.mlir StoreAdd)
+# StoreModulo.mlir: a derivation's tokens (drvTokens: the room sized ahead, each list a fold over its rows' words) and
+# its hash modulo its fixed inputs (hashDerivationModulo: a fixed-output derivation's text one combine drained once,
+# any other's input derivations a fold into the inputs its text is hashed with).
+mlnix_lower_trikeshed(NixStore lowered/nixstore/StoreModulo.mlir StoreModulo)
+if(APPLE)
+  configure_file(${PROJECT_SOURCE_DIR}/lowered/nixstore/StoreBuildDarwin.mlir.in ${MLNIX_LOWERED_DIR}/StoreBuildOs.mlir @ONLY)
+else()
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    set(NIXSB_ST_MODE 24)
+  else()
+    set(NIXSB_ST_MODE 16)
+  endif()
+  configure_file(${PROJECT_SOURCE_DIR}/lowered/nixstore/StoreBuildLinux.mlir.in ${MLNIX_LOWERED_DIR}/StoreBuildOs.mlir @ONLY)
+endif()
+mlnix_lower_interface(NixStore ${MLNIX_LOWERED_DIR}/StoreBuildOs.mlir StoreBuildOs)
 # Store.h's sorted rows (SortedSet, SortedMap<V>; the template keeps the storage, the append and the pop): the key's row
 # (the halving, trikeshed.compare unsigned on the keys) and the moves of an insert or an erase (a turn of rows [a, b): one
 # combine of two slices of the rows' bytes, drained through a room and back).  (allValidPaths' order is the index's.)

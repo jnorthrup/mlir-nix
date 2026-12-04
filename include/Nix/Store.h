@@ -161,7 +161,7 @@ struct HashSink {
   uint64_t bytes() const { return total; }
 
   HashAlgo algo;
-  alignas(16) unsigned char impl[320]; // the algorithm's context, made in place: a sink allocates nothing (Hash.cpp checks each fits)
+  alignas(16) unsigned char impl[320]; // the algorithm's context, made in place: a sink allocates nothing (the largest, SHA-512's, is 208 bytes)
   uint64_t total = 0;
 };
 
@@ -175,15 +175,6 @@ Hash parseHash(std::string_view s, composite::Maybe<HashAlgo> algo);
 Hash parseHashAllowEmpty(std::string_view s, composite::Maybe<HashAlgo> algo,
                          composite::Text *warning);
 Hash compressHash(const Hash &h, size_t newSize);
-
-/// Base 16 and Nix's base 32 of n bytes, appended to `out` where it is built: a path or a fingerprint is one string, not a
-/// string per piece.
-void appendBase16(composite::Text &out, const uint8_t *d, size_t n);
-void appendNix32(composite::Text &out, const uint8_t *d, size_t n);
-composite::Text base64Encode(std::string_view s);
-composite::Maybe<composite::Text> base64Decode(std::string_view s);
-composite::Maybe<composite::Text> nix32Decode(std::string_view s, size_t size);
-extern const char nix32Chars[33];
 
 //===----------------------------------------------------------------------===//
 // NAR
@@ -222,8 +213,6 @@ enum class FileIngestionMethod { Flat, NixArchive, Text };
 void checkName(std::string_view name, std::string_view path = {}); // path: the store path's base name, when it is made
 composite::Text makeStorePath(std::string_view storeDir, std::string_view type,
                               const Hash &hash, std::string_view name);
-composite::Text makeType(std::string_view storeDir, std::string_view type,
-                         const SortedSet &refs, bool hasSelfRef);
 composite::Text makeTextPath(std::string_view storeDir, std::string_view name,
                              const Hash &hash, const SortedSet &refs);
 composite::Text makeFixedOutputPath(std::string_view storeDir, std::string_view name,
@@ -240,7 +229,6 @@ bool isInStore(std::string_view storeDir, std::string_view path);
 composite::Text toStorePath(std::string_view storeDir, std::string_view path);
 bool isStorePath(std::string_view storeDir, std::string_view path);
 composite::Text storePathName(std::string_view storePath);
-composite::Text storePathHashPart(std::string_view storePath);
 
 //===----------------------------------------------------------------------===//
 // Derivations
@@ -453,9 +441,6 @@ struct Store {
   composite::Text infoFile(std::string_view path) const;
   SortedMap<composite::Text> realise(std::string_view drvPath,
                                              SortedSet &visiting);
-  void runBuilder(std::string_view drvPath, const Derivation &drv,
-                  const SortedMap<composite::Text> &outputs);
-  void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
 };
 
 /// (.attrs.json, .attrs.sh) contents for a structured-attrs derivation.
