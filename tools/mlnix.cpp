@@ -753,7 +753,7 @@ extern "C" int64_t mlnix_ts_nixlist(const int64_t *wins, int64_t n, char *into, 
 extern "C" int64_t mlnix_ts_args(char **argv, int64_t argc, int64_t cmd, char **out);
 int realMain(int argc, char **argv) {
   composite::Text prog = nixstore::baseNameOf(argv[0]);
-  if (prog == "nix" || prog == "nix-collect-garbage" || prog == "nix-prefetch-url") { // Nix: lib/Corepkgs/cli.nix, on argv as a Nix list
+  if (prog == "nix" || prog == "nix-collect-garbage" || prog == "nix-prefetch-url" || prog == "nix-env") { // Nix: lib/Corepkgs/cli.nix, on argv as a Nix list
     composite::MutableSeries<int64_t> wins;
     composite::Text first = prog == "nix" ? composite::Text() : composite::cat("__", std::string_view(prog).substr(4)); // nix-X: "__X", cli.nix's first word
     if (!first.empty()) wins.append(int64_t(intptr_t(first.data()))), wins.append(int64_t(first.size()));

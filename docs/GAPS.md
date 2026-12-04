@@ -121,6 +121,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B92 | flake.lock as Nix 2.35.4's lockFlake writes it for local flakes: inputs locked (nested, flake = false, follows, overrides), the lock's JSON (node names and edges as toJSON's dumpNode, nlohmann's indentation), the "creating" / "updating lock file" warnings with LockFile::diff's Added / Removed / Updated inputs, `nix flake lock`, `nix flake update [INPUT...] --flake`, --no-write-lock-file; flake metadata's Inputs tree, archive's inputs, every command's local installable locked first | pass 89, Kali against Nix 2.35.4 (scratch gaps/p49/flake-forms.sh rewritten: 29 forms, the fixtures at the same absolute path for both sides so the lock files compare byte for byte): 17/29 at 96ecd2b (every form on a flake with inputs failed: no lock file was written) | flake-forms.sh, test/mlir/flake-lock.mlir | **closed** (pass 89): 29/29 |
 | B93 | `nix registry pin`, `nix flake prefetch-inputs`, `nix flake clone` (a path flake), `nix fmt` / `nix formatter run` as Nix 2.35.4's; a builder's umask 0022 as Nix's | pass 90, Kali against Nix 2.35.4 (scratch gaps/p49/misc2-forms.sh: 14 forms, each in a fresh copy of the fixtures and a fresh HOME, the files left compared; a formatter built from a static busybox the flake carries): 0/14 at dd6decc | misc2-forms.sh | **closed** (pass 90): 14/14 |
 | B94 | store path signatures as Nix 2.35.4's: `nix store sign -k KEY [-r]`, `nix store verify` with --sigs-needed, --trusted-public-keys, --no-trust, --no-contents (an ultimate or content-addressed path trusted as Nix's), `nix store copy-sigs -s STORE`, `nix path-info --sigs` and --json's signatures and ultimate; signatures kept in a path's info (sig: lines; ultimate: 1 for a path built here) and carried by substitution (a narinfo's Sig: lines) and `nix copy` | pass 91, Kali against Nix 2.35.4 (scratch gaps/p49/sigs-forms.sh: 19 forms, each on fresh chroot stores holding two added files and two built derivations; keys made by Nix): 4/19 at 4ad9383 | sigs-forms.sh | **closed** (pass 91): 19/19 |
+| B95 | `nix-env`: the queries (-q/-qa with -f, -A, -P, selectors with Nix's "maybe you meant", --description, --system, --out-path, --drv-path, --no-name, -s, -c, --json, --meta, --xml, --system-filter, --arg/--argstr), --list-generations, --rollback, --switch-generation, --delete-generations (old, Nd, +N, numbers, --dry-run), --switch-profile and their usage errors, as Nix 2.35.4's, with its HOME effects (~/.nix-defexpr, ~/.nix-profile); installing, uninstalling and upgrading open | pass 92, Kali against Nix 2.35.4 (scratch gaps/p49/env-forms.sh: 51 forms, each on its own chroot store with a fresh HOME, the files left under HOME and the work directory compared; a fixture profile of three versions): 0/51 at 38d7aec (mlnix did not answer to the name) | env-forms.sh | **partly closed** (pass 92): 51/51; -i/-e/-u/--set/--set-flag not mlnix's yet |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2562,3 +2563,32 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: sigs-forms 19/19 (from 4/19); every other probe set at its recorded score.  On
   the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 128/128, the gate's sets unchanged, the
   parse corpus IDENTICAL.
+
+### Pass 92 (2026-12-03, from `38d7aec`): nix-env's queries and generations (B95)
+- Next by the list: `nix-env`, the largest legacy CLI mlnix had none of (called by that name it answered "unknown
+  command '-qa'").  Nix's rules from src/nix/nix-env/nix-env.cc (main_nix_env, opQuery, filterBySelector,
+  pickNewestOnly, queryJSON, the generation operations), libexpr's get-drvs.cc (getDerivations, PackageInfo's queries,
+  checkMeta), libstore's names.cc (DrvName), profiles.cc and libutil's table.cc (printTable).  A new probe set,
+  scratch gaps/p49/env-forms.sh: 51 forms, each on its own chroot store with a fresh HOME (every nix-env run makes
+  ~/.nix-defexpr and its channel links; an operation the default profile's ~/.nix-profile link), the files left
+  compared (the work directory whole, so a removed profile version shows); a fixture expression with versions,
+  multiple outputs, meta, a recursed and an unrecursed set and a foreign system, and a fixture profile of three
+  versions.  0/51 at 38d7aec.
+- Done: mlnix called as nix-env runs cli.nix with "__env" first (one condition in tools/mlnix.cpp's dispatch).  In
+  cli.nix: Nix's argument handling (short flag groups split, one operation, its flags and their values, --arg and
+  --argstr, --dry-run's note), the start-up effects, the profile (-p, $NIX_PROFILE, ~/.nix-profile made when missing);
+  --query of the profile's manifest.nix or -a of -f FILE (a child evaluation of the new <nix/env.nix>: Nix's
+  getDerivations walk, auto-called with the arguments, along -A, each element's columns forced only as asked), the
+  selectors (DrvName: a regex name and a version; up to three suggestions), the name sort ignoring case, the columns
+  through printTable's alignment, -s's IPS, -c's comparison, --json as nlohmann's dump(2), --xml as Nix's XMLWriter;
+  --list-generations (local time), --rollback, --switch-generation, --delete-generations (old, Nd, +N, numbers, a
+  dry run), --switch-profile, each with Nix's lock file made and removed.  The deletion lines are shared with
+  nix-collect-garbage (removeVersions) and the local-time stamp with `nix flake metadata` (localStamp).
+- Found while writing it: a set with an `outPath` attribute is that path to builtins.toJSON (Nix's rule, which mlnix
+  follows), so the walk's records and options never use that name.
+- Left: installing, uninstalling, upgrading, --set and --set-flag (a nix-env profile version is a user environment
+  with manifest.nix, built by Nix's buildenv.nix); the channels directory as an expression (~/.nix-defexpr's
+  _combineChannels) is read as empty; S of -s is never set (nothing substitutes in a query).
+- Measured on Kali against Nix 2.35.4: env-forms 51/51 (from 0/51); every other probe set at its recorded score.  On
+  the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged, the parse corpus
+  IDENTICAL.  C++ 22,139 -> 22,139.
