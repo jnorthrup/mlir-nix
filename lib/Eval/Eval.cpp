@@ -358,6 +358,7 @@ struct StatsWin { const char *p; uint64_t n; };
 struct StatsRow { const char *p; uint64_t n, a, b, c; const char *fp; uint64_t fn, pad; };
 extern "C" int64_t nixev_ts_stats(int32_t kind, const uint64_t *vals, const StatsWin *wins, const StatsRow *rows, int64_t nrows, char *into, int64_t cap);
 
+static void printFrameLife(uint64_t returns, uint64_t frames, uint64_t frameBytes); // the frame-lifetime probe's lines, below
 void EvalState::printStats() {
   uint64_t vals[8]; StatsWin wins[8]; char fbuf[8][32];
   auto V = [&](std::initializer_list<uint64_t> vs) { size_t i = 0; for (uint64_t v : vs) vals[i++] = v; };
@@ -440,6 +441,7 @@ void EvalState::printStats() {
     F("%.1f", {nReturnBytes / 1048576.0, 100.0 * nRunDead / nReturns, nRunDeadBytes / 1048576.0, 100.0 * nSonDead / nReturns, nSonDeadBytes / 1048576.0}); out(9);
     V({nSonGap[1], nSonGap[2], nSonGap[3], nSonGap[4]}); out(10);
   }
+  printFrameLife(nReturns, nFrames, nFrameBytes);
   if (nSonGap[2] + nSonGap[3] + nSonGap[4]) {
     auto g = ranked(sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; });
     cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
@@ -888,31 +890,192 @@ bool EvalState::classifyStackFrame(RegionInfo *ri) {
 /// MLNIX_STATS: the frame's two bookkeeping words, after its slots, for son's account of the frames at their return: pinned (a closure was
 /// made over it), and the thunks made over it, projections too, that are not forced yet.
 static inline uint64_t *frameWords(Frame *f) { return reinterpret_cast<uint64_t *>(f->slots + f->info->numSlots); }
+/// MLNIX_STATS frame-lifetime probe (lifetime-probe; instrumentation only, nothing the evaluator reads).  Stats-only frame words, after
+/// the slots: [0] flags (kPinned, kExited, kRecl[v]); [1] proxy count v=0 and [2] opt count v=1 = thunks over the frame not yet forced;
+/// [3] the exit clock.  v=0 (proxy): a forced thunk decrements, an EvalError leaves it counted (its cell is Failed, so the count is
+/// conservative).  v=1 (opt): an EvalError counts as forced too (an upper bound).  Neither is a release: both are the unforced-tracked-
+/// thunk proxy, which excludes stack frames and counts unreachable unforced thunks as holding their frame.
+namespace {
+constexpr uint64_t kPinned = 1, kExited = 2, kRecl[2] = {4, 8};
+struct FlEvent { uint64_t at; uint32_t sz, delay, v; };
+struct FlProbe {
+  uint64_t deadAtExit[2] = {}, deadAtExitBytes[2] = {}, heldAtExit[2] = {}, heldAtExitBytes[2] = {};
+  uint64_t late[2] = {}, lateBytes[2] = {}, reuse[2] = {}, reuseBytes[2] = {};
+  uint64_t earlyReuse[2] = {}, earlyReuseBytes[2] = {}, capturesAfter[2] = {}, pinsAfter[2] = {};
+  uint64_t pinnedAtExit = 0, exitsThrown = 0, exitClock = 0, unrefErr = 0;
+  uint64_t pool[2][256] = {};        // reclaimed frames not yet taken by a same-size allocation, by slot count
+  uint64_t earlyPool[2][256] = {};   // same allocation trace, but excludes donations after the exit
+  uint64_t delayLog2[2][40] = {};    // post-exit reclaims by how many exits passed (log2 buckets)
+  cp::MutableSeries<FlEvent> events; // post-exit reclaims, for the timeline
+  cp::MutableSeries<Frame *> held;   // frames held at their exit (for the never-reclaimed count)
+};
+FlProbe fl;
+} // namespace
+
 /// A thunk (or, pinned, a closure) now refers to this frame.  A frame on the stack (a stackable body's) has no such words: the cells a
 /// primop of the body is given over it are forced before the primop returns (nix.strict), so none outlives the call.
-void EvalState::markCaptured(Frame *f) { if (f->info->stackable != 1) ++frameWords(f)[1]; }
-void EvalState::markPinned(Frame *f) { frameWords(f)[0] = 1; }
-/// A thunk over this frame has been forced: it holds its value now, not the frame.
-void EvalState::statUnref(Frame *f) { if (uint64_t *w = frameWords(f); f->info->stackable != 1 && w[1]) --w[1]; }
+void EvalState::markCaptured(Frame *f) {
+  if (f->info->stackable != 1) {
+    uint64_t *w = frameWords(f);
+    for (unsigned v = 0; v < 2; ++v) if (w[0] & kRecl[v]) ++fl.capturesAfter[v];
+    ++w[1]; ++w[2];
+  }
+}
+void EvalState::markPinned(Frame *f) {
+  if (f->info->stackable != 1) {
+    uint64_t *w = frameWords(f);
+    for (unsigned v = 0; v < 2; ++v) if (w[0] & kRecl[v]) ++fl.pinsAfter[v];
+    w[0] |= kPinned;
+  }
+}
+
+/// A reclaim (proxy or opt) happens when a frame has exited, is not pinned, and its count reaches zero: after the exit it is the final
+/// forcing of its last tracked thunk.  Reclaimed frames enter the same-size pool of their variant.
+static void flReclaimed(Frame *f, uint64_t *w, unsigned v, uint64_t at, bool atExit) {
+  uint64_t sz = sizeof(Frame) + f->info->numSlots * sizeof(Value *);
+  w[0] |= kRecl[v];
+  if (f->info->numSlots < 256) ++fl.pool[v][f->info->numSlots];
+  if (atExit) {
+    if (f->info->numSlots < 256) ++fl.earlyPool[v][f->info->numSlots];
+    ++fl.deadAtExit[v]; fl.deadAtExitBytes[v] += sz;
+    return;
+  }
+  uint64_t delay = fl.exitClock - w[3];
+  ++fl.late[v]; fl.lateBytes[v] += sz;
+  unsigned b = 0;
+  for (uint64_t d = delay; d > 1 && b < 39; d >>= 1) ++b;
+  ++fl.delayLog2[v][b];
+  fl.events.append(FlEvent{at, uint32_t(sz), uint32_t(delay), v});
+}
+
+/// A thunk over this frame has been forced: it holds its value now, not the frame.  An EvalError leaves the proxy count alone.
+void EvalState::statUnref(Frame *f) {
+  if (f->info->stackable == 1) return;
+  uint64_t *w = frameWords(f);
+  if (w[1]) --w[1];
+  if (w[2]) --w[2];
+  for (unsigned v = 0; v < 2; ++v)
+    if ((w[0] & (kExited | kPinned | kRecl[v])) == kExited && !w[1 + v]) flReclaimed(f, w, v, nFrames, false);
+}
+void EvalState::statUnrefErr(Frame *f) {
+  if (f->info->stackable == 1) return;
+  uint64_t *w = frameWords(f);
+  ++fl.unrefErr;
+  if (w[2]) --w[2];
+  if ((w[0] & (kExited | kPinned | kRecl[1])) == kExited && !w[2]) flReclaimed(f, w, 1, nFrames, false);
+}
+
+/// A call's frame is left, by a return or by an exception: its count is what it holds at the exit.
+static void flExit(Frame *f) {
+  uint64_t *w = frameWords(f);
+  w[0] |= kExited; w[3] = ++fl.exitClock;
+  if (w[0] & kPinned) { ++fl.pinnedAtExit; return; }
+  bool any = false;
+  for (unsigned v = 0; v < 2; ++v) {
+    if (!w[1 + v]) { flReclaimed(f, w, v, 0, true); continue; }
+    ++fl.heldAtExit[v]; fl.heldAtExitBytes[v] += sizeof(Frame) + f->info->numSlots * sizeof(Value *);
+    any = true;
+  }
+  if (any) fl.held.append(f);
+}
+
 /// A call has returned.
 void EvalState::statReturn(Frame *f) {
   uint64_t *w = frameWords(f);
   uint64_t bytes = sizeof(Frame) + f->info->numSlots * sizeof(Value *);
   ++nReturns; nReturnBytes += bytes;
-  bool runDead = !w[0] && !w[1];
+  bool runDead = !(w[0] & kPinned) && !w[1];
   if (runDead) { ++nRunDead; nRunDeadBytes += bytes; }
   if (f->info->sonDead) { ++nSonDead; nSonDeadBytes += bytes; if (!runDead) ++nSonWrong; }
   if (runDead && !f->info->sonDead) {
     ++nSonGap[f->info->sonWhy & 7];
     if (f->info->sonWhyAt && f->info->sonWhy >= 2) ++countOf(sonGapByOp, f->info->sonWhyAt->getName()).n[f->info->sonWhy - 2];
   }
+  flExit(f);
 }
+
+/// A call's body, run as the frame's own: the exit is counted whether it returns or throws (the exception goes on unchanged).
+void EvalState::statEvalFrame(Frame *f, Node *res, Value &out, PosPtr pos) {
+  try {
+    evalTail(f, res, out, pos);
+  } catch (...) {
+    ++fl.exitsThrown;
+    flExit(f);
+    throw;
+  }
+  statReturn(f);
+}
+
+/// Simulated same-size reuse (an upper bound: every reclaim is free, and the pool is exact at its time): an allocation takes a reclaimed
+/// frame of its size if one is in the pool.
+static void flAlloc(uint32_t slots, uint64_t sz) {
+  if (slots >= 256) return;
+  for (unsigned v = 0; v < 2; ++v) {
+    if (fl.pool[v][slots]) { --fl.pool[v][slots]; ++fl.reuse[v]; fl.reuseBytes[v] += sz; }
+    if (fl.earlyPool[v][slots]) { --fl.earlyPool[v][slots]; ++fl.earlyReuse[v]; fl.earlyReuseBytes[v] += sz; }
+  }
+}
+
+/// MLNIX_STATS: the frame-lifetime probe's lines (stderr, after the return counters).  Shares are of the arena's frame bytes.
+static void printFrameLife(uint64_t returns, uint64_t frames, uint64_t frameBytes) {
+  char buf[1024];
+  auto emit = [&](const char *fmt, auto... a) {
+    int n = snprintf(buf, sizeof buf, fmt, a...);
+    llvm::errs() << llvm::StringRef(buf, size_t(n));
+  };
+  auto mb = [](uint64_t b) { return b / 1024.0; }; // KB: the probe's cases are small
+  auto pct = [](uint64_t a, uint64_t b) { return b ? 100.0 * double(a) / double(b) : 0.0; };
+  emit("FRAMELIFE exits returned=%llu thrown=%llu pinned-at-exit=%llu arena-frame-KB=%.1f\n", (unsigned long long)returns,
+       (unsigned long long)fl.exitsThrown, (unsigned long long)fl.pinnedAtExit, mb(frameBytes));
+  // Never reclaimed: an exited frame, held at its exit or later, that no reclaim (or, pinned, nothing) freed by the end of the run.
+  uint64_t never[2] = {}, neverBytes[2] = {}, neverPinned[2] = {}, pinnedZero[2] = {}, unexplained[2] = {}, decile[2][10] = {};
+  for (size_t i = 0; i < fl.held.size(); ++i) {
+    Frame *f = fl.held.data()[i];
+    uint64_t *w = frameWords(f);
+    uint64_t sz = sizeof(Frame) + f->info->numSlots * sizeof(Value *);
+    for (unsigned v = 0; v < 2; ++v) {
+      if (w[0] & kRecl[v]) continue;
+      if (w[1 + v]) { ++never[v]; neverBytes[v] += sz; neverPinned[v] += (w[0] & kPinned) != 0; }
+      else if (w[0] & kPinned) ++pinnedZero[v];
+      else ++unexplained[v];
+    }
+  }
+  for (size_t i = 0; i < fl.events.size(); ++i) {
+    const FlEvent &e = fl.events.data()[i];
+    uint64_t d = frames ? e.at * 10 / frames : 0;
+    ++decile[e.v][d > 9 ? 9 : d];
+  }
+  static const char *name[2] = {"proxy", "opt"};
+  for (unsigned v = 0; v < 2; ++v) {
+    emit("FRAMELIFE %s dead-at-exit=%llu (%.1f KB) held-at-exit=%llu (%.1f KB) late-reclaimed=%llu (%.1f KB, %.2f%% of frame bytes)"
+         " never-reclaimed=%llu (%.1f KB, pinned-later %llu)\n",
+         name[v], (unsigned long long)fl.deadAtExit[v], mb(fl.deadAtExitBytes[v]), (unsigned long long)fl.heldAtExit[v],
+         mb(fl.heldAtExitBytes[v]), (unsigned long long)fl.late[v], mb(fl.lateBytes[v]), pct(fl.lateBytes[v], frameBytes),
+         (unsigned long long)never[v], mb(neverBytes[v]), (unsigned long long)neverPinned[v]);
+    emit("FRAMELIFE %s reuse-upper-bound=%llu frames (%.1f KB, %.2f%% of frame bytes)\n", name[v], (unsigned long long)fl.reuse[v],
+         mb(fl.reuseBytes[v]), pct(fl.reuseBytes[v], frameBytes));
+    emit("FRAMELIFE %s late-timeline deciles of allocations:", name[v]);
+    for (unsigned d = 0; d < 10; ++d) emit(" %llu", (unsigned long long)decile[v][d]);
+    emit("; exits passed (log2 buckets 2^b):");
+    for (unsigned b = 0; b < 40; ++b)
+      if (fl.delayLog2[v][b]) emit(" %u:%llu", b, (unsigned long long)fl.delayLog2[v][b]);
+    emit("\n");
+    emit("FRAMEAUDIT %s early-only=%llu early-bytes=%llu marginal-late=%llu marginal-bytes=%llu pinned-zero-held=%llu"
+         " unexplained-held=%llu captures-after-reclaim=%llu pins-after-reclaim=%llu\n", name[v],
+         (unsigned long long)fl.earlyReuse[v], (unsigned long long)fl.earlyReuseBytes[v],
+         (unsigned long long)(fl.reuse[v] - fl.earlyReuse[v]), (unsigned long long)(fl.reuseBytes[v] - fl.earlyReuseBytes[v]),
+         (unsigned long long)pinnedZero[v], (unsigned long long)unexplained[v],
+         (unsigned long long)fl.capturesAfter[v], (unsigned long long)fl.pinsAfter[v]);
+  }
+  emit("FRAMELIFE forced-thunks-ended-in-EvalError (any arena frame's thunk; a chain counts each link)=%llu\n", (unsigned long long)fl.unrefErr);
+}
+
 
 Frame *EvalState::newFrameSlow(RegionInfo *ri, Frame *up) {
   size_t sz = sizeof(Frame) + ri->numSlots * sizeof(Value *);
-  size_t wordBytes = statsEnabled ? 2 * sizeof(uint64_t) : 0; // stats only: frameWords
+  size_t wordBytes = statsEnabled ? 4 * sizeof(uint64_t) : 0; // stats only: frameWords
   auto *f = static_cast<Frame *>(alloc.Allocate(sz + wordBytes, alignof(Frame)));
-  if (statsEnabled) { ++nFrames; nFrameBytes += sz; nFrameSlots += ri->numSlots; nMaskBytes += wordBytes; }
+  if (statsEnabled) { ++nFrames; nFrameBytes += sz; nFrameSlots += ri->numSlots; nMaskBytes += wordBytes; flAlloc(ri->numSlots, sz); }
   f->upBits = reinterpret_cast<uintptr_t>(up);
   f->info = ri;
   memset(f->slots, 0, ri->numSlots * sizeof(Value *) + wordBytes);
@@ -1052,6 +1215,7 @@ void EvalState::forceCell(Value &v, PosPtr pos) {
       }
     } catch (EvalError &) {
       fail(v);
+      if (statsEnabled && env) [[unlikely]] statUnrefErr(env);
       throw;
     } catch (...) {
       v.type = VType::Thunk;
@@ -1305,8 +1469,8 @@ void EvalState::callLambdaIn(Value &fun, RegionInfo *ri, Value *arg, Value &out,
     }
     Frame *f = newFrame(ri, fun.thunk.env);
     f->slots[0] = arg;
+    if (statsEnabled) [[unlikely]] return statEvalFrame(f, ri->resultNode, out, pos);
     evalTail(f, ri->resultNode, out, pos);
-    if (statsEnabled) [[unlikely]] statReturn(f);
   };
   // One compare a call, the depth check's: past callLimit (the depth limit, or 0 under --show-trace) a call is checked, and
   // when it fails gets Nix's two frames of a call.  A catch in every call would make every throw pay a rethrow a frame.
