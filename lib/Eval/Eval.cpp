@@ -97,6 +97,16 @@ Bindings *EvalState::updateAttrs(Bindings *a, Bindings *b, unsigned owned) {
       ++rowReuse.merges;
       rowReuse.ownLeft += bool(owned & 1); rowReuse.ownRight += bool(owned & 2);
       rowReuse.fitLeft += left; rowReuse.fitRight += right;
+      // Separate counterfactuals, not a representation: one flat header + the RHS rows, versus the actual
+      // full result, ignoring retention and lookup cost. The existing right rows sometimes already cover it all.
+      if (perceusRows == 1) {
+        size_t bytes = sizeof(Bindings) + room * sizeof(Attr);
+        if (a->size_ >= 128 && b->size_ <= 16 && uint64_t(b->size_) * 16 <= a->size_) {
+          ++rowReuse.overlays; rowReuse.overlayFlat += bytes;
+          rowReuse.overlayPatch += sizeof(Bindings) + b->size_ * sizeof(Attr);
+        }
+        if (room == b->size_) { ++rowReuse.coveredByRight; rowReuse.coveredBytes += bytes; }
+      }
     }
     if (perceusRows == 2 && (left || right)) {
       Bindings *r = right ? b : a; // if all left keys are in the right set, no row changes at all
@@ -376,6 +386,10 @@ void EvalState::printStats() {
     llvm::errs() << "== perceus rows: merges=" << rowReuse.merges << " own_left=" << rowReuse.ownLeft
                  << " own_right=" << rowReuse.ownRight << " fit_left=" << rowReuse.fitLeft << " fit_right=" << rowReuse.fitRight
                  << " reuse=" << rowReuse.reused << " bytes=" << rowReuse.bytes << '\n';
+  if (perceusRows == 1)
+    llvm::errs() << "== perceus overlay: large_small=" << rowReuse.overlays << " flat=" << rowReuse.overlayFlat
+                 << " patch=" << rowReuse.overlayPatch << " covered_by_rhs=" << rowReuse.coveredByRight
+                 << " covered_bytes=" << rowReuse.coveredBytes << '\n';
   V({nFrames, nFrameBytes, nFrameSlots}); out(1);
   if (nFrames) {
     auto mb = [](uint64_t b) { return b / 1048576.0; };

@@ -467,6 +467,7 @@ struct EvalState {
     const Node *producer = nullptr;
     const Value *destination = nullptr;
     uint64_t merges = 0, ownLeft = 0, ownRight = 0, fitLeft = 0, fitRight = 0, reused = 0, bytes = 0;
+    uint64_t overlays = 0, overlayFlat = 0, overlayPatch = 0, coveredByRight = 0, coveredBytes = 0;
   } rowReuse;
   Value **allocList(size_t n);
   const char *copyString(std::string_view s);
