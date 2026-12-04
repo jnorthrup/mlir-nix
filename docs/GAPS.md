@@ -127,7 +127,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B97b | with structured attributes, exportReferencesGraph's closures are in .attrs.json (each NAME an array of {closureSize, narHash, narSize, references, path, valid}, Nix's pathInfoToJSON) | pass 95 (benv-forms' `sa` form: .attrs.json lacks the arrays) | benv-forms.sh | **closed** (pass 97): the lowered writer's graph mode reads the member (a non-object warned and ignored, a value neither a string nor an array refused in Nix's words), and the bridge splices the arrays into the root object's text before the writer sorts and rewrites it; 15/16 forms.  The one left: Nix warns on every parse of the .drv (3 warnings for one nix-build) where mlnix warns once, at the build's parse; both warn and ignore the member |
 | B98 | the legacy `nix-shell` as Nix 2.35.4's (nix-build.cc's isNixShell half: shell.nix before default.nix, inNixShell, -p, --run/--command, --pure/--keep, the rc script, NIX_BUILD_SHELL or <nixpkgs>'s bashInteractive, passAsFile and structured attributes in the shell, the #! nix-shell interpreter) | pass 95's gap analysis: mlnix has no nix-shell at all (the program name falls through to the usage) | nixshell-forms.sh (28 forms, written; Nix's outputs taken with SHOW=1) | **closed** (pass 96): 28/28 (0/28 at ff61a12) |
 | B99 | `nix-hash` and `nix hash path|file` as Nix 2.35.4's, written in Nix (cli.nix's nixHash; the C++ cmdHash gone), and `nix hash`'s dispatch: no sub-command (Nix's sub-command list), an unknown word and an unknown flag answered in Nix's words, the usage hint naming the program invoked; `mlnix hash` is the nix CLI's | pass 97, Kali against Nix 2.35.4: hash-forms 52/53, hash-new 12/13 (`nix hash path --nix32`'s hint said nix-hash) | hash-forms.sh, hash-new.sh | **closed** (pass 97): hash-forms 57/58 (the one left: --version's "(mlnix)", by design), hash-new 14/14 |
-| B100 | `nix hash convert` and `nix hash to-base16|to-base32|to-base64|to-sri` as Nix 2.35.4's (CmdHashConvert: --from, --to, --hash-algo; CmdToBase's deprecation warning) | pass 97: Nix's own `nix hash` lists 7 sub-commands; mlnix answers "not a recognised command" to these 5 | hash-new.sh, extended | open |
+| B100 | `nix hash convert` and `nix hash to-base16|to-base32|to-base64|to-sri` as Nix 2.35.4's (CmdHashConvert: --from, --to, --hash-algo; CmdToBase's deprecation warning) | pass 97: Nix's own `nix hash` lists 7 sub-commands; mlnix answers "not a recognised command" to these 5 | hash-new.sh, extended | **closed** (pass 98): cli.nix's hashConvert and hashToBase, from Nix's CmdHashConvert, CmdToBase and Hash::parseAnyReturningFormat (the type from the prefix or the flag, SRI after '-', else the encoding the length names), with its errors, --from's format check and base32's warning; hash-new 61/61 (14/14 at 18f5f92) |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2737,3 +2737,30 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   profile 33/33, registry 22/22, search 25/26, shell 56/56, sigs 19/19, store 37/37, version 10/10.
 - On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27, native-check
   125/16/0, every archived probe set unchanged, the parse corpus IDENTICAL.  C++ 22,125 -> 22,124.
+
+### Pass 98 (2026-12-04, from `d7cac6d`, commit `0903ac3`): nix hash convert and to-base* (B100)
+- Gap analysis after pass 97: B100 was the only open hash row.  The rest of Nix's command list is unchanged:
+  `nix repl`, `nix config`, `nix bundle`, `nix help`, `nix upgrade-nix` (and `nix daemon`, `nix-copy-closure`,
+  `nix-channel`) are still missing from cli.nix's dispatch.
+- B100: cli.nix's hashConvert and hashToBase, from Nix 2.35.4's src/nix/hash.cc (CmdHashConvert, CmdToBase) and
+  libutil/hash.cc (parseAnyHelper).  A hash's type is its prefix (`sha256:...` or `sha256-...`) or
+  --hash-algo/--type; its format SRI after a '-', else the encoding its length names (base16, nix32, base64); the
+  no-type, type-mismatch and wrong-length errors in Nix's words, --from's format check, base32's deprecation
+  warning as the flag is read, --to's default SRI, CmdToBase's warning.  The conversion is builtins.convertHash.
+- Also: __say wrote stderr before stdout, and stdout was flushed only at exit, so a command that printed some
+  hashes and then failed on a later one showed the error first in a merged stream; Nix prints each result as it
+  goes.  __say now writes stdout (flushed) before stderr; hash-new.sh's `to-base16 SRI HEX` form measures it.
+- Missed until now, and why: hash-new.sh tested only `path|file`, so the 5 sub-commands, their flags and their
+  errors were never exercised; and every form had at most one output, so a partial result's stream order could
+  not show.
+- Measured on Kali against Nix 2.35.4, all 30 probe scripts: hash-new 61/61 (14/14 at 18f5f92), and every other
+  set at its recorded score: benv 15/16, build 28/29, cli 72/72, copy 14/15, dev 25/25, drvshow 8/8, edit 25/25,
+  env 51/51, env2 25/25, flake 29/29, gc-ab2 3/3, gc-keep 4/4, hash 57/58, import-drv 13/13, key 22/22,
+  misc 38/39, misc2 14/14, nar 47/47, neweval 58/59, nixshell 28/28, nstore 40/40, profile 33/33, registry 22/22,
+  search 25/26, shell 56/56, sigs 19/19, store 37/37, version 10/10.
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27,
+  native-check 125/16/0, every archived probe set unchanged (p15 1, p38lex 2, p42ops 26, p43print 1-2), the parse
+  corpus IDENTICAL.  C++ 22,124 -> 22,124.
+- Next: `nix repl` (the first of the remaining commands).  `nix config show` cannot be compared byte for byte
+  (its values embed the reference Nix's own store paths, e.g. build-hook), and `nix upgrade-nix` needs the
+  network, so repl is the next gap; a probe with piped input measures it.
