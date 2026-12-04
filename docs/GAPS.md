@@ -2708,3 +2708,32 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: nixshell-forms 28/28 (0/28 at ff61a12); every other probe set at its recorded
   score.  On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged, the parse
   corpus IDENTICAL, the composite checks pass (plain and ASan+UBSan).  C++ 22,129 -> 22,125.
+
+### Pass 97 (2026-12-04, from `1161848`, commit `39f211d`): exportReferencesGraph in .attrs.json (B97b); nix-hash and nix hash in Nix (B99)
+- Gap analysis after pass 96: the hash programs still had C++ behind them (tools/mlnix.cpp's cmdHash, and readChunks'
+  rawWords wordings), and `nix hash`'s dispatch was a guess: `nix hash` with no sub-command, an unknown word or an
+  unknown flag fell through to nix-hash's behaviour, and the usage hint said nix-hash under `nix hash`.  Nix 2.35.4's own
+  `nix hash` lists 7 sub-commands, of which mlnix has 2: the other 5 (convert, to-base16/32/64/sri) are B100, open.
+- B97b: the structured-attributes form of exportReferencesGraph (Nix's derivationOptionsFromStructuredAttrs and
+  pathInfoToJSON).  The lowered writer has a graph mode (nx_sa_graph) that reads the member: absent, nothing; not an
+  object, 3 (the bridge warns Nix's warning and ignores it); an object whose values are strings or nested arrays of them
+  (Nix's flatten), each (name, path) pair to the bridge; anything else, 4 (the bridge's error, in Nix's words, with the
+  "while parsing derivation" frame).  The bridge then makes each name's array of path infos ({ca}, closureSize,
+  narHash, narSize, path, references, valid) and splices it into the root object's text, so the writer sorts it and it
+  replaces a member of that name, as Nix's json[key] does.
+- B99: cmdHash gone.  nix-hash and `nix hash path|file` are cli.nix's nixHash (the prior session's work, finished
+  here); `nix hash`'s dispatch answers Nix's words for no sub-command (its list), an unknown word and an unknown flag;
+  the usage hint names the program invoked; `mlnix hash` is the nix CLI's hash (it was a C++ command, and would have
+  become "unknown command" silently).  readChunks' rawWords went with cmdHash, its wordings now coming from cli.nix.
+- Missed until now, and why: hash-new.sh tested only the forms that existed (`path`, `file`), not Nix's sub-command
+  list, so the 5 missing sub-commands and the bare dispatch were invisible; and it called Nix by store path, whose
+  usage hint prints that path, so the hint's program name could never compare equal (the skill's rule: call Nix by its
+  name on PATH).  It now does, and the set has the bare-word and flag forms (14/14).
+- Measured on Kali against Nix 2.35.4, all 29 probe scripts: benv-forms 15/16 (9/10 at 1161848; the one left is Nix's
+  warning count: it warns on every parse of the .drv, 3 times for one nix-build, mlnix once), hash-forms 57/58 (52/53;
+  --version's "(mlnix)", by design), hash-new 14/14 (12/13), and every other set at its recorded score: build 28/29,
+  cli 72/72, copy 14/15, dev 25/25, drvshow 8/8, edit 25/25, env 51/51, env2 25/25, flake 29/29, gc-ab2 3/3, gc-keep
+  4/4, import-drv 13/13, key 22/22, misc 38/39, misc2 14/14, nar 47/47, neweval 58/59, nixshell 28/28, nstore 40/40,
+  profile 33/33, registry 22/22, search 25/26, shell 56/56, sigs 19/19, store 37/37, version 10/10.
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27, native-check
+  125/16/0, every archived probe set unchanged, the parse corpus IDENTICAL.  C++ 22,125 -> 22,124.
