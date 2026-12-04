@@ -200,8 +200,7 @@ static void canonicalisePathMetaData(const composite::Text &path) {
   lutimes(path.c_str(), times);
 }
 
-static void copyRecursive(const composite::Text &from, const composite::Text &to, const PathFilter &filter,
-                          bool top = true) {
+static void copyRecursive(const composite::Text &from, const composite::Text &to, const PathFilter &filter) {
   struct stat st;
   if (lstat(from.c_str(), &st) != 0) throw Error(composite::cat("getting status of '", from, "': ", strerror(errno)));
   if (S_ISREG(st.st_mode)) {
@@ -214,7 +213,7 @@ static void copyRecursive(const composite::Text &from, const composite::Text &to
     for (auto &n : names) {
       composite::Text c = from + "/" + n;
       if (filter && !filter(c, {})) continue;
-      copyRecursive(c, to + "/" + n, filter, false);
+      copyRecursive(c, to + "/" + n, filter);
     }
   } else if (S_ISLNK(st.st_mode)) {
     composite::Text tgt = nixsys::readLink(from);
@@ -223,7 +222,6 @@ static void copyRecursive(const composite::Text &from, const composite::Text &to
   } else {
     throw Error(composite::cat("file '", from, "' has an unsupported type"));
   }
-  (void)top;
 }
 
 
@@ -623,29 +621,21 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
                                "' is not physically accessible (chroot store at '", settings.realRoot,
                                "'); use --store-dir with a writable directory to build"));
 #endif
+  // the inputs made valid; their closure (Nix's inputPaths) what exportReferencesGraph may name and, with the outputs, what
+  // the outputs may refer to
+  SortedSet inputs(drv.inputSrcs.begin(), drv.inputSrcs.end());
   for (auto &[inDrv, outs] : drv.inputDrvs) {
     SortedMap<composite::Text> res;
     try { res = realise(inDrv, visiting); } catch (BuildError &e) { e.more.append(cannotBuild(drvPath, outputs, "1 dependency failed")); throw; }
     for (auto &o : outs)
-      if (!res.count(o)) throw Error(composite::cat("derivation '", inDrv, "' does not have output '", o, "'"));
+      inputs.insert(res.count(o) ? res.at(o) : throw Error(composite::cat("derivation '", inDrv, "' does not have output '", o, "'")));
   }
   for (auto &src : drv.inputSrcs) ensurePath(src);
-
+  SortedSet candidates = computeFSClosure(inputs);
   log(composite::cat("building '", drvPath, "'..."));
   if (drv.builder == "builtin:fetchurl") builtinFetchurl(drv, outputs);
-  else runBuilder(drvPath, drv, outputs);
-
-  // Post-process outputs.
-  SortedSet candidates;
-  {
-    SortedSet inputs(drv.inputSrcs.begin(), drv.inputSrcs.end());
-    for (auto &[inDrv, outs] : drv.inputDrvs) {
-      const Derivation &d = readDerivation(inDrv);
-      for (auto &o : outs) inputs.insert(d.outputs.at(o).pathIn(settings.storeDir, d.name, o));
-    }
-    candidates = computeFSClosure(inputs);
-    for (auto &[n, p] : outputs) candidates.insert(p);
-  }
+  else runBuilder(drvPath, drv, candidates, outputs);
+  for (auto &[n, p] : outputs) candidates.insert(p);
   for (auto &[name, path] : outputs) {
     composite::Text real = toReal(path);
     if (!pathExists(real)) // Nix's own place for it: its chroot under the store, when the store is a chroot store
@@ -674,7 +664,7 @@ SortedMap<composite::Text> Store::realise(std::string_view drvPath,
 
 
 extern "C" int64_t nixstore_ts_cstrs(composite::Text *t, const void *rows, int64_t n, int64_t pairs, char **ptrs);
-void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
+void Store::runBuilder(std::string_view drvPath, const Derivation &drv, const SortedSet &inputs,
                        const SortedMap<composite::Text> &outputs) {
   // the build directory: Nix 2.35's (its build-dir default, /nix/var/nix/builds/nix-PID-N) for a store at /nix/store where
   // that can be made, else a temporary directory
@@ -701,21 +691,39 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
   // cache files, and a chroot's is a copy), so each process maps the copy itself, which DYLD_SHARED_REGION=private asks
   // for (utils/mlnixos-darwin/mlnixos-chroot.c).  A builder without it could not load libSystem.
   if (const char *dsr = getenv("DYLD_SHARED_REGION")) env["DYLD_SHARED_REGION"] = dsr;
-  bool fixed = drv.isFixed();
-  if (fixed) {
-    auto it = drv.env.find("impureEnvVars");
-    if (it != drv.env.end()) {
-      composite::eachWord(it->second.data(), uint32_t(it->second.size()), [&](const char *p, uint32_t n) {
-        composite::Text v(p, n);
-        if (const char *val = getenv(v.c_str())) env[v] = val;
-      });
-    }
-  }
+  auto words = [&](std::string_view k) { auto *r = drv.env.find(k); return wordsIn(r == drv.env.end() ? std::string_view() : std::string_view(r->second)); };
+  if (drv.isFixed())
+    for (auto &v : words("impureEnvVars")) if (const char *val = getenv(v.c_str())) env[v] = val;
   // Output placeholders (builtins.placeholder) are rewritten to the real
   // output paths in the environment, arguments and structured attributes.
   SortedMap<composite::Text> rewrites;
   for (auto &[n, p] : outputs) rewrites[hashPlaceholder(n)] = p.clone();
-  if (!drv.structuredAttrs) for (auto &[k, v] : drv.env) env[k] = rewritePlaceholders(v, rewrites); // (else .attrs.*, Nix's initEnv)
+  // Nix's DesugaredEnv (not with structured attributes, whose environment is the .attrs files): passAsFile's variables in
+  // files .attr-<nix32 sha256 of the name>, NAMEPath their place; exportReferencesGraph's NAME PATH pairs, each NAME a file
+  // of the validity registration of PATH's closure (with each derivation's outputs' closures), PATH in the input closure
+  if (!drv.structuredAttrs) {
+    auto pf = words("passAsFile"), g = words("exportReferencesGraph");
+    SortedSet asFile(pf.begin(), pf.end());
+    for (auto &[k, v] : drv.env)
+      if (!asFile.count(k)) env[k] = rewritePlaceholders(v, rewrites);
+      else env[composite::cat(k, "Path")] = composite::cat(top, "/.attr-", hashString(HashAlgo::SHA256, k).to_string(HashFormat::Nix32, false)),
+      writeFile(env[composite::cat(k, "Path")], rewritePlaceholders(v, rewrites));
+    auto parse = [&](const auto &...m) { return Error(composite::cat("\n       … while parsing derivation '", drvPath, "'\n\n       error: ", m...)); };
+    if (g.size() % 2) throw parse("odd number of tokens in 'exportReferencesGraph': '", drv.env.at("exportReferencesGraph"), "'");
+    for (uint32_t i = 0; i < g.size(); i += 2) { // a file name Nix's [A-Za-z_][A-Za-z0-9_.-]*
+      if (constexpr std::string_view w = "_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"; w.find(g[i][0]) > 52 || std::string_view(g[i]).find_first_not_of(w) != w.npos)
+        throw parse("invalid file name '", g[i], "' in 'exportReferencesGraph'");
+      composite::Text p = toStorePath(settings.storeDir, g[i + 1]);
+      if (!inputs.count(p)) throw BuildError(composite::cat("cannot export references of path '", p, "' because it is not in the input closure of the derivation"));
+      composite::Text reg; // Nix's makeValidityRegistration (no derivers, no hashes) of the closure, a derivation's outputs' too
+      for (auto &q : computeFSClosure(SortedSet::of(p), true)) {
+        auto info = queryPathInfo(q);
+        reg.put(q).put("\n\n").putInt(int64_t(info->references.size())).put('\n');
+        for (auto &r : info->references) reg.put(r).put('\n');
+      }
+      writeFile(composite::cat(top, "/", g[i]), reg);
+    }
+  }
   if (drv.structuredAttrs) {
     auto [json, sh] = structuredAttrsFiles(*drv.structuredAttrs, outputs, rewrites);
     writeFile(top + "/.attrs.json", json);

@@ -171,11 +171,7 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
             else if (i->name == st.s.outputHash) outputHash = s.clone();
             else if (i->name == st.s.outputHashAlgo) outputHashAlgo = parseAlgo(s);
             else if (i->name == st.s.outputHashMode) handleHashMode(s);
-            else if (i->name == st.s.outputs) {
-              composite::MutableSeries<composite::Text> ss; // the names are the words of the string
-              composite::eachWord(s.data(), uint32_t(s.size()), [&](const char *p, uint32_t n) { ss.append(composite::Text(p, n)); });
-              handleOutputs(ss);
-            }
+            else if (i->name == st.s.outputs) handleOutputs(nixstore::wordsIn(s)); // the names are the words of the string
             // Last, once nothing above can throw: the attributes come in name order, the map's own, so the key and the value move in at the
             // end with no search and no copy (a build script was copied twice here).
             drv.env.emplace_hint(drv.env.end(), std::move(key), std::move(s));
@@ -556,12 +552,9 @@ void registerStoreBuiltins(EvalState &state) {
     composite::Text s = p.starts_with("/__corepkgs__/") ? readSource(p) : nixstore::readFile(regularFile(st.realisePath(p, pos)));
     if (s.find('\0') != composite::npos)
       throw EvalError(composite::cat("the contents of the file '", p, "' cannot be represented as a Nix string"), pos);
-    NixStringContext refs;
-    if (nixstore::isInStore(st.store->storeDir(), p)) {
-      composite::Text sp = nixstore::toStorePath(st.store->storeDir(), p);
-      if (auto info = st.store->queryPathInfo(sp))
-        for (auto &r : info->references) refs.insert(st.copyString(r));
-    }
+    NixStringContext refs; // a store file's: its path's references
+    if (auto info = nixstore::isInStore(st.store->storeDir(), p) ? st.store->queryPathInfo(nixstore::toStorePath(st.store->storeDir(), p)) : composite::Maybe<nixstore::PathInfo>())
+      for (auto &r : info->references) refs.insert(st.copyString(r));
     st.mkString(v, s, refs);
   });
   S.addPrimOp("__readDir", [](EvalState &st, A args, Value &v, PosPtr pos) {

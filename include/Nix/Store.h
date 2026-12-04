@@ -51,6 +51,8 @@ template <class T> T copyOf(const T &v) {
 // which points into itself).
 extern "C" int64_t nixstore_ts_rowfind(const void *rows, int64_t n, int64_t stride, const char *k, int64_t kn);
 extern "C" void nixstore_ts_rowrotate(void *rows, int64_t a, int64_t b, int64_t s, int64_t stride);
+/// The words of s, as a stream's >> splits them (a derivation's outputs, passAsFile, impureEnvVars, ...).
+inline composite::MutableSeries<composite::Text> wordsIn(std::string_view s) { composite::MutableSeries<composite::Text> w; composite::eachWord(s.data(), uint32_t(s.size()), [&](const char *p, uint32_t n) { w.append(composite::Text(p, n)); }); return w; }
 /// The two moves of a set's and a map's rows: r (whose key rowfind did not find: i is -(where it sorts) - 1) appended and turned to
 /// its place; row i (when one was found) turned to the end and dropped.
 template <class R> R *settleRow(composite::MutableSeries<R> &rows, int64_t i, R &&r) {
@@ -473,7 +475,7 @@ struct Store {
   composite::Text logFile(std::string_view drvPath) const;
   SortedMap<composite::Text> realise(std::string_view drvPath,
                                              SortedSet &visiting);
-  void runBuilder(std::string_view drvPath, const Derivation &drv,
+  void runBuilder(std::string_view drvPath, const Derivation &drv, const SortedSet &inputs,
                   const SortedMap<composite::Text> &outputs);
   void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
 };

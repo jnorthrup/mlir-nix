@@ -126,7 +126,12 @@ bool parseCommon(Options &o, std::string_view arg, int &i, int argc, char **argv
                                            : composite::cat("flag '", arg, "' requires ", arity, " argument(s), but only ", took, " were given"));
     return took++, argv[++i];
   };
-  if (arg == "-I" || arg == "--include") o.includes.append(composite::Text(next()));
+  // nix-instantiate's, nix-build's and nix-store's alike (eachArg's commands); --indirect Nix's too, with no effect
+  if (arg == "--dry-run") o.dryRun = true;
+  else if (arg == "--add-root") { if (i + 1 >= argc) usage("'--add-root' requires an argument"); o.addRoot = argv[++i]; }
+  else if (arg == "--indirect") {}
+  else if (arg == "--nix-cli") nixCli = o.store.quietBuilds = true; // the nix command's: builders' output kept for a failure's report
+  else if (arg == "-I" || arg == "--include") o.includes.append(composite::Text(next()));
   else if (arg.rfind("-I", 0) == 0 && arg.size() > 2) o.includes.append(composite::Text(arg.substr(2)));
   else if (arg == "--arg") o.argExprs.append({composite::Text(next()), composite::Text(next())}); // a braced list's order: the name, then the value
   else if (arg == "--argstr") o.argStrs.append({composite::Text(next()), composite::Text(next())});
@@ -368,8 +373,8 @@ int reportError(EvalState *st) {
     lineToStderr(t);
     for (auto &m : e.more) lineToStderr(composite::cat("error: ", m));
     return nixCli ? 1 : 100;
-  } catch (nixstore::Error &e) {
-    lineToStderr(composite::cat("error: ", e.what()));
+  } catch (nixstore::Error &e) { // (a message that starts a line of its own: a trace first, as Nix's "error:\n       … while")
+    lineToStderr(composite::cat("error:", e.what()[0] == '\n' ? "" : " ", e.what()));
   }
   return 1;
 }
@@ -549,12 +554,8 @@ int cmdInstantiate(int argc, char **argv, int start, bool build) {
     else if (a == "--raw") o.raw = true;
     else if (a == "--no-location") o.location = false;
     else if (a == "--find-file") o.findFile = true;
-    else if (a == "--dry-run") o.dryRun = true;
-    else if (a == "--add-root") { if (++i >= argc) usage("'--add-root' requires an argument"); o.addRoot = argv[i]; }
-    else if (a == "--indirect") {}
     else if (a == "-o" || a == "--out-link") { if (++i >= argc) usage(composite::cat("'", a, "' requires an argument")); o.outLink = argv[i]; }
     else if (a == "--no-out-link") o.noOutLink = true;
-    else if (a == "--nix-cli") nixCli = true, o.store.quietBuilds = true;
     else if (a == "--print-out-paths") o.printOutPaths = true;
     else if (a == "-") o.readStdin = true;
     else if (a.size() > 1 && a[0] == '-') usage(composite::cat("unrecognised flag '", a, "'")); // an expression too (-E takes none)
@@ -586,11 +587,7 @@ int cmdStore(int argc, char **argv, int start) {
     } else if (a == "--include-outputs") includeOutputs = true;
     else if (a == "--print-dead" || a == "--print-live") gcPrint = a == "--print-dead" ? 1 : 2;
     else if (a == "--recursive") recursive = true;
-    else if (a == "--dry-run") o.dryRun = true;
-    else if (a == "--nix-cli") nixCli = o.store.quietBuilds = true; // the nix command's: builders' output kept for a failure's report
     else if (a == "--nix-env") o.store.quietMissing = true; // nix-env's builds: Nix's buildPaths alone (no missing, no warning)
-    else if (a == "--add-root") { if (++i >= argc) usage("'--add-root' requires an argument"); o.addRoot = argv[i]; }
-    else if (a == "--indirect") {} // Nix's: accepted, no effect
     else if (a.size() > 1 && a[0] == '-') bad = bad.empty() ? composite::Text(a) : composite::mv(bad); // Nix: the operation first, then "unknown flag"
     else args.append(composite::Text(a));
   });
