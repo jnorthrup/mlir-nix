@@ -698,35 +698,64 @@ void Store::runBuilder(std::string_view drvPath, const Derivation &drv, const So
   // output paths in the environment, arguments and structured attributes.
   SortedMap<composite::Text> rewrites;
   for (auto &[n, p] : outputs) rewrites[hashPlaceholder(n)] = p.clone();
-  // Nix's DesugaredEnv (not with structured attributes, whose environment is the .attrs files): passAsFile's variables in
-  // files .attr-<nix32 sha256 of the name>, NAMEPath their place; exportReferencesGraph's NAME PATH pairs, each NAME a file
-  // of the validity registration of PATH's closure (with each derivation's outputs' closures), PATH in the input closure
-  if (!drv.structuredAttrs) {
+  // exportReferencesGraph (Nix's DesugaredEnv / prepareStructuredAttrs): each name's paths, each in the input closure; their
+  // closure, with each derivation's outputs', as a validity registration file (no derivers, no hashes) in the build
+  // directory or, with structured attributes, as a member of .attrs.json (Nix's pathInfoToJSON: spliced into the text, so
+  // the writer sorts it and it replaces a member of that name, as json[key] does)
+  auto parse = [&](const auto &...m) { return Error(composite::cat("\n       … while parsing derivation '", drvPath, "'\n\n       error: ", m...)); };
+  SortedMap<SortedSet> graph;
+  if (drv.structuredAttrs) {
+    if (int32_t gs = structuredGraph(*drv.structuredAttrs, graph); gs == 3) log("warning: 'exportReferencesGraph' in structured attrs is not a JSON object, ignoring");
+    else if (gs == 4) throw parse("'exportReferencesGraph' value is not an array or a string");
+  } else {
     auto pf = words("passAsFile"), g = words("exportReferencesGraph");
     SortedSet asFile(pf.begin(), pf.end());
     for (auto &[k, v] : drv.env)
       if (!asFile.count(k)) env[k] = rewritePlaceholders(v, rewrites);
       else env[composite::cat(k, "Path")] = composite::cat(top, "/.attr-", hashString(HashAlgo::SHA256, k).to_string(HashFormat::Nix32, false)),
       writeFile(env[composite::cat(k, "Path")], rewritePlaceholders(v, rewrites));
-    auto parse = [&](const auto &...m) { return Error(composite::cat("\n       … while parsing derivation '", drvPath, "'\n\n       error: ", m...)); };
     if (g.size() % 2) throw parse("odd number of tokens in 'exportReferencesGraph': '", drv.env.at("exportReferencesGraph"), "'");
-    for (uint32_t i = 0; i < g.size(); i += 2) { // a file name Nix's [A-Za-z_][A-Za-z0-9_.-]*
+    for (uint32_t i = 0; i < g.size(); i += 2) { // a file name Nix's [A-Za-z_][A-Za-z0-9_.-]*; a name given again: its last path
       if (constexpr std::string_view w = "_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"; w.find(g[i][0]) > 52 || std::string_view(g[i]).find_first_not_of(w) != w.npos)
         throw parse("invalid file name '", g[i], "' in 'exportReferencesGraph'");
-      composite::Text p = toStorePath(settings.storeDir, g[i + 1]);
-      if (!inputs.count(p)) throw BuildError(composite::cat("cannot export references of path '", p, "' because it is not in the input closure of the derivation"));
-      composite::Text reg; // Nix's makeValidityRegistration (no derivers, no hashes) of the closure, a derivation's outputs' too
-      for (auto &q : computeFSClosure(SortedSet::of(p), true)) {
-        auto info = queryPathInfo(q);
-        reg.put(q).put("\n\n").putInt(int64_t(info->references.size())).put('\n');
-        for (auto &r : info->references) reg.put(r).put('\n');
-      }
-      writeFile(composite::cat(top, "/", g[i]), reg);
+      graph[g[i]] = SortedSet::of(g[i + 1]);
     }
   }
+  composite::Text members; // the structured attributes' new members, each `,"NAME":[{...}...]`
+  for (auto &[name, paths] : graph) {
+    SortedSet roots;
+    for (auto &p0 : paths)
+      if (composite::Text p = toStorePath(settings.storeDir, p0); !inputs.count(p)) throw BuildError(composite::cat("cannot export references of path '", p, "' because it is not in the input closure of the derivation"));
+      else roots.insert(p);
+    composite::Text reg; // with structured attributes: the member's key, the name as a JSON string ('"' and '\' escaped, a control byte \u00XX)
+    if (drv.structuredAttrs) members.put(",\"");
+    for (unsigned char ch : drv.structuredAttrs ? std::string_view(name) : std::string_view())
+      ch < 0x20 ? members.put("\\u00").put("0123456789abcdef"[ch >> 4]).put("0123456789abcdef"[ch & 15]) : members.put(ch == '"' || ch == '\\' ? "\\" : "").put(char(ch));
+    if (drv.structuredAttrs) members.put("\":[");
+    for (auto &q : computeFSClosure(roots, true)) {
+      auto info = queryPathInfo(q);
+      if (!drv.structuredAttrs) {
+        reg.put(q).put("\n\n").putInt(int64_t(info->references.size())).put('\n');
+        for (auto &r : info->references) reg.put(r).put('\n');
+        continue;
+      }
+      uint64_t closureSize = 0;
+      for (auto &c : computeFSClosure(SortedSet::of(q))) closureSize += queryPathInfo(c)->narSize;
+      members.put(members.ends_with("[") ? "{" : ",{").put(info->ca.empty() ? "" : composite::cat("\"ca\":\"", info->ca, "\",")).put("\"closureSize\":").putUnsigned(closureSize)
+        .put(",\"narHash\":\"").put(info->narHash.to_string(HashFormat::Nix32, true)).put("\",\"narSize\":").putUnsigned(info->narSize).put(",\"path\":\"").put(q).put("\",\"references\":[");
+      for (auto &r : info->references) members.put(&r == info->references.begin() ? "\"" : ",\"").put(r).put('"');
+      members.put("],\"valid\":true}");
+    }
+    if (drv.structuredAttrs) members.put(']');
+    else writeFile(composite::cat(top, "/", name), reg);
+  }
   if (drv.structuredAttrs) {
-    auto [json, sh] = structuredAttrsFiles(*drv.structuredAttrs, outputs, rewrites);
-    writeFile(top + "/.attrs.json", json);
+    std::string_view sa = *drv.structuredAttrs;
+    size_t close = sa.rfind('}'), open = sa.find('{'); // the root object's braces (the graph's reading found it an object)
+    bool none = graph.empty() || close == sa.npos, bare = !none && sa.substr(open + 1, close - open - 1).find_first_not_of(" \t\n\r") == sa.npos;
+    composite::Text json = none ? composite::Text(sa) : composite::cat(sa.substr(0, close), std::string_view(members).substr(bare), sa.substr(close));
+    auto [attrsJson, sh] = structuredAttrsFiles(json, outputs, rewrites);
+    writeFile(top + "/.attrs.json", attrsJson);
     writeFile(top + "/.attrs.sh", sh);
     env["NIX_ATTRS_JSON_FILE"] = top + "/.attrs.json";
     env["NIX_ATTRS_SH_FILE"] = top + "/.attrs.sh";

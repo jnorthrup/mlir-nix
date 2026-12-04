@@ -98,9 +98,9 @@ Hash hashString(HashAlgo a, std::string_view s) {
   return sink.finish();
 }
 
-Hash hashFile(HashAlgo a, std::string_view path, bool rawWords) {
+Hash hashFile(HashAlgo a, std::string_view path) {
   HashSink sink(a);
-  readChunks(path, [&](auto b) { sink.update(b); }, rawWords);
+  readChunks(path, [&](auto b) { sink.update(b); });
   return sink.finish();
 }
 

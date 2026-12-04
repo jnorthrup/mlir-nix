@@ -1267,6 +1267,55 @@ let
       (if p.dryRun then "" else seq writes
         (procExec { prog = shell; args = (if p.interactive then [ "--rcfile" ] else [ ]) ++ [ "${tmp}/rc" ]; env = base // drvEnv; }))));
 
+  # -- nix-hash, nix hash path|file: Nix 2.35.4's (src/nix/hash.cc: CmdHashBase and the legacy nix-hash) ---------------
+  # Each path's NAR hash (--flat: the file's bytes, the path as given), md5 and base16 for nix-hash, sha256 and SRI for
+  # nix hash; --truncate XOR-folds a hash past 20 bytes into 20 (Nix's compressHash); --to-* converts each hash, its type
+  # from --type or its own prefix (Nix's parseAny: no type at all, another type and a wrong length refused in its words).
+  nixHash = prog: mode: argv:
+    let
+      usage = msg: procExec { prog = self; args = [ "__usage" msg ] ++ (if prog == "nix" then [ ] else [ prog ]); };
+      algoOf = s: if s == "blake3" then say "" "error: experimental Nix feature 'blake3-hashes' is disabled; add '--extra-experimental-features blake3-hashes' to enable it\n" 1
+        else if elem s [ "md5" "sha1" "sha256" "sha512" ] then s else usage "unknown hash algorithm '${s}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'";
+      go = acc: xs:
+        if xs == [ ] then acc
+        else let a = head xs; r = tail xs; f = match "--(to-)?(base16|base32|base64|sri)" a; in
+          if elem a [ "--help" "--version" ] then procExec { prog = self; args = [ "__legacy" "nix-hash" a ]; }
+          else if a == "--type" then (if r == [ ] then usage "'--type' requires an argument" else let t = algoOf (head r); in seq t (go (acc // { algo = t; }) (tail r)))
+          else if a == "--flat" || a == "--truncate" then go (acc // { ${substring 2 8 a} = true; }) r
+          else if !isNull f then go (acc // { fmt = { base16 = "base16"; base32 = "nix32"; base64 = "base64"; sri = "sri"; }.${elemAt f 1}; to = acc.to || !isNull (elemAt f 0); }) r
+          else if hasPrefix "-" a then usage "unrecognised flag '${a}'"
+          else go (acc // { args = acc.args ++ [ a ]; }) r;
+      p = go { algo = null; flat = mode == "file"; truncate = false; fmt = if mode == "" then "base16" else "sri"; to = false; args = [ ]; } argv;
+      algo = if !isNull p.algo then p.algo else if mode == "" && !p.to then "md5" else "sha256";
+      size = { md5 = 16; sha1 = 20; sha256 = 32; sha512 = 64; };
+      conv = h: a: f: builtins.convertHash { hash = h; hashAlgo = a; toHashFormat = f; };
+      hex = "0123456789abcdef";
+      # compressHash: byte i XORed into byte i mod 20, written as a 20-byte digest (sha1's size; SRI keeps the type's name)
+      truncated = h: let b16 = conv h algo "base16"; byte = i: let d = j: builtins.stringLength (head (builtins.split (substring (2 * i + j) 1 b16) hex)); in d 0 * 16 + d 1;
+          folded = genList (i: foldl' (acc: k: builtins.bitXor acc (byte k)) 0 (filter (k: k - k / 20 * 20 == i) (genList (k: k) size.${algo}))) 20;
+          h20 = concatStringsSep "" (map (x: substring (x / 16) 1 hex + substring (x - x / 16 * 16) 1 hex) folded); in
+        if p.fmt == "sri" then "${algo}-${conv h20 "sha1" "base64"}" else conv h20 "sha1" p.fmt;
+      lineOf = a:
+        if p.to then
+          let m = match "(md5|sha1|sha256|sha512)[:-](.*)" a; t = if isNull m then algo else head m; rest = if isNull m then a else elemAt m 1;
+              n = size.${t}; len = builtins.stringLength rest; in
+          if isNull p.algo && isNull (match ".*[:-].*" a) then { err = "hash '${a}' does not include a type, nor is the type otherwise known from context"; }
+          else if !isNull m && !isNull p.algo && t != p.algo then { err = "hash '${a}' should have type '${p.algo}'"; }
+          else if isNull (match ".*-.*" a) && !elem len [ (2 * n) ((n * 8 + 4) / 5) (4 * ((n + 2) / 3)) ] then { err = "hash '${rest}' has wrong length for hash algorithm '${t}'"; }
+          else conv a t p.fmt
+        else if p.flat then
+          let path = absPath a; s = fsLstat (real (resolveLink path)); in
+          if isNull s then { err = "opening file \"${a}\": No such file or directory"; }
+          else if s.type == "directory" then { err = "read of 65536 bytes: Is a directory"; }
+          else let h = builtins.hashFile algo path; in if p.truncate && size.${algo} > 20 then truncated h else conv h algo p.fmt
+        else
+          let path = absPath a; in
+          if isNull (fsLstat (real path)) then { err = "opening file \"${path}\": No such file or directory"; }
+          else let h = builtins.fsNarHash { inherit path algo; }; in if p.truncate && size.${algo} > 20 then truncated h else conv h algo p.fmt;
+      out = foldl' (acc: a: if acc ? err then acc else let l = lineOf a; in if builtins.isAttrs l then acc // l else acc // { s = acc.s + l + "\n"; }) { s = ""; } p.args;
+    in
+    seq p (if out ? err then say out.s "error: ${out.err}\n" 1 else out.s);
+
   # -- run, shell: a program from the store, its environment as Nix's MixEnvironment makes it --------------------------
   # Nix's setEnviron: the environment cleared but for -k's (with -i), -s's set, -u's unset; its two checks, which Nix
   # makes once the installables are built
@@ -1618,7 +1667,11 @@ let
         let p = parsed "derivation show" (tail rest); list = xs: "[ ${concatStringsSep " " (map quote xs)} ]"; in
         procExec { prog = self; args = [ "eval" "--raw" "--read-write-mode" ] ++ p.kept ++ [ "-E"
           "(import <nix/derivation-show.nix>) { args = ${list (if p.positional == [ ] then [ "." ] else p.positional)}; recursive = ${if p.recursive then "true" else "false"}; storeArgs = ${list p.kept}; cwd = ${quote (toString cwd)}; }" ]; })
-    else if cmd == "hash" then procExec { prog = self; args = [ cmd ] ++ rest; }
+    else if cmd == "hash" then
+      (if rest == [ ] then usageError "nix hash requires a sub-command. Available sub-commands:\n\n         · convert\n         · file\n         · path\n         · to-base16\n         · to-base32\n         · to-base64\n         · to-sri"
+       else if elem (head rest) [ "path" "file" ] then nixHash "nix" (head rest) (tail rest)
+       else if hasPrefix "-" (head rest) then usageError "unrecognised flag '${head rest}'"
+       else usageError "'${head rest}' is not a recognised command")
     else if cmd == "store" || cmd == "path-info" || cmd == "log" || cmd == "why-depends" then storeCommand (if cmd == "store" then rest else [ cmd ] ++ rest)
     else if cmd == "flake" then flakeCommand rest
     else if cmd == "nar" then narCommand rest
@@ -2064,6 +2117,7 @@ in
 if head args == "__collect-garbage" then collectGarbage (tail args)
 else if head args == "__env" then nixEnv (tail args)
 else if head args == "__shell" then nixShell (tail args)
+else if head args == "__hash" then nixHash "nix-hash" "" (tail args)
 else if head args == "__buildenv" then buildEnv
 else if head args == "__prefetch-url" then prefetchUrl (tail args) else
 command line.cmd line.rest

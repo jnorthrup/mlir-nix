@@ -694,48 +694,6 @@ int cmdStore(int argc, char **argv, int start) {
   return 0;
 }
 
-/// nix-hash as Nix's compatNixHash, and `nix hash path|file` (cli.nix passes `mlnix hash path|file ...`): each path's
-/// hash, of its NAR serialisation or with --flat (`file`) of its bytes, in --type's algorithm (nix-hash: MD5 when none;
-/// nix hash: SHA-256), in the last of --base16, --base32, --base64 and --sri given (nix-hash: base16 when none; nix hash:
-/// SRI), a digest past 20 bytes XOR-folded to 20 with --truncate.  With --to-base16/32/64/sri each argument is a hash, rewritten.
-int cmdHash(int argc, char **argv, int start) {
-  usageOf = "nix-hash";
-  std::string_view mode = start == 2 && argc > 2 && (std::string_view(argv[2]) == "path" || std::string_view(argv[2]) == "file") ? argv[start++] : "";
-  composite::Maybe<nixstore::HashAlgo> algo;
-  nixstore::HashFormat fmt = mode.empty() ? nixstore::HashFormat::Base16 : nixstore::HashFormat::SRI;
-  bool flat = mode == "file", truncate = false, to = false;
-  composite::MutableSeries<composite::Text> args;
-  for (int i = start; i < argc; i++) {
-    std::string_view a = argv[i], f = a.substr(a.rfind('-') + 1); // --base16, --to-base16: base16
-    if (a == "--version" || a == "--help") about(a == "--help");
-    else if (a == "--type") algo = i + 1 < argc ? algoOf(argv[++i]) : (usage("'--type' requires an argument"), nixstore::HashAlgo());
-    else if (a == "--flat" || a == "--truncate") (a == "--flat" ? flat : truncate) = true;
-    else if ((a == composite::cat("--", f) || a == composite::cat("--to-", f)) && (f == "base16" || f == "base32" || f == "base64" || f == "sri")) {
-      to = to || a.rfind("--to-", 0) == 0;
-      fmt = f == "base16" ? nixstore::HashFormat::Base16 : f == "base32" ? nixstore::HashFormat::Nix32 : f == "base64" ? nixstore::HashFormat::Base64 : nixstore::HashFormat::SRI;
-    } else if (!a.empty() && a[0] == '-') usage(composite::cat("unrecognised flag '", a, "'"));
-    else args.append(composite::Text(a));
-  }
-  nixstore::HashAlgo ha = algo.value_or(mode.empty() && !to ? nixstore::HashAlgo::MD5 : nixstore::HashAlgo::SHA256);
-  try {
-    for (auto &a : args) {
-      if (to) {
-        if (!algo && a.find(':') == composite::npos && a.find('-') == composite::npos)
-          throw nixstore::Error(composite::cat("hash '", a, "' does not include a type, nor is the type otherwise known from context"));
-        lineToStdout(nixstore::parseHash(a, ha).to_string(fmt, fmt == nixstore::HashFormat::SRI));
-        continue;
-      }
-      composite::Text p = absPath(a); // a path's NAR: Nix opens it first (a symlink itself), its words when it is not there
-      if (struct stat st; !flat && lstat(p.c_str(), &st) != 0) throw nixstore::Error(composite::cat("opening file \"", p, "\": ", strerror(errno)));
-      nixstore::Hash h = flat ? nixstore::hashFile(ha, a, true) : nixstore::hashPath(p, nullptr, ha).a; // --flat: the path as given, as Nix reads it
-      lineToStdout((truncate && h.size() > 20 ? nixstore::compressHash(h, 20) : h).to_string(fmt, fmt == nixstore::HashFormat::SRI));
-    }
-  } catch (...) {
-    return reportError(nullptr);
-  }
-  return 0;
-}
-
 extern "C" int64_t mlnix_ts_help(char *into, int64_t cap);
 void printHelp() { nixsys::toStdout(drained(mlnix_ts_help)); }
 
@@ -743,9 +701,11 @@ extern "C" int64_t mlnix_ts_nixlist(const int64_t *wins, int64_t n, char *into, 
 extern "C" int64_t mlnix_ts_args(char **argv, int64_t argc, int64_t cmd, char **out);
 int realMain(int argc, char **argv) {
   composite::Text prog = nixstore::baseNameOf(argv[0]);
-  if (prog == "nix" || prog == "nix-collect-garbage" || prog == "nix-prefetch-url" || prog == "nix-env" || prog == "nix-shell") { // Nix: lib/Corepkgs/cli.nix, on argv as a Nix list
+  // `mlnix hash` is the nix CLI's hash (cli.nix), not a C++ command; the legacy programs are nix-X, dispatched as "__X"
+  bool nixHashCmd = prog == "mlnix" && argc > 1 && std::string_view(argv[1]) == "hash";
+  if (nixHashCmd || prog == "nix" || prog == "nix-collect-garbage" || prog == "nix-prefetch-url" || prog == "nix-env" || prog == "nix-shell" || prog == "nix-hash") { // Nix: lib/Corepkgs/cli.nix, on argv as a Nix list
     composite::MutableSeries<int64_t> wins;
-    composite::Text first = prog == "nix" ? composite::Text() : composite::cat("__", std::string_view(prog).substr(4)); // nix-X: "__X", cli.nix's first word
+    composite::Text first = prog == "nix" || nixHashCmd ? composite::Text() : composite::cat("__", std::string_view(prog).substr(4)); // nix-X: "__X", cli.nix's first word
     if (!first.empty()) wins.append(int64_t(intptr_t(first.data()))), wins.append(int64_t(first.size()));
     for (int i = 1; i < argc; i++) wins.append(int64_t(intptr_t(argv[i]))), wins.append(int64_t(strlen(argv[i])));
     composite::Text expr = drained([&](char *p, int64_t cap) { return mlnix_ts_nixlist(wins.data(), int64_t(wins.size() / 2), p, cap); });
@@ -755,8 +715,8 @@ int realMain(int argc, char **argv) {
     nargs.append("-E"), nargs.append(expr.c_str());
     return cmdInstantiate(int(nargs.size()), const_cast<char **>(nargs.data()), 1, false);
   }
-  // nix-instantiate, nix-build, nix-store and nix-hash are `mlnix X` with X's arguments from argv[1]
-  bool legacy = prog == "nix-instantiate" || prog == "nix-build" || prog == "nix-store" || prog == "nix-hash";
+  // nix-instantiate, nix-build and nix-store are `mlnix X` with X's arguments from argv[1]
+  bool legacy = prog == "nix-instantiate" || prog == "nix-build" || prog == "nix-store";
   if (!legacy && argc < 2) return printHelp(), 1;
   std::string_view cmd = legacy ? std::string_view(prog).substr(4) : std::string_view(argv[1]);
   int start = legacy ? 1 : 2;
@@ -793,7 +753,6 @@ int realMain(int argc, char **argv) {
     return 0;
   }
   if (cmd == "store") return cmdStore(argc, argv, start);
-  if (cmd == "hash") return cmdHash(argc, argv, start);
   usage(composite::cat("unknown command '", cmd, "'"));
 }
 

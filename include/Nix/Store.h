@@ -173,7 +173,7 @@ struct HashSink {
 };
 
 Hash hashString(HashAlgo a, std::string_view s);
-Hash hashFile(HashAlgo a, std::string_view path, bool rawWords = false); // rawWords: readChunks'
+Hash hashFile(HashAlgo a, std::string_view path);
 /// Parse a hash in any supported encoding; `algo` is required when the string
 /// carries no algorithm prefix.  Throws Error.
 Hash parseHash(std::string_view s, composite::Maybe<HashAlgo> algo);
@@ -481,6 +481,9 @@ struct Store {
 };
 
 /// (.attrs.json, .attrs.sh) contents for a structured-attrs derivation.
+/// exportReferencesGraph of structured attributes (Nix's derivationOptionsFromStructuredAttrs): each name's paths into graph;
+/// 0, or 3 when the member is no object (Nix warns and ignores it), 4 when a value is neither a string nor an array of them.
+int32_t structuredGraph(std::string_view json, SortedMap<SortedSet> &graph);
 composite::Join<composite::Text, composite::Text> structuredAttrsFiles(std::string_view json,
                                                          const SortedMap<composite::Text> &outputs,
                                                          const SortedMap<composite::Text> &rewrites);
@@ -489,9 +492,8 @@ composite::Text rewritePlaceholders(std::string_view s, const SortedMap<composit
 
 /// Helpers.
 composite::Text readFile(std::string_view path);
-/// A file's bytes a buffer at a time (readFile's and hashFile's one reader), with Nix's words for a missing file (rawWords:
-/// those of Nix's plain readFile, as nix-hash --flat says them).
-void readChunks(std::string_view path, Sink each, bool rawWords = false);
+/// A file's bytes a buffer at a time (readFile's and hashFile's one reader), with Nix's words for a missing file.
+void readChunks(std::string_view path, Sink each);
 void writeFile(std::string_view path, std::string_view data, mode_t mode = 0644);
 bool pathExists(std::string_view path);
 /// The names in a directory, without "." and "..", in readdir's order; `ok` false (when given) when it cannot be opened.

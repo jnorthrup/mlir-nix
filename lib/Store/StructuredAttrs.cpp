@@ -15,12 +15,14 @@ namespace nixstore {
 struct SaRooms {
   composite::MutableSeries<composite::Text> rooms;
   composite::Text out[2];
+  SortedMap<SortedSet> *graph = nullptr; // the graph mode's: exportReferencesGraph's names and their paths
 };
 
 extern "C" {
 char *nixsa_room(SaRooms *c, uint64_t n) { c->rooms.append(composite::Text()); c->rooms.back().resize(n); return c->rooms.back().begin(); }
 char *nixsa_out(SaRooms *c, int64_t k, uint64_t n) { c->out[k].resize(n); return c->out[k].begin(); }
-int32_t nixstore_ts_sattrs(SaRooms *c, uint64_t *rec, const void *outs, int64_t nout, const void *rws, int64_t nrw);
+void nixsa_graph(SaRooms *c, int64_t k, int64_t kn, int64_t p, int64_t pn) { (*c->graph)[{(const char *)k, size_t(kn)}].insert({(const char *)p, size_t(pn)}); }
+int32_t nixstore_ts_sattrs(SaRooms *c, uint64_t *rec, const void *outs, int64_t nout, const void *rws, int64_t nrw, int64_t mode);
 const char *nixstore_ts_rewrite(SaRooms *c, const char *p, int64_t n, const void *rws, int64_t nrw, int64_t *len);
 }
 // the outputs and the rewrites go over as their rows, read in place
@@ -33,9 +35,16 @@ composite::Join<composite::Text, composite::Text> structuredAttrsFiles(std::stri
   if (json.size() >= 0xFFFFFFFFull) throw Error("invalid structured attributes JSON"); // the spans are 32-bit
   uint64_t r[4] = {uint64_t(json.data()), json.size(), 0, 1}; // end set: a NUL or an integer past 2^63 is a value here
   SaRooms c;
-  if (int32_t s = nixstore_ts_sattrs(&c, r, outputs.rows.data(), int64_t(outputs.size()), rewrites.rows.data(), int64_t(rewrites.size())))
+  if (int32_t s = nixstore_ts_sattrs(&c, r, outputs.rows.data(), int64_t(outputs.size()), rewrites.rows.data(), int64_t(rewrites.size()), 0))
     throw Error(s == 1 ? "invalid structured attributes JSON" : "structured attributes must be a JSON object");
   return {composite::mv(c.out[0]), composite::mv(c.out[1])};
+}
+
+int32_t structuredGraph(std::string_view json, SortedMap<SortedSet> &graph) {
+  uint64_t r[4] = {uint64_t(json.data()), json.size(), 0, 1};
+  SaRooms c;
+  c.graph = &graph;
+  return json.size() >= 0xFFFFFFFFull ? 1 : nixstore_ts_sattrs(&c, r, nullptr, 0, nullptr, 0, 1);
 }
 
 composite::Text rewritePlaceholders(std::string_view s, const SortedMap<composite::Text> &rewrites) {
