@@ -461,8 +461,13 @@ struct EvalState {
     return new (alloc.Allocate<Value>()) Value();
   }
   Bindings *allocBindings(size_t n);
-  /// `a // b` (see Bindings::Layer).
-  Bindings *updateAttrs(Bindings *a, Bindings *b);
+  /// `a // b`. Probe bits: 1 = sole owner of a, 2 = sole owner of b; ordinary callers have neither.
+  Bindings *updateAttrs(Bindings *a, Bindings *b, unsigned owned = 0);
+  struct RowReuseProbe {
+    const Node *producer = nullptr;
+    const Value *destination = nullptr;
+    uint64_t merges = 0, ownLeft = 0, ownRight = 0, fitLeft = 0, fitRight = 0, reused = 0, bytes = 0;
+  } rowReuse;
   Value **allocList(size_t n);
   const char *copyString(std::string_view s);
   const StringContext *makeContext(const NixStringContext &c);
