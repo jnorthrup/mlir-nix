@@ -1281,7 +1281,15 @@ let
         else let a = head xs; r = tail xs; f = match "--(to-)?(base16|base32|base64|sri)" a; in
           if elem a [ "--help" "--version" ] then procExec { prog = self; args = [ "__legacy" "nix-hash" a ]; }
           else if a == "--type" then (if r == [ ] then usage "'--type' requires an argument" else let t = algoOf (head r); in seq t (go (acc // { algo = t; }) (tail r)))
-          else if a == "--flat" || a == "--truncate" then go (acc // { ${substring 2 8 a} = true; }) r
+          else if a == "--flat" then (if mode == "" then go (acc // { flat = true; }) r else usage "unrecognised flag '--flat'")
+          else if a == "--truncate" then go (acc // { truncate = true; }) r
+          else if a == "--mode" then
+            (if mode != "path" then usage "unrecognised flag '--mode'"
+            else if r == [ ] then usage "flag '--mode' requires 1 argument(s), but only 0 were given"
+            else if head r == "flat" then go (acc // { flat = true; }) (tail r)
+            else if head r == "nar" then go (acc // { flat = false; }) (tail r)
+            else if head r == "git" then say "" "error: experimental Nix feature 'git-hashing' is disabled; add '--extra-experimental-features git-hashing' to enable it\n" 1
+            else usage "Unknown file ingestion method '${head r}', expect `flat`, `nar`, or `git`")
           else if !isNull f then go (acc // { fmt = { base16 = "base16"; base32 = "nix32"; base64 = "base64"; sri = "sri"; }.${elemAt f 1}; to = acc.to || !isNull (elemAt f 0); }) r
           else if hasPrefix "-" a then usage "unrecognised flag '${a}'"
           else go (acc // { args = acc.args ++ [ a ]; }) r;
