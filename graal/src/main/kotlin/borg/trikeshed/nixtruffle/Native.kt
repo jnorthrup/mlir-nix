@@ -14,11 +14,13 @@ import java.util.IdentityHashMap
 //                    of map f or mapAttrs f) computed as Nix forces it, so a list of cells needs no length-driven work
 //   foldl'           `trikeshed.fold` (Series.kt's fold), the step applied in its region; over cells, one step at a time
 //   length, elemAt   `trikeshed.size`, `trikeshed.at`; over cells, the cell's count and the cell itself
-//   a string         its text known here (a literal, or `+`/interpolation of strings: nothing is computed at run time)
+//   a string         its text known here (a literal, or `+`/interpolation of strings: nothing is computed at run time); an
+//                    integer part of an interpolation is Nix's error, written where the part is reached
 //   an int, a bool   PRELOAD's plain elements, i64 and i1 (arith), each operation checked as Nix checks it; known values
 //                    are folded here, and an `if` on a known condition is only its branch
 //   a set            PRELOAD's attrs, its names joined to its cells, known here: a select, `?`, `//`, `with` and a set
-//                    pattern are settled while writing, and only the values they reach are computed, where needed
+//                    pattern are settled while writing, and only the values they reach are computed, where needed;
+//                    listToAttrs forces each element and its name as it is made, and keeps the first of equal names
 //   a lambda         nothing at run time: a closure is its row and its captures, known here, and an application is the
 //                    body written in place; a body that calls itself is a func.func, and its calls func.call
 //   if, &&, ||, ->   scf.if
@@ -191,6 +193,9 @@ class Native(module: List<Op>) {
                 for (k in op.ins.indices) when (val v = arg(k)) {
                     VNever -> return VNever
                     is VStr -> sb.append(v.s)
+                    // Nix's error for an integer part, at the point the interpolation reaches it (parts are forced in order)
+                    is VInt -> return if (v.k != null) failNow("error: cannot coerce an integer to a string: ${v.k}", s)
+                                      else failNow("error: cannot coerce an integer to a string: %ld", s, v.ssa)
                     else -> refuse("an interpolated part is ${kind(v)}, not a string")
                 }
                 VStr(sb.toString())
@@ -585,6 +590,26 @@ class Native(module: List<Op>) {
                 val keep = set.names.indices.filter { set.names[it] !in gone }
                 VSet(Array(keep.size) { set.names[keep[it]] }, Array(keep.size) { set.cells[keep[it]] })
             }
+            "__listToAttrs" -> {
+                val lv = arg(0)
+                if (lv === VNever) return VNever
+                // Each element is forced (a set) and its name forced (a string), in list order; the values stay lazy, and
+                // the first of two elements with one name is the one kept (as mlnix keeps it).
+                val cells = cellsOf(lv, "listToAttrs' operand")
+                val seen = LinkedHashMap<String, Any>()
+                for (c in cells) {
+                    val e = force(c, s)
+                    if (e === VNever) return VNever
+                    val el = e as? VSet ?: refuse("listToAttrs' element is ${kind(e)}, not a set")
+                    val nc = el.cell("name") ?: refuse("listToAttrs' element has no name")
+                    val nm = force(nc, s)
+                    if (nm === VNever) return VNever
+                    val name = (nm as? VStr ?: refuse("listToAttrs' name is ${kind(nm)}, not a string")).s
+                    val vc = el.cell("value") ?: refuse("listToAttrs' element has no value")
+                    if (name !in seen) seen[name] = vc
+                }
+                set(seen.map { it.key to it.value })
+            }
             "__isInt", "__isBool", "__isString", "__isList", "__isAttrs", "__isFunction" -> {
                 val v = arg(0)
                 if (v === VNever) return VNever
@@ -631,7 +656,9 @@ class Native(module: List<Op>) {
         }
     }
 
-    /// genList f n: the series whose element i is f i, made at once, element by element in order.
+    /// genList f n: the series whose element i is f i, made at once, element by element in order.  A known length whose
+    /// elements may fail is a list of cells instead (Nix computes each element when it is asked for): length, elemAt and
+    /// foldl' then never make a failure the program does not reach.
     private fun genList(f: V, lenV: V, s: Scope): V {
         if (lenV === VNever || f === VNever) return VNever
         val len = lenV as? VInt ?: refuse("genList's length is ${kind(lenV)}")
@@ -641,12 +668,17 @@ class Native(module: List<Op>) {
             s.line("$neg = arith.cmpi slt, ${len.ssa}, $z : i64")
             fail(neg, "error: cannot create list of size %ld", len.ssa, len.ssa, s)
         }
-        val idx = ssa(); val r = ssa()
-        s.line("$idx = arith.index_cast ${len.ssa} : i64 to index")
+        val failsBefore = fails
         val body = s.child()
         val i = ssa(); val i64 = ssa()
         body.line("$i64 = arith.index_cast $i : index to i64")
         val e = int(applyOne(f, VInt(i64), body), "genList's element", body)
+        if (len.k != null && body.fallible && f is VFn) {
+            fails = failsBefore // the trial body is discarded: its failures happen per element, when forced
+            return VKList(Array<Any>(len.k.toInt()) { Pending(f, listOf(known(s, it.toLong()))) })
+        }
+        val idx = ssa(); val r = ssa()
+        s.line("$idx = arith.index_cast ${len.ssa} : i64 to index")
         if (body.fallible) s.fallible = true
         s.line("$r = trikeshed.series $idx : !trikeshed.series<i64> {")
         s.line("^bb0($i: index):")

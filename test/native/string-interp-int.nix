@@ -1,3 +1,2 @@
-# refused: an interpolated part is an integer
-# (a part of an interpolation must be a string; mlnix's error for an integer is not written here)
+# string interpolation of an integer known here: mlnix's error for it
 "n${5}"
