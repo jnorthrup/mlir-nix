@@ -11,6 +11,8 @@
 #   BENCH_OVER  fraction past a pinned record at which an mlnix run is stopped (default 0.2; raise it when the host drifts)
 #   BENCH_REFS  how the references are had (default "--reuse-refs --auto-pin": the accepted records, never run); empty: every
 #               evaluator timed live in the same rounds, the comparison to make after the host has changed since its records
+#   PROVERS   directories put on PATH for the dialect tests' provers (default: elan's Lean 4.36 toolchain bin, which has
+#             nanoda_bin, con-leche and con-ron, and the newest ~/vampire-test/opt/vampire-*), so no RUN line skips them
 #
 # Each benchmark job stays under 180 s of wall time; results land in $GEN_OUT/summary.txt.
 set -uo pipefail
@@ -58,7 +60,8 @@ stage_gates() {
     say "lang $sched (rc=$rc): $(grep -E '^TOTAL' "$OUT/lang-$sched.txt")"
     [ $rc -eq 0 ] || failed=1
   done
-  LLVM_BIN=$LLVM_PREFIX/bin python3 scripts/run-mlir-tests.py > "$OUT/mlir-tests.txt" 2>&1
+  local provers=${PROVERS-"$HOME/.elan/toolchains/leanprover--lean4---v4.36.0/bin:$(ls -d "$HOME"/vampire-test/opt/vampire-* 2>/dev/null | sort -V | tail -1)"}
+  PATH="$provers:$PATH" LLVM_BIN=$LLVM_PREFIX/bin python3 scripts/run-mlir-tests.py > "$OUT/mlir-tests.txt" 2>&1
   rc=$?
   say "mlir tests (rc=$rc): $(tail -1 "$OUT/mlir-tests.txt")"
   [ $rc -eq 0 ] || failed=1

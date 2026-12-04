@@ -24,6 +24,8 @@
 #include <sys/stat.h>
 #include <exception>
 #include <unistd.h>
+#include <sched.h>     // unshare and mount: enterStore, Linux's
+#include <sys/mount.h>
 
 namespace nixstore {
 
@@ -37,15 +39,44 @@ template <class C> composite::MutableSeries<GWin> wins(const C &texts) {
   for (const composite::Text &t : texts) w.append({t.data(), int64_t(t.size())});
   return w;
 }
+/// Nix's BuildError text: "Cannot build 'D'.", the reason, the output paths (in path order) under it.
+composite::Text cannotBuild(std::string_view drvPath, const SortedMap<composite::Text> &outputs, std::string_view reason) {
+  composite::Text t = composite::cat("Cannot build '", drvPath, "'.\n       Reason: ", reason, ".\n       Output paths:");
+  SortedSet paths;
+  for (auto &[n, p] : outputs) paths.insert(p);
+  for (auto &p : paths) t.put("\n         ").put(p);
+  return t;
+}
+#ifdef __linux__
+/// A builder of a chroot store sees it at the logical store directory, as Nix's sandbox does: a user namespace (this
+/// user mapped to itself, so the outputs are its) and a mount namespace in which `real` is bound over `logical`.
+bool enterStore(const composite::Text &real, const composite::Text &logical) {
+  uid_t uid = getuid(); gid_t gid = getgid();
+  if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) return false;
+  auto put = [](const char *f, std::string_view s) { int fd = open(f, O_WRONLY); bool ok = fd >= 0 && write(fd, s.data(), s.size()) == ssize_t(s.size()); if (fd >= 0) close(fd); return ok; };
+  return put("/proc/self/setgroups", "deny") && put("/proc/self/uid_map", composite::cat(uid, ' ', uid, " 1")) &&
+         put("/proc/self/gid_map", composite::cat(gid, ' ', gid, " 1")) && mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) == 0 &&
+         mount(real.c_str(), logical.c_str(), nullptr, MS_BIND | MS_REC, nullptr) == 0;
+}
+#endif
 } // namespace
 
+/// A store path's info as its tree on disk gives it (the path, its NAR's SHA-256 and size), with its references and
+/// content address (the rest is the caller's).
+static PathInfo infoOf(std::string_view path, const composite::Text &real, SortedSet refs = {}, composite::Text ca = {}) {
+  PathInfo info;
+  auto [nh, ns] = hashPath(real);
+  info.path = composite::Text(path), info.narHash = nh, info.narSize = ns, info.references = composite::mv(refs), info.ca = composite::mv(ca);
+  return info;
+}
+/// Nix's content address of a path added by its contents: fixed:r: (a NAR's hash), text: or fixed: (a file's), the hash
+static composite::Text caOf(FileIngestionMethod m, const Hash &h) {
+  return composite::cat(m == FileIngestionMethod::NixArchive ? "fixed:r:" : m == FileIngestionMethod::Text ? "text:" : "fixed:", h.to_string(HashFormat::Nix32, true));
+}
+
 Store::Store(StoreSettings s) : settings(std::move(s)) {
-  if (settings.stateDir.empty()) {
-    const char *home = getenv("HOME");
-    settings.stateDir = settings.realRoot.empty()
-                            ? composite::cat(home ? home : "/tmp", "/.local/state/mlnix")
-                            : settings.realRoot + "/nix/var/mlnix";
-  }
+  if (settings.stateDir.empty())
+    settings.stateDir = settings.realRoot.empty() ? composite::cat(nixsys::home(), "/.local/state/mlnix") : settings.realRoot + "/nix/var/mlnix";
   if (!settings.cores) settings.cores = nixsys::processors();
   log = [](std::string_view m) { nixsys::lineToStderr(m.data(), m.size()); };
   try {
@@ -61,6 +92,13 @@ composite::Text Store::toReal(std::string_view logical) const {
 
 composite::Text Store::infoFile(std::string_view path) const {
   return settings.stateDir + "/info/" + baseNameOf(path);
+}
+
+/// A derivation's build log, where Nix keeps it (LOGDIR/drvs/XX/REST; a chroot store's LOGDIR is Nix's own, so either reads
+/// the other's: Nix reads an uncompressed log as well as its .bz2).
+composite::Text Store::logFile(std::string_view drvPath) const {
+  composite::Text b = baseNameOf(drvPath);
+  return composite::cat(settings.realRoot.empty() ? settings.stateDir + "/log" : settings.realRoot + "/nix/var/log/nix", "/drvs/", b.substr(0, 2), "/", b.substr(2));
 }
 
 Store::DrvRecord *Store::drvAt(std::string_view path) {
@@ -110,7 +148,8 @@ composite::Maybe<PathInfo> Store::queryPathInfo(std::string_view path) {
     else if (r[3 * i] == 1) info.narSize = nixsys::stoValue("stoull", nixsys::readUnsigned(v));
     else if (r[3 * i] == 2) info.references.insert(v);
     else if (r[3 * i] == 3) info.deriver = composite::Text(v);
-    else info.ca = composite::Text(v);
+    else if (r[3 * i] == 4) info.ca = composite::Text(v);
+    else if (r[3 * i] == 5) info.sigs.insert(v); else info.ultimate = true;
   }
   return info;
 }
@@ -124,6 +163,8 @@ void Store::registerValidPath(const PathInfo &info) {
   composite::Text s, h = info.narHash.to_string(HashFormat::Nix32, true);
   nixstore_ts_infotext(&s, info.path.data(), info.path.size(), h.data(), h.size(), info.narSize, info.references.begin(),
                        info.references.size(), info.deriver.data(), info.deriver.size(), info.ca.data(), info.ca.size());
+  for (auto &g : info.sigs) s.put("sig: ").put(g).put("\n"); // then its signatures, and whether it was built here
+  if (info.ultimate) s.put("ultimate: 1\n");
   composite::Text f = infoFile(info.path); // written through `f.tmp` and renamed, and the index told (StoreIndex.mlir)
   if (int64_t rc = nixsi_register(f.c_str(), s.data(), s.size()))
     throw Error(composite::cat(rc == 1 ? "creating" : "writing", " file '", f, ".tmp': ", strerror(errno)));
@@ -143,6 +184,7 @@ SortedSet Store::queryReferrers(std::string_view path) {
   return res;
 }
 
+<<<<<<< HEAD
 // The build and add path is lowered/nixstore (StoreAdd.mlir: the paths added and the derivations realised; StoreRun.mlir: the builders;
 // StoreWalks.mlir: the trees; their messages StoreWords.mlir, the system's words StoreBuildDarwin.mlir.in / StoreBuildLinux.mlir.in).  A
 // lowered entry returns 1 with its error kept here, and what calls it throws it, once: no exception crosses the entry's frames, which hold
@@ -187,6 +229,33 @@ int64_t nixsb_run(Sb *c, const char *prog, int64_t pn, const composite::Text *ar
 void nixsb_fail(Sb *c, int64_t kind, const char *m, int64_t n) { // kind 1: SortedMap::at's
   composite::Text t(m, size_t(n));
   c->err = kind ? std::make_exception_ptr(std::out_of_range(t.c_str())) : std::make_exception_ptr(Error(t));
+||||||| feaae5d
+/// Make a freshly created store object read-only with mtime 1, as Nix does.
+static void canonicalisePathMetaData(const composite::Text &path) {
+  struct stat st;
+  if (lstat(path.c_str(), &st) != 0) throw Error(composite::cat("getting attributes of '", path, "'"));
+  if (S_ISDIR(st.st_mode)) {
+    for (auto &n : dirNames(path)) canonicalisePathMetaData(path + "/" + n);
+  }
+  if (!S_ISLNK(st.st_mode)) {
+    mode_t mode = (st.st_mode & S_IXUSR) || S_ISDIR(st.st_mode) ? 0555 : 0444;
+    chmod(path.c_str(), mode);
+  }
+  struct timeval times[2] = {{1, 0}, {1, 0}};
+  lutimes(path.c_str(), times);
+=======
+/// Make a freshly created store object read-only with mtime 1, as Nix does.
+static void canonicalisePathMetaData(const composite::Text &path) {
+  struct stat st;
+  if (lstat(path.c_str(), &st) != 0) throw Error(composite::cat("getting attributes of '", path, "'"));
+  if (S_ISDIR(st.st_mode)) for (auto &n : dirNames(path)) canonicalisePathMetaData(path + "/" + n);
+  if (!S_ISLNK(st.st_mode)) {
+    mode_t mode = (st.st_mode & S_IXUSR) || S_ISDIR(st.st_mode) ? 0555 : 0444;
+    chmod(path.c_str(), mode);
+  }
+  struct timeval times[2] = {{1, 0}, {1, 0}};
+  lutimes(path.c_str(), times);
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
 }
 void nixsb_log(Sb *c, const char *m, int64_t n) { c->st->log(std::string_view(m, size_t(n))); }
 int64_t nixsb_copyfile(Sb *c, const char *f, int64_t fn, const char *t, int64_t tn, int64_t mode) {
@@ -238,6 +307,7 @@ int64_t nixsb_hash(Sb *c, int64_t how, int64_t algo, const char *p, int64_t n, H
       auto r = how == 1 ? hashPath(v, *c->filter, HashAlgo(algo)) : hashPath(v, nullptr, HashAlgo(algo));
       *h = r.a, *size = r.b;
     }
+<<<<<<< HEAD
   });
 }
 const char *nixsb_hashtext(Sb *c, const Hash *h, int64_t format, int64_t withAlgo, int64_t *len) { return c->keep(h->to_string(HashFormat(format), withAlgo), len); }
@@ -272,6 +342,27 @@ const SortedMap<composite::Text> *nixsb_input(Sb *c, const char *p, int64_t n, S
 }
 int64_t nixsb_ensure(Sb *c, const char *p, int64_t n) { return c->guard([&] { c->st->ensurePath(std::string_view(p, size_t(n))); }); }
 int64_t nixsb_closure(Sb *c, const SortedSet *in, SortedSet *out) { return c->guard([&] { *out = c->st->computeFSClosure(*in); }); }
+||||||| feaae5d
+  } else if (S_ISLNK(st.st_mode)) {
+    char buf[PATH_MAX + 1];
+    ssize_t n = readlink(from.c_str(), buf, PATH_MAX);
+    if (n < 0) throw Error(composite::cat("reading symlink '", from, "'"));
+    if (symlink(composite::Text(buf, size_t(n)).c_str(), to.c_str()) != 0)
+      throw Error(composite::cat("creating symlink '", to, "': ", strerror(errno)));
+  } else {
+    throw Error(composite::cat("file '", from, "' has an unsupported type"));
+  }
+  (void)top;
+=======
+  } else if (S_ISLNK(st.st_mode)) {
+    composite::Text tgt = nixsys::readLink(from);
+    if (tgt.empty()) throw Error(composite::cat("reading symlink '", from, "'"));
+    if (symlink(tgt.c_str(), to.c_str()) != 0) throw Error(composite::cat("creating symlink '", to, "': ", strerror(errno)));
+  } else {
+    throw Error(composite::cat("file '", from, "' has an unsupported type"));
+  }
+  (void)top;
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
 }
 
 int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args, composite::Text *out, const composite::Text *input,
@@ -282,18 +373,111 @@ int runProgram(std::string_view prog, const composite::MutableSeries<composite::
   return int(rc);
 }
 
+<<<<<<< HEAD
 composite::Text Store::addToStore(std::string_view name, std::string_view srcPath, FileIngestionMethod method, HashAlgo algo, const PathFilter &filter,
                                   const SortedSet &refs, composite::Maybe<Hash> expected) {
   Sb c(this, &filter);
   composite::Text dst;
   c.done(nixsb_add(&c, name.data(), name.size(), srcPath.data(), srcPath.size(), int64_t(method), int64_t(algo), bool(filter), &refs, expected ? &*expected : nullptr, &dst));
+||||||| feaae5d
+composite::Text Store::addToStore(std::string_view name, std::string_view srcPath, FileIngestionMethod method,
+                                 HashAlgo algo, const PathFilter &filter,
+                                 const SortedSet &refs, composite::Maybe<Hash> expected) {
+  Hash h;
+  if (method == FileIngestionMethod::NixArchive) h = hashPath(srcPath, filter, algo).a;
+  else if (method == FileIngestionMethod::Text) h = hashString(HashAlgo::SHA256, readFile(srcPath));
+  else h = hashFile(algo, srcPath);
+  if (expected && !(*expected == h))
+    throw Error(composite::cat("hash mismatch importing path '", srcPath, "';\n  specified: ",
+                               expected->to_string(HashFormat::SRI, true), "\n  got:       ",
+                               h.to_string(HashFormat::SRI, true)));
+  composite::Text dst = makeFixedOutputPath(settings.storeDir, name, method, h, refs);
+  if (settings.readOnly || isValidPath(dst)) return dst;
+  composite::Text real = toReal(dst);
+  createDirs(toReal(settings.storeDir));
+  if (pathExists(real)) deletePathRecursive(real);
+  if (method == FileIngestionMethod::NixArchive) copyRecursive(composite::Text(srcPath), real, filter);
+  else {
+    struct stat st;
+    stat(nixsys::CStr(srcPath), &st);
+    writeFile(real, readFile(srcPath), (st.st_mode & S_IXUSR) ? 0755 : 0644);
+  }
+  canonicalisePathMetaData(real);
+  PathInfo info;
+  info.path = dst.clone();
+  auto [nh, ns] = hashPath(real);
+  info.narHash = nh;
+  info.narSize = ns;
+  info.references = refs;
+  info.ca = composite::cat(method == FileIngestionMethod::NixArchive ? "fixed:r:" : method == FileIngestionMethod::Text ? "text:" : "fixed:",
+                           h.to_string(HashFormat::Nix32, true));
+  registerValidPath(info);
+=======
+composite::Text Store::addToStore(std::string_view name, std::string_view srcPath, FileIngestionMethod method,
+                                 HashAlgo algo, const PathFilter &filter,
+                                 const SortedSet &refs, composite::Maybe<Hash> expected) {
+  Hash h;
+  if (method == FileIngestionMethod::NixArchive) h = hashPath(srcPath, filter, algo).a;
+  else if (method == FileIngestionMethod::Text) h = hashString(HashAlgo::SHA256, readFile(srcPath));
+  else h = hashFile(algo, srcPath);
+  if (expected && !(*expected == h))
+    throw Error(composite::cat("hash mismatch importing path '", srcPath, "';\n  specified: ",
+                               expected->to_string(HashFormat::SRI, true), "\n  got:       ",
+                               h.to_string(HashFormat::SRI, true)));
+  composite::Text dst = makeFixedOutputPath(settings.storeDir, name, method, h, refs);
+  if (settings.readOnly || isValidPath(dst)) return dst;
+  composite::Text real = toReal(dst);
+  createDirs(toReal(settings.storeDir));
+  if (pathExists(real)) deletePathRecursive(real);
+  if (method == FileIngestionMethod::NixArchive) copyRecursive(composite::Text(srcPath), real, filter);
+  else {
+    struct stat st;
+    stat(nixsys::CStr(srcPath), &st);
+    writeFile(real, readFile(srcPath), (st.st_mode & S_IXUSR) ? 0755 : 0644);
+  }
+  canonicalisePathMetaData(real);
+  registerValidPath(infoOf(dst, real, refs, caOf(method, h)));
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   return dst;
 }
 
+<<<<<<< HEAD
 composite::Text Store::addTextToStore(std::string_view name, std::string_view text, const SortedSet &refs) {
   Sb c(this);
   composite::Text dst;
   c.done(nixsb_add(&c, name.data(), name.size(), text.data(), text.size(), 3, 0, 0, &refs, nullptr, &dst)); // 3: the text itself
+||||||| feaae5d
+composite::Text Store::addTextToStore(std::string_view name, std::string_view text,
+                                      const SortedSet &refs) {
+  Hash h = hashString(HashAlgo::SHA256, text);
+  composite::Text dst = makeTextPath(settings.storeDir, name, h, refs);
+  if (settings.readOnly || isValidPath(dst)) return dst;
+  createDirs(toReal(settings.storeDir));
+  composite::Text real = toReal(dst);
+  if (pathExists(real)) deletePathRecursive(real);
+  writeFile(real, text, 0644);
+  canonicalisePathMetaData(real);
+  PathInfo info;
+  info.path = dst.clone();
+  auto [nh, ns] = hashPath(real);
+  info.narHash = nh;
+  info.narSize = ns;
+  info.references = refs;
+  info.ca = composite::cat("text:", h.to_string(HashFormat::Nix32, true));
+  registerValidPath(info);
+=======
+composite::Text Store::addTextToStore(std::string_view name, std::string_view text,
+                                      const SortedSet &refs) {
+  Hash h = hashString(HashAlgo::SHA256, text);
+  composite::Text dst = makeTextPath(settings.storeDir, name, h, refs);
+  if (settings.readOnly || isValidPath(dst)) return dst;
+  createDirs(toReal(settings.storeDir));
+  composite::Text real = toReal(dst);
+  if (pathExists(real)) deletePathRecursive(real);
+  writeFile(real, text, 0644);
+  canonicalisePathMetaData(real);
+  registerValidPath(infoOf(dst, real, refs, caOf(FileIngestionMethod::Text, h)));
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   return dst;
 }
 //===----------------------------------------------------------------------===//
@@ -521,6 +705,7 @@ struct Walk {
   composite::MutableSeries<composite::MutableSeries<GWin>> got;
   bool dryRun = false;
   composite::MutableSeries<composite::Text> *deleted = nullptr;
+  uint64_t freed = 0; // the sweep's bytes, as Nix counts them (deletePathRecursive)
 };
 } // namespace
 extern "C" {
@@ -530,21 +715,21 @@ GWin *nixstore_walk_room(Walk *c, int64_t which, int64_t need) {
   if (c->room[which].size() < need) c->room[which].resize(size_t(need) * 2);
   return c->room[which].data();
 }
-/// which 0: the path's info's references, else a cached derivation's; 1: a derivation's valid outputs; 2: the info's references.
+/// which 0: the path's info's references, else a cached derivation's; 1: a derivation's valid outputs; 2: the info's references;
+/// 4: the path's deriver, where it is valid.
 const GWin *nixstore_walk_next(Walk *c, const char *p, int64_t n, int64_t which, int64_t *count) {
   std::string_view path(p, size_t(n));
   composite::MutableSeries<GWin> &w = c->got[c->got.append(composite::MutableSeries<GWin>())];
-  if (which == 3) { // gc_fast's first pass: a read that fails is count -1; the GC then keeps the rounds that read on demand
-    composite::Maybe<PathInfo> info;
-    try { info = c->st->queryPathInfo(path); } catch (...) { *count = -1; return nullptr; }
-    if (info) w = wins(c->sets[c->sets.append(composite::mv(info->references))]);
+  composite::Maybe<PathInfo> info; // which 3 (gc_fast's first pass): a read that fails is count -1, and the GC then keeps the rounds that read on demand
+  if (which != 1) try { info = c->st->queryPathInfo(path); } catch (...) { if (which != 3) throw; *count = -1; return nullptr; }
+  if (which == 4) {
+    if (info && !info->deriver.empty() && c->st->isValidPath(info->deriver)) w = wins(c->sets[c->sets.append(SortedSet::of(info->deriver))]);
   } else if (which == 1) {
-    try {
+    try { // a derivation that cannot be read has no outputs to walk
       for (auto &[name, o] : c->st->readDerivation(path).outputs)
         if (!o.path.empty() && c->st->isValidPath(o.path)) w.append({o.path.data(), int64_t(o.path.size())});
-    } catch (Error &) {
-    }
-  } else if (auto info = c->st->queryPathInfo(path)) {
+    } catch (Error &) {}
+  } else if (info) {
     w = wins(c->sets[c->sets.append(composite::mv(info->references))]);
   } else if (Store::DrvRecord *rec = which == 0 ? c->st->drvAt(path) : nullptr) {
     w = drvRefs(rec->drv);
@@ -554,14 +739,15 @@ const GWin *nixstore_walk_next(Walk *c, const char *p, int64_t n, int64_t which,
 }
 void nixstore_walk_gone(Walk *c, const char *p, int64_t n) {
   std::string_view path(p, size_t(n));
-  if (!c->dryRun) deletePathRecursive(c->st->toReal(path)), unlink(c->st->infoFile(path).c_str());
+  if (!c->dryRun) c->st->log(composite::cat("deleting '", path, "'")); // as Nix's deleteFromStore, before it deletes
+  if (!c->dryRun) deletePathRecursive(c->st->toReal(path), &c->freed), unlink(c->st->infoFile(path).c_str());
   c->deleted->append(composite::Text(path));
 }
 }
 
-SortedSet Store::computeFSClosure(const SortedSet &paths, bool includeOutputs) {
+SortedSet Store::computeFSClosure(const SortedSet &paths, bool includeOutputs, bool includeDerivers) {
   Walk c{this};
-  int64_t n = nixstore_ts_closure(&c, wins(paths).data(), paths.size(), includeOutputs);
+  int64_t n = nixstore_ts_closure(&c, wins(paths).data(), paths.size(), int64_t(includeOutputs) | int64_t(includeDerivers) << 1);
   SortedSet res;
   for (uint32_t i = 0; i < n; i++) res.rows.append(composite::Text(c.room[0][i].p, size_t(c.room[0][i].n)));
   return res;
@@ -571,29 +757,550 @@ SortedSet Store::computeFSClosure(const SortedSet &paths, bool includeOutputs) {
 // Building
 //===----------------------------------------------------------------------===//
 
+<<<<<<< HEAD
+||||||| feaae5d
+// The scan of an output's bytes for its references is BuilderOps.mlir's: the candidates' hash parts sorted once (refindex),
+// then each file's 32-digit nix32 windows bisected into them (refscan).  The walk and the reads stay here.
+extern "C" int64_t nixstore_ts_refindex(const GWin *w, int64_t n, int64_t *order);
+extern "C" int64_t nixstore_ts_refscan(const char *p, int64_t n, const GWin *w, const int64_t *order, int64_t nu, uint8_t *found);
+static SortedSet scanForReferences(const composite::Text &path, const SortedSet &candidates) {
+  composite::MutableSeries<composite::Text> hashes; // each candidate's hash part, in the candidates' order
+  for (auto &c : candidates) hashes.append(storePathHashPart(c));
+  composite::MutableSeries<GWin> w = wins(hashes);
+  composite::MutableSeries<int64_t> order(w.size());
+  composite::MutableSeries<uint8_t> found(w.size(), 0);
+  int64_t nu = nixstore_ts_refindex(w.data(), w.size(), order.data());
+  auto scan = [&](auto &self, const composite::Text &p) -> void { // a walk that calls itself: no std::function to hold it
+    struct stat st;
+    if (lstat(p.c_str(), &st) != 0) return;
+    composite::Text data;
+    if (S_ISREG(st.st_mode)) data = readFile(p);
+    else if (S_ISLNK(st.st_mode)) {
+      char buf[PATH_MAX + 1];
+      ssize_t n = readlink(p.c_str(), buf, PATH_MAX);
+      if (n > 0) data.assign(buf, n);
+    } else if (S_ISDIR(st.st_mode)) {
+      for (auto &n : dirNames(p)) self(self, p + "/" + n);
+      return;
+    }
+    nixstore_ts_refscan(data.data(), data.size(), w.data(), order.data(), nu, found.data());
+  };
+  scan(scan, path);
+  SortedSet refs; // the candidates are sorted, so the found ones are appended in order
+  for (uint32_t i = 0; i < found.size(); i++)
+    if (found[i]) refs.rows.append(candidates.rows[i].clone());
+  return refs;
+}
+=======
+// The scan of an output's bytes for its references is BuilderOps.mlir's: the candidates' hash parts sorted once (refindex),
+// then each file's 32-digit nix32 windows bisected into them (refscan).  The walk and the reads stay here.
+extern "C" int64_t nixstore_ts_refindex(const GWin *w, int64_t n, int64_t *order);
+extern "C" int64_t nixstore_ts_refscan(const char *p, int64_t n, const GWin *w, const int64_t *order, int64_t nu, uint8_t *found);
+static SortedSet scanForReferences(const composite::Text &path, const SortedSet &candidates) {
+  composite::MutableSeries<composite::Text> hashes; // each candidate's hash part, in the candidates' order
+  for (auto &c : candidates) hashes.append(storePathHashPart(c));
+  composite::MutableSeries<GWin> w = wins(hashes);
+  composite::MutableSeries<int64_t> order(w.size());
+  composite::MutableSeries<uint8_t> found(w.size(), 0);
+  int64_t nu = nixstore_ts_refindex(w.data(), w.size(), order.data());
+  auto scan = [&](auto &self, const composite::Text &p) -> void { // a walk that calls itself: no std::function to hold it
+    struct stat st;
+    if (lstat(p.c_str(), &st) != 0) return;
+    composite::Text data;
+    if (S_ISREG(st.st_mode)) data = readFile(p);
+    else if (S_ISLNK(st.st_mode)) data = nixsys::readLink(p);
+    else if (S_ISDIR(st.st_mode)) {
+      for (auto &n : dirNames(p)) self(self, p + "/" + n);
+      return;
+    }
+    nixstore_ts_refscan(data.data(), data.size(), w.data(), order.data(), nu, found.data());
+  };
+  scan(scan, path);
+  SortedSet refs; // the candidates are sorted, so the found ones are appended in order
+  for (uint32_t i = 0; i < found.size(); i++)
+    if (found[i]) refs.rows.append(candidates.rows[i].clone());
+  return refs;
+}
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
 
 void Store::ensurePath(std::string_view path) {
   if (isValidPath(path)) return;
   throw Error(composite::cat("path '", path, "' is not valid and cannot be substituted (no binary caches)"));
 }
 
-SortedMap<composite::Text> Store::buildDerivation(std::string_view drvPath) {
-  SortedSet visiting;
-  return realise(drvPath, visiting);
+SortedMap<composite::Text> Store::buildDerivation(std::string_view drvPath) { SortedSet visiting; return realise(drvPath, visiting); }
+
+void Store::buildPaths(const composite::MutableSeries<composite::Text> &drvs, bool dryRun) {
+  SortedSet will, seen; // Nix's queryMissing: a derivation with an output not valid is built, and so its inputs alike
+  auto need = [&](auto &self, std::string_view d) -> void {
+    if (!seen.insert(d)) return;
+    const Derivation &drv = readDerivation(d);
+    if (!composite::anyOf(drv.outputs.rows, [&](auto &r) { return !isValidPath(r.second.pathIn(settings.storeDir, drv.name, r.first)); })) return;
+    will.insert(d);
+    for (auto &[in, outs] : drv.inputDrvs) self(self, in);
+  };
+  for (auto &d : drvs) need(need, d);
+  composite::MutableSeries<composite::Text> order; // printMissing's (topoSortPaths reversed): depth first from each one in
+  SortedSet done;                                  // path order, a derivation after those of its inputs to be built
+  auto visit = [&](auto &self, const composite::Text &d) -> void {
+    if (!done.insert(d)) return;
+    for (auto &[in, outs] : readDerivation(d).inputDrvs) if (will.count(in)) self(self, in);
+    order.append(d.clone());
+  };
+  for (auto &d : will) visit(visit, d);
+  if (!order.empty() && !settings.quietMissing) log(order.size() == 1 ? composite::Text("this derivation will be built:") : composite::cat("these ", order.size(), " derivations will be built:"));
+  for (auto &d : order) if (!settings.quietMissing) log(composite::cat("  ", d));
+  if (!dryRun) for (auto &d : drvs) buildDerivation(d);
 }
 
 // realise is lowered/nixstore/StoreAdd.mlir's nixsb_realise; an input derivation is realised through this name (nixsb_input).
 SortedMap<composite::Text> Store::realise(std::string_view drvPath, SortedSet &visiting) {
   Sb c(this);
   SortedMap<composite::Text> outputs;
+<<<<<<< HEAD
   c.done(nixsb_realise(&c, drvPath.data(), drvPath.size(), &visiting, &outputs));
+||||||| feaae5d
+  for (auto &[name, o] : drv.outputs) {
+    if (o.kind == DerivationOutput::InputAddressed || o.kind == DerivationOutput::CAFixed)
+      outputs[name] = o.kind == DerivationOutput::CAFixed && o.path.empty()
+                          ? o.fixedPath(settings.storeDir, drv.name, name) : o.path.clone();
+    else
+      throw Error(composite::cat("cannot build derivation '", drvPath, "': content-addressed/impure outputs are not supported"));
+  }
+  bool allValid = true;
+  for (auto &[n, p] : outputs) allValid &= isValidPath(p);
+  if (allValid) {
+    visiting.erase(drvPath);
+    return outputs;
+  }
+  if (settings.readOnly) throw Error(composite::cat("cannot build '", drvPath, "' in read-only mode"));
+  if (!settings.realRoot.empty())
+    throw Error(composite::cat("cannot build '", drvPath, "': the store directory '", settings.storeDir,
+                               "' is not physically accessible (chroot store at '", settings.realRoot,
+                               "'); use --store-dir with a writable directory to build"));
+  for (auto &[inDrv, outs] : drv.inputDrvs) {
+    auto res = realise(inDrv, visiting);
+    for (auto &o : outs)
+      if (!res.count(o)) throw Error(composite::cat("derivation '", inDrv, "' does not have output '", o, "'"));
+  }
+  for (auto &src : drv.inputSrcs) ensurePath(src);
+
+  log(composite::cat("building '", drvPath, "'..."));
+  if (drv.builder == "builtin:fetchurl") builtinFetchurl(drv, outputs);
+  else runBuilder(drvPath, drv, outputs);
+
+  // Post-process outputs.
+  SortedSet candidates;
+  {
+    SortedSet inputs(drv.inputSrcs.begin(), drv.inputSrcs.end());
+    for (auto &[inDrv, outs] : drv.inputDrvs) {
+      Derivation d = readDerivation(inDrv);
+      for (auto &o : outs) {
+        auto &out = d.outputs.at(o);
+        inputs.insert(out.kind == DerivationOutput::CAFixed && out.path.empty()
+                          ? out.fixedPath(settings.storeDir, d.name, o) : out.path.clone());
+      }
+    }
+    candidates = computeFSClosure(inputs);
+    for (auto &[n, p] : outputs) candidates.insert(p);
+  }
+  for (auto &[name, path] : outputs) {
+    composite::Text real = toReal(path);
+    if (!pathExists(real))
+      throw Error(composite::cat("builder for '", drvPath, "' failed to produce output path for output '", name,
+                                 "' at '", path, "'"));
+    canonicalisePathMetaData(real);
+    auto &o = drv.outputs.at(name);
+    if (o.kind == DerivationOutput::CAFixed) {
+      Hash got = o.method == FileIngestionMethod::NixArchive ? hashPath(real, nullptr, o.hash.algo).a
+                                                             : hashFile(o.hash.algo, real);
+      if (!(got == o.hash)) {
+        deletePathRecursive(real);
+        throw Error(composite::cat("hash mismatch in fixed-output derivation '", drvPath, "':\n         specified: ",
+                                   o.hash.to_string(HashFormat::SRI, true), "\n            got:    ",
+                                   got.to_string(HashFormat::SRI, true)));
+      }
+    }
+    PathInfo info;
+    info.path = path.clone();
+    auto [nh, ns] = hashPath(real);
+    info.narHash = nh;
+    info.narSize = ns;
+    info.references = o.kind == DerivationOutput::CAFixed ? SortedSet{}
+                                                         : scanForReferences(real, candidates);
+    info.deriver = composite::Text(drvPath);
+    if (o.kind == DerivationOutput::CAFixed)
+      info.ca = composite::cat(o.method == FileIngestionMethod::NixArchive ? "fixed:r:" : "fixed:",
+                               o.hash.to_string(HashFormat::Nix32, true));
+    registerValidPath(info);
+  }
+  visiting.erase(drvPath);
+=======
+  for (auto &[name, o] : drv.outputs) {
+    if (o.kind != DerivationOutput::InputAddressed && o.kind != DerivationOutput::CAFixed)
+      throw Error(composite::cat("cannot build derivation '", drvPath, "': content-addressed/impure outputs are not supported"));
+    outputs[name] = o.pathIn(settings.storeDir, drv.name, name);
+  }
+  if (!composite::anyOf(outputs.rows, [&](auto &r) { return !isValidPath(r.second); })) return visiting.erase(drvPath), composite::mv(outputs);
+  if (settings.readOnly) throw Error(composite::cat("cannot build '", drvPath, "' in read-only mode"));
+#ifndef __linux__ // Linux builds into a chroot store as Nix does, its store mounted at the logical directory (enterStore)
+  if (!settings.realRoot.empty())
+    throw Error(composite::cat("cannot build '", drvPath, "': the store directory '", settings.storeDir,
+                               "' is not physically accessible (chroot store at '", settings.realRoot,
+                               "'); use --store-dir with a writable directory to build"));
+#endif
+  for (auto &[inDrv, outs] : drv.inputDrvs) {
+    SortedMap<composite::Text> res;
+    try { res = realise(inDrv, visiting); } catch (BuildError &e) { e.more.append(cannotBuild(drvPath, outputs, "1 dependency failed")); throw; }
+    for (auto &o : outs)
+      if (!res.count(o)) throw Error(composite::cat("derivation '", inDrv, "' does not have output '", o, "'"));
+  }
+  for (auto &src : drv.inputSrcs) ensurePath(src);
+
+  log(composite::cat("building '", drvPath, "'..."));
+  if (drv.builder == "builtin:fetchurl") builtinFetchurl(drv, outputs);
+  else runBuilder(drvPath, drv, outputs);
+
+  // Post-process outputs.
+  SortedSet candidates;
+  {
+    SortedSet inputs(drv.inputSrcs.begin(), drv.inputSrcs.end());
+    for (auto &[inDrv, outs] : drv.inputDrvs) {
+      const Derivation &d = readDerivation(inDrv);
+      for (auto &o : outs) inputs.insert(d.outputs.at(o).pathIn(settings.storeDir, d.name, o));
+    }
+    candidates = computeFSClosure(inputs);
+    for (auto &[n, p] : outputs) candidates.insert(p);
+  }
+  for (auto &[name, path] : outputs) {
+    composite::Text real = toReal(path);
+    if (!pathExists(real)) // Nix's own place for it: its chroot under the store, when the store is a chroot store
+      throw Error(composite::cat("builder for '", drvPath, "' failed to produce output path for output '", name, "' at \"",
+                                 settings.realRoot.empty() ? path.clone() : composite::cat(settings.realRoot, drvPath, ".chroot/root", path), "\""));
+    canonicalisePathMetaData(real);
+    auto &o = drv.outputs.at(name);
+    if (o.kind == DerivationOutput::CAFixed) {
+      Hash got = o.method == FileIngestionMethod::NixArchive ? hashPath(real, nullptr, o.hash.algo).a
+                                                             : hashFile(o.hash.algo, real);
+      if (!(got == o.hash)) {
+        deletePathRecursive(real);
+        throw Error(composite::cat("hash mismatch in fixed-output derivation '", drvPath, "':\n         specified: ",
+                                   o.hash.to_string(HashFormat::SRI, true), "\n            got:    ",
+                                   got.to_string(HashFormat::SRI, true)));
+      }
+    }
+    bool fixed = o.kind == DerivationOutput::CAFixed;
+    PathInfo info = infoOf(path, real, fixed ? SortedSet{} : scanForReferences(real, candidates), fixed ? caOf(o.method, o.hash) : composite::Text());
+    info.deriver = composite::Text(drvPath), info.ultimate = true; // built here: trusted as Nix's ultimate paths are
+    registerValidPath(info);
+  }
+  visiting.erase(drvPath);
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   return outputs;
 }
 
+<<<<<<< HEAD
+||||||| feaae5d
+
+extern "C" int64_t nixstore_ts_cstrs(composite::Text *t, const void *rows, int64_t n, int64_t pairs, char **ptrs);
+void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
+                       const SortedMap<composite::Text> &outputs) {
+  const char *tmp = getenv("TMPDIR");
+  composite::Text tmpBase = tmp && *tmp ? tmp : "/tmp";
+  composite::Text tmpl = tmpBase + "/nix-build-" + drv.name + "-XXXXXX";
+  composite::MutableSeries<char> buf;
+  for (char ch : tmpl) buf.append(ch);
+  buf.append('\0');
+  if (!mkdtemp(buf.data())) throw Error(composite::cat("creating build directory: ", strerror(errno)));
+  composite::Text top = buf.data();
+
+  SortedMap<composite::Text> env;
+  env["PATH"] = "/path-not-set";
+  env["HOME"] = "/homeless-shelter";
+  env["NIX_STORE"] = settings.storeDir.clone();
+  env["NIX_BUILD_CORES"] = composite::str(settings.cores);
+  env["NIX_BUILD_TOP"] = top.clone();
+  env["TMPDIR"] = top.clone();
+  env["TEMPDIR"] = top.clone();
+  env["TMP"] = top.clone();
+  env["TEMP"] = top.clone();
+  env["PWD"] = top.clone();
+  env["NIX_LOG_FD"] = "2";
+  env["TERM"] = "xterm-256color";
+  // In a chroot on a Mac with SIP on, dyld has no shared cache in the shared region (the kernel maps only SIP-protected
+  // cache files, and a chroot's is a copy), so each process maps the copy itself, which DYLD_SHARED_REGION=private asks
+  // for (utils/mlnixos-darwin/mlnixos-chroot.c).  A builder without it could not load libSystem.
+  if (const char *dsr = getenv("DYLD_SHARED_REGION")) env["DYLD_SHARED_REGION"] = dsr;
+  bool fixed = drv.isFixed();
+  if (fixed) {
+    auto it = drv.env.find("impureEnvVars");
+    if (it != drv.env.end()) {
+      composite::eachWord(it->second.data(), uint32_t(it->second.size()), [&](const char *p, uint32_t n) {
+        composite::Text v(p, n);
+        if (const char *val = getenv(v.c_str())) env[v] = val;
+      });
+    }
+  }
+  // Output placeholders (builtins.placeholder) are rewritten to the real
+  // output paths in the environment, arguments and structured attributes.
+  SortedMap<composite::Text> rewrites;
+  for (auto &[n, p] : outputs) rewrites[hashPlaceholder(n)] = p.clone();
+  for (auto &[k, v] : drv.env) env[k] = rewritePlaceholders(v, rewrites);
+  if (drv.structuredAttrs) {
+    auto [json, sh] = structuredAttrsFiles(*drv.structuredAttrs, outputs, rewrites);
+    writeFile(top + "/.attrs.json", json);
+    writeFile(top + "/.attrs.sh", sh);
+    env["NIX_ATTRS_JSON_FILE"] = top + "/.attrs.json";
+    env["NIX_ATTRS_SH_FILE"] = top + "/.attrs.sh";
+  }
+
+  composite::MutableSeries<composite::Text> args; // argv: the builder's base name, then the arguments, rewritten
+  args.append(baseNameOf(drv.builder));
+  for (auto &a : drv.args) args.append(rewritePlaceholders(a, rewrites));
+  composite::Text envBlock, argBlock; // the strings, `k=v` and the arguments, each NUL-ended in one room (BuilderOps.mlir)
+  composite::MutableSeries<char *> envp(env.size() + 1), argv(args.size() + 1);
+  nixstore_ts_cstrs(&envBlock, env.rows.data(), env.size(), 1, envp.data());
+  nixstore_ts_cstrs(&argBlock, args.data(), args.size(), 0, argv.data());
+
+  pid_t pid = fork();
+  if (pid < 0) throw Error("fork failed");
+  if (pid == 0) {
+    if (chdir(top.c_str()) != 0) _exit(127);
+    int nul = open("/dev/null", O_RDONLY);
+    dup2(nul, 0);
+    dup2(2, 1);
+    setsid();
+    execve(drv.builder.c_str(), argv.data(), envp.data());
+    fprintf(stderr, "error: executing '%s': %s\n", drv.builder.c_str(), strerror(errno));
+    _exit(127);
+  }
+  int status;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (!ok) {
+    for (auto &[n, p] : outputs)
+      if (pathExists(toReal(p))) deletePathRecursive(toReal(p));
+    composite::Text why = WIFEXITED(status) ? composite::cat("failed with exit code ", WEXITSTATUS(status))
+                                            : composite::cat("was killed by signal ", WTERMSIG(status));
+    if (settings.keepFailed) log(composite::cat("note: keeping build directory '", top, "'"));
+    else deletePathRecursive(top);
+    throw Error(composite::cat("builder for '", drvPath, "' ", why));
+  }
+  deletePathRecursive(top);
+}
+
+void Store::builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs) {
+  auto get = [&](std::string_view k) {
+    auto it = drv.env.find(k);
+    return it == drv.env.end() ? std::string_view() : std::string_view(it->second);
+  };
+  composite::Text url(get("url"));
+  if (url.empty()) {
+    std::string_view urls = get("urls");
+    composite::eachWord(urls.data(), uint32_t(urls.size()), [&](const char *p, uint32_t n) { // the first
+      if (url.empty()) url.assign(p, n);
+    });
+  }
+  if (url.empty()) throw Error("builtin:fetchurl: no URL specified");
+  const composite::Text &out = outputs.at("out");
+  composite::Text real = toReal(out);
+  createDirs(toReal(settings.storeDir));
+  composite::Text tmp = real + ".tmp";
+  composite::Text curlOut;
+  int rc = runProgram("curl", {"-fsSL", "--retry", "3", "-o", tmp.clone(), url.clone()}, &curlOut);
+  if (rc != 0) {
+    unlink(tmp.c_str());
+    throw Error(composite::cat("unable to download '", url, "': curl exited with code ", rc));
+  }
+  if (get("unpack") == "1") {
+    composite::Text nar = readFile(tmp);
+    unlink(tmp.c_str());
+    restorePath(real, nar);
+  } else {
+    rename(tmp.c_str(), real.c_str());
+    if (get("executable") == "1") chmod(real.c_str(), 0755);
+  }
+}
+
+=======
+
+extern "C" int64_t nixstore_ts_cstrs(composite::Text *t, const void *rows, int64_t n, int64_t pairs, char **ptrs);
+void Store::runBuilder(std::string_view drvPath, const Derivation &drv,
+                       const SortedMap<composite::Text> &outputs) {
+  // the build directory: Nix 2.35's (its build-dir default, /nix/var/nix/builds/nix-PID-N) for a store at /nix/store where
+  // that can be made, else a temporary directory
+  static uint32_t serial = uint32_t(nixsys::monotonicNs());
+  composite::Text top;
+  if (settings.realRoot.empty() && settings.storeDir == "/nix/store") try {
+      createDirs("/nix/var/nix/builds");
+      for (int i = 0; i < 100 && top.empty(); i++)
+        if (composite::Text t = composite::cat("/nix/var/nix/builds/nix-", getpid(), "-", serial++); mkdir(t.c_str(), 0700) == 0) top = composite::mv(t);
+    } catch (Error &) {}
+  if (top.empty()) top = nixsys::tempDir(composite::cat("nix-build-", drv.name).c_str());
+  if (top.empty()) throw Error(composite::cat("creating build directory: ", strerror(errno)));
+
+  SortedMap<composite::Text> env;
+  env["PATH"] = "/path-not-set";
+  env["HOME"] = "/homeless-shelter";
+  env["NIX_STORE"] = settings.storeDir.clone();
+  env["NIX_BUILD_CORES"] = composite::str(settings.cores);
+  env["NIX_BUILD_TOP"] = top.clone();
+  env["TMPDIR"] = top.clone();
+  env["TEMPDIR"] = top.clone();
+  env["TMP"] = top.clone();
+  env["TEMP"] = top.clone();
+  env["PWD"] = top.clone();
+  env["NIX_LOG_FD"] = "2";
+  env["TERM"] = "xterm-256color";
+  // In a chroot on a Mac with SIP on, dyld has no shared cache in the shared region (the kernel maps only SIP-protected
+  // cache files, and a chroot's is a copy), so each process maps the copy itself, which DYLD_SHARED_REGION=private asks
+  // for (utils/mlnixos-darwin/mlnixos-chroot.c).  A builder without it could not load libSystem.
+  if (const char *dsr = getenv("DYLD_SHARED_REGION")) env["DYLD_SHARED_REGION"] = dsr;
+  bool fixed = drv.isFixed();
+  if (fixed) {
+    auto it = drv.env.find("impureEnvVars");
+    if (it != drv.env.end()) {
+      composite::eachWord(it->second.data(), uint32_t(it->second.size()), [&](const char *p, uint32_t n) {
+        composite::Text v(p, n);
+        if (const char *val = getenv(v.c_str())) env[v] = val;
+      });
+    }
+  }
+  // Output placeholders (builtins.placeholder) are rewritten to the real
+  // output paths in the environment, arguments and structured attributes.
+  SortedMap<composite::Text> rewrites;
+  for (auto &[n, p] : outputs) rewrites[hashPlaceholder(n)] = p.clone();
+  if (!drv.structuredAttrs) for (auto &[k, v] : drv.env) env[k] = rewritePlaceholders(v, rewrites); // (else .attrs.*, Nix's initEnv)
+  if (drv.structuredAttrs) {
+    auto [json, sh] = structuredAttrsFiles(*drv.structuredAttrs, outputs, rewrites);
+    writeFile(top + "/.attrs.json", json);
+    writeFile(top + "/.attrs.sh", sh);
+    env["NIX_ATTRS_JSON_FILE"] = top + "/.attrs.json";
+    env["NIX_ATTRS_SH_FILE"] = top + "/.attrs.sh";
+  }
+
+  // argv: the builder's base name, then the arguments, rewritten.  builtin:buildenv (Nix's user environment builder) is
+  // mlnix's own, cli.nix's: this program run as `nix __buildenv` with the derivation's environment
+  bool own = drv.builder == "builtin:buildenv";
+  composite::Text prog = own ? nixsys::executablePath() : drv.builder.clone();
+  composite::MutableSeries<composite::Text> args;
+  args.append(own ? composite::Text("nix") : baseNameOf(drv.builder));
+  if (own) args.append(composite::Text("__buildenv"));
+  for (auto &a : drv.args) args.append(rewritePlaceholders(a, rewrites));
+  composite::Text envBlock, argBlock; // the strings, `k=v` and the arguments, each NUL-ended in one room (BuilderOps.mlir)
+  composite::MutableSeries<char *> envp(env.size() + 1), argv(args.size() + 1);
+  nixstore_ts_cstrs(&envBlock, env.rows.data(), env.size(), 1, envp.data());
+  nixstore_ts_cstrs(&argBlock, args.data(), args.size(), 0, argv.data());
+
+  int pipeFds[2]; // the builder's stdout and stderr, read here: passed on to stderr, its last 25 lines kept for the report
+  if (pipe(pipeFds) != 0) throw Error("creating a pipe for the builder's log failed");
+  pid_t pid = fork();
+  if (pid < 0) throw Error("fork failed");
+  if (pid == 0) {
+#ifdef __linux__
+    if (!settings.realRoot.empty() && !enterStore(settings.realRoot + settings.storeDir, settings.storeDir))
+      fprintf(stderr, "error: cannot see the chroot store '%s' at '%s' (a user and mount namespace): %s\n", settings.realRoot.c_str(), settings.storeDir.c_str(), strerror(errno)), _exit(127);
+#endif
+    if (chdir(top.c_str()) != 0) _exit(127);
+    dup2(open("/dev/null", O_RDONLY), 0); // nothing to read; its output and errors into the pipe
+    dup2(pipeFds[1], 1), dup2(pipeFds[1], 2), close(pipeFds[0]), close(pipeFds[1]);
+    setsid(), umask(0022); // as Nix's builder: a session of its own, a predictable umask (outputs not group-writable)
+    execve(prog.c_str(), argv.data(), envp.data());
+    fprintf(stderr, "error: executing '%s': %s\n", drv.builder.c_str(), strerror(errno));
+    _exit(127);
+  }
+  close(pipeFds[1]);
+  composite::Text logged, logPath = logFile(drvPath); // what the builder wrote: passed on as it comes, kept whole in its log
+  createDirs(dirOf(logPath));                         // file (Nix's place, uncompressed), its last MiB for the report's tail
+  int logFd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  char chunk[4096];
+  for (ssize_t n; (n = read(pipeFds[0], chunk, sizeof chunk)) != 0;) {
+    if (n < 0) { if (errno == EINTR) continue; break; }
+    if (!settings.quietBuilds) nixsys::toStderr(chunk, size_t(n)); // nix-build's (the nix command shows the tail at a failure)
+    if (logFd >= 0 && write(logFd, chunk, size_t(n)) != n) close(logFd), logFd = -1;
+    logged.put(std::string_view(chunk, size_t(n)));
+    if (logged.size() > (1u << 20)) logged = composite::Text(logged.substr(logged.size() - (1u << 19)));
+  }
+  close(pipeFds[0]);
+  if (logFd >= 0) close(logFd);
+  int status;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (!ok) {
+    for (auto &[n, p] : outputs)
+      if (pathExists(toReal(p))) deletePathRecursive(toReal(p));
+    if (settings.keepFailed) log(composite::cat("note: keeping build directory '", top, "'"));
+    else deletePathRecursive(top);
+    if (!WIFEXITED(status)) throw Error(composite::cat("builder for '", drvPath, "' was killed by signal ", WTERMSIG(status)));
+    BuildError e(cannotBuild(drvPath, outputs, composite::cat("builder failed with exit code ", WEXITSTATUS(status))));
+    composite::MutableSeries<composite::Text> lines; // Nix's "Last N log lines": up to 25, a last line without its newline too
+    composite::eachLine(logged.data(), uint32_t(logged.size()), [&](const char *p, uint32_t n) { lines.append(composite::Text(p, n)); });
+    for (size_t i = lines.size() > 25 ? lines.size() - 25 : 0; i < lines.size(); i++) e.log.append(composite::mv(lines[i]));
+    e.drvPath = composite::Text(drvPath);
+    throw e;
+  }
+  deletePathRecursive(top);
+}
+
+void Store::builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs) {
+  auto get = [&](std::string_view k) {
+    auto it = drv.env.find(k);
+    return it == drv.env.end() ? std::string_view() : std::string_view(it->second);
+  };
+  composite::Text url(get("url"));
+  if (url.empty()) {
+    std::string_view urls = get("urls");
+    composite::eachWord(urls.data(), uint32_t(urls.size()), [&](const char *p, uint32_t n) { // the first
+      if (url.empty()) url.assign(p, n);
+    });
+  }
+  if (url.empty()) throw Error("builtin:fetchurl: no URL specified");
+  const composite::Text &out = outputs.at("out");
+  composite::Text real = toReal(out);
+  createDirs(toReal(settings.storeDir));
+  composite::Text tmp = real + ".tmp";
+  download(url, tmp);
+  if (get("unpack") == "1") {
+    composite::Text nar = readFile(tmp);
+    unlink(tmp.c_str());
+    restorePath(real, nar);
+  } else {
+    rename(tmp.c_str(), real.c_str());
+    if (get("executable") == "1") chmod(real.c_str(), 0755);
+  }
+}
+
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
 void Store::addPermRoot(std::string_view storePath, std::string_view link) {
+<<<<<<< HEAD
   Sb c(this);
   c.done(nixsb_root(&c, storePath.data(), storePath.size(), link.data(), link.size()));
+||||||| feaae5d
+  nixsys::CStr linkC(link);
+  unlink(linkC);
+  if (symlink(toReal(storePath).c_str(), linkC) != 0)
+    throw Error(composite::cat("creating symlink '", link, "': ", strerror(errno)));
+  composite::Text rootDir = settings.stateDir + "/gcroots/auto";
+  createDirs(rootDir);
+  composite::Text abs = link.starts_with('/') ? composite::Text(link) : composite::cat(nixsys::cwd(), "/", link);
+  composite::Text rootLink = rootDir + "/" + hashString(HashAlgo::SHA256, abs).to_string(HashFormat::Nix32, false).substr(0, 32);
+  unlink(rootLink.c_str());
+  symlink(abs.c_str(), rootLink.c_str());
+=======
+  nixsys::CStr linkC(link);
+  unlink(linkC);
+  if (symlink(nixsys::CStr(storePath), linkC) != 0) // the store path itself, as Nix links it (a chroot store's too)
+    throw Error(composite::cat("creating symlink '", link, "': ", strerror(errno)));
+  composite::Text rootDir = settings.stateDir + "/gcroots/auto";
+  createDirs(rootDir);
+  composite::Text abs = link.starts_with('/') ? composite::Text(link) : composite::cat(nixsys::cwd(), "/", link);
+  composite::Text rootLink = rootDir + "/" + hashString(HashAlgo::SHA256, abs).to_string(HashFormat::Nix32, false).substr(0, 32);
+  unlink(rootLink.c_str());
+  symlink(abs.c_str(), rootLink.c_str());
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
 }
+<<<<<<< HEAD
 bool Store::deletePath(std::string_view path) {
   if (!queryReferrers(path).empty()) return false;
   deletePathRecursive(toReal(path));
@@ -604,10 +1311,81 @@ bool Store::deletePath(std::string_view path) {
 bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted) {
   SortedSet roots; // the store paths the links under <stateDir>/gcroots lead to (StoreWalks.mlir)
   nixsb_roots(&settings, &roots);
+||||||| feaae5d
+
+bool Store::deletePath(std::string_view path) {
+  if (!queryReferrers(path).empty()) return false;
+  deletePathRecursive(toReal(path));
+  nixsi_unlink(infoFile(path).c_str());
+  return true;
+}
+
+bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted) {
+  SortedSet roots;
+  auto scanRoots = [&](auto &self, const composite::Text &dir) -> void {
+    for (auto &n : dirNames(dir)) {
+      composite::Text p = dir + "/" + n;
+      struct stat st;
+      if (lstat(p.c_str(), &st) != 0) continue;
+      if (S_ISDIR(st.st_mode)) { self(self, p); continue; }
+      if (!S_ISLNK(st.st_mode)) continue;
+      char buf[PATH_MAX + 1];
+      ssize_t len = readlink(p.c_str(), buf, PATH_MAX);
+      if (len <= 0) continue;
+      composite::Text target(buf, size_t(len));
+      // Indirect root: a symlink to a symlink into the store.
+      char buf2[PATH_MAX + 1];
+      ssize_t len2 = readlink(target.c_str(), buf2, PATH_MAX);
+      if (len2 > 0) target.assign(buf2, len2);
+      const composite::Text &real = settings.realRoot;
+      if (!real.empty() && target.rfind(real, 0) == 0) target = composite::Text(target.substr(real.size()));
+      if (isInStore(settings.storeDir, target)) roots.insert(toStorePath(settings.storeDir, target));
+      else if (len2 <= 0 && !pathExists(target)) unlink(p.c_str());
+    }
+  };
+  scanRoots(scanRoots, settings.stateDir + "/gcroots");
+=======
+
+/// Nix's collectGarbage: the roots' closure is live (derivers kept, outputs not: Nix's defaults); with `only` the
+/// sweep is gcDeleteSpecific's, those paths alone, each refused unless dead ("still alive"), else every dead path.
+bool Store::collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted, uint64_t *freed, const SortedSet *only) {
+  SortedSet roots;
+  auto scanRoots = [&](auto &self, const composite::Text &dir) -> void {
+    for (auto &n : dirNames(dir)) {
+      composite::Text p = dir + "/" + n;
+      struct stat st;
+      if (lstat(p.c_str(), &st) != 0) continue;
+      if (S_ISDIR(st.st_mode)) { self(self, p); continue; }
+      if (!S_ISLNK(st.st_mode)) continue;
+      composite::Text target = nixsys::readLink(p), t2 = target.empty() ? composite::Text() : nixsys::readLink(target);
+      if (target.empty()) continue;
+      bool indirect = !t2.empty(); // a link to a link into the store
+      if (indirect) target = composite::mv(t2);
+      if (target = toLogical(target); isInStore(settings.storeDir, target)) roots.insert(toStorePath(settings.storeDir, target));
+      else if (!indirect && !pathExists(target)) unlink(p.c_str());
+    }
+  };
+  scanRoots(scanRoots, settings.stateDir + "/gcroots");
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   composite::MutableSeries<composite::Text> valid = allValidPaths(); // before the closure: the list makes the index hold the directory, and the closure's infos are read from it
-  SortedSet live = computeFSClosure(roots, true);
+  // Live: the roots' closure with Nix's defaults, gc-keep-derivations (a live path's deriver is live) and not gc-keep-outputs.
+  SortedSet live = computeFSClosure(roots, false, true);
   Walk g{this, {}, {}, {}, dryRun, &deleted};
-  nixstore_ts_gc(&g, wins(valid).data(), valid.size(), wins(live).data(), live.size());
+  if (!only) nixstore_ts_gc(&g, wins(valid).data(), valid.size(), wins(live).data(), live.size());
+  for (auto &p : only ? *only : SortedSet()) { // Nix's deleteReferrersClosure: p goes with the paths that refer to it,
+    SortedSet group, gone(deleted.begin(), deleted.end()); // all named and none live, or not at all (a derivation's
+    bool ok = true;                                         // outputs are not its referrers: they stay)
+    auto visit = [&](auto &self, const composite::Text &q) -> void {
+      if (!ok || group.count(q) || gone.count(q)) return;
+      if (live.count(q) || !only->count(q)) { ok = false; return; }
+      group.insert(q.clone());
+      if (isValidPath(q)) for (auto &r : queryReferrers(q)) self(self, r);
+    };
+    visit(visit, p);
+    if (!ok) throw Error(composite::cat("Cannot delete path '", p, "' since it is still alive. To find out why, use: nix-store --query --roots and nix-store --query --referrers"));
+    nixstore_ts_gc(&g, wins(group).data(), group.size(), nullptr, 0); // the group's deletions in referrer-safe order
+  }
+  if (freed) *freed = g.freed;
   return true;
 }
 

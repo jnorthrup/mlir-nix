@@ -31,11 +31,23 @@ let
     nix = { type = "github"; owner = "NixOS"; repo = "nix"; };
   };
 
+  # The user registry (Nix's ~/.config/nix/registry.json, version 2) ahead of the defaults above: an indirect
+  # reference whose id (and ref or rev, where the entry names one) an entry's `from` matches takes the entry's `to`
+  # (its ref and rev kept where the entry has none), as libfetchers' lookupInRegistries; read only when one is needed.
+  userEntries = let
+      x = builtins.getEnv "XDG_CONFIG_HOME";
+      f = "${if x != "" then x else "${builtins.getEnv "HOME"}/.config"}/nix/registry.json";
+      e = if pathExists f then (fromJSON (readFile f)).flakes or null else null; # null once its last entry is removed
+    in if e == null then [ ] else e;
+  fromEntry = a: let e = builtins.filter (e: (e.from.type or "") == "indirect" && (e.from.id or null) == a.id
+      && (!(e.from ? ref) || (a.ref or null) == e.from.ref) && (!(e.from ? rev) || (a.rev or null) == e.from.rev)) userEntries; in
+    if e == [ ] then null else (head e).to // removeAttrs a ([ "id" "type" ] ++ (if (head e).from ? ref then [ "ref" ] else [ ]) ++ (if (head e).from ? rev then [ "rev" ] else [ ]));
   # A flake reference, string or attributes, as attributes with the registry applied.
   normalize = ref:
     let a = if isString ref then builtins.parseFlakeRef ref else ref; in
     if (a.type or "") == "indirect"
-    then (registry.${a.id} or (throw "cannot find flake '${a.id}' in the flake registries")) // removeAttrs a [ "id" "type" ]
+    then (let u = fromEntry a; in if u != null then normalize u
+      else (registry.${a.id} or (throw "cannot find flake 'flake:${a.id}' in the flake registries")) // removeAttrs a [ "id" "type" ])
     else a;
 
   # Days since 1970-01-01 to civil date (Hinnant), for lastModifiedDate.
@@ -67,6 +79,11 @@ let
 
   withHash = a: if a ? narHash then { sha256 = a.narHash; } else { };
   opt = cond: set: if cond then set else { };
+  # Nix's dumpPathAndGetMtime: the newest modification time over every entry of a tree, as its dump lstat()s them
+  newestMtime = p:
+    let s = builtins.fsLstat p; in
+    if s.type != "directory" then s.mtime
+    else builtins.foldl' (m: n: let x = newestMtime "${p}/${n}"; in if x > m then x else m) s.mtime (attrNames (builtins.readDir p));
 
   # fetchTree: the source tree of a reference, with what is known of it (rev, narHash, dates).
   fetchTree = args:
@@ -85,7 +102,9 @@ let
             // opt (a ? submodules) { inherit (a) submodules; }); in
           g
         else if t == "path" then
-          { outPath = builtins.path { path = a.path; name = "source"; }; }
+          let out = builtins.path { path = a.path; name = "source"; }; in
+          { outPath = out; narHash = builtins.fsNarHash { path = toString a.path; algo = "sha256"; }; }
+          // opt (!(a ? lastModified)) { lastModified = newestMtime (toString a.path); }
         else throw "unsupported flake input type '${t}'";
       rev = fetched.rev or a.rev or null;
       lastModified = fetched.lastModified or a.lastModified or null;
@@ -134,15 +153,19 @@ let
     else if pathExists flakeFile then lockless sourceInfo outPath
     else throw "path '${toString outPath}' does not contain a 'flake.nix', searching up";
 
-  # No lock file: fetch each declared input at its reference, unpinned (what `nix` does with --no-write-lock-file).
+  # No lock file: fetch each declared input at its reference, unpinned (what `nix` does with --no-write-lock-file); an
+  # input that follows another ("dep/sub") is that one, found from this flake's inputs.
   lockless = sourceInfo: outPath:
     let
       flake = import (outPath + "/flake.nix");
-      inputs = mapAttrs
+      fetched = mapAttrs
         (_: spec:
           let a = normalize (inputRef spec); src = fetchTree a; in
           if spec.flake or true then callFlake src (a.dir or "") else src)
-        (flake.inputs or { });
+        (builtins.removeAttrs (flake.inputs or { }) (builtins.filter (n: flake.inputs.${n} ? follows) (attrNames (flake.inputs or { }))));
+      inputs = mapAttrs (n: spec: if spec ? follows
+        then builtins.foldl' (v: id: v.inputs.${id}) { inputs = fetched; } (builtins.filter (c: builtins.isString c && c != "") (builtins.split "/" spec.follows))
+        else fetched.${n}) (flake.inputs or { });
       outputs = flake.outputs (inputs // { self = result; });
       result = outputs // sourceInfo // { inherit inputs outputs sourceInfo; _type = "flake"; };
     in

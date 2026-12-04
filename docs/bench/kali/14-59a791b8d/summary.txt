@@ -1,0 +1,12 @@
+03:46:23 build rc=0, error lines: 0
+03:46:42 lang eager (rc=0): TOTAL        semantic  488/488   exact  488/488
+03:47:01 lang demand (rc=0): TOTAL        semantic  488/488   exact  488/488
+03:47:10 mlir tests (rc=0): mlir tests: 61 passed, 0 failed, 7 run lines skipped (cse-dynamic-ops, lean-checkers, vampire)
+03:47:10 primops (rc=0): primops: 121 registered, 121 declared
+03:47:18 difftest eager (rc=0): 74/74 identical to Nix 2.35.4;73/74 identical to Lix 2.91.3;
+03:47:25 difftest demand (rc=0): 74/74 identical to Nix 2.35.4;73/74 identical to Lix 2.91.3;
+03:47:25 bench nixos-toplevel
+03:48:54 nixos-toplevel rc=0
+03:48:54 bench nixpkgs-73
+03:50:16 nixpkgs-73 rc=0
+03:50:16 done

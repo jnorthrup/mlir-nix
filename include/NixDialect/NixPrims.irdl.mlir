@@ -1037,7 +1037,62 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.operands(a0: %o0)
     irdl.results(r: %r)
   }
-  irdl.operation @fs_read_link attributes {nix.key = "fsReadLink", nix.fx = "store"} {
+  irdl.operation @fs_lstat attributes {nix.key = "fsLstat", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @fs_nar_hash attributes {nix.key = "fsNarHash", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @store_prefetch attributes {nix.key = "storePrefetch", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @store_add_tree attributes {nix.key = "storeAddTree", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @utc_offset attributes {nix.key = "utcOffset", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @store_info attributes {nix.key = "storeInfo", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"
     %t = irdl.base "!trikeshed.series2"
@@ -1081,6 +1136,17 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.operands(a0: %o0)
     irdl.results(r: %r)
   }
+  irdl.operation @proc_environ attributes {nix.key = "procEnviron", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
   irdl.operation @proc_exec attributes {nix.key = "procExec", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"
@@ -1103,7 +1169,7 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.operands(a0: %o0)
     irdl.results(r: %r)
   }
-  irdl.operation @store_valid attributes {nix.key = "storeValid", nix.fx = "store"} {
+  irdl.operation @store_import_nar attributes {nix.key = "storeImportNar", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"
     %t = irdl.base "!trikeshed.series2"
@@ -1114,7 +1180,18 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.operands(a0: %o0)
     irdl.results(r: %r)
   }
-  irdl.operation @store_import_nar attributes {nix.key = "storeImportNar", nix.fx = "store"} {
+  irdl.operation @store_add_signatures attributes {nix.key = "storeAddSignatures", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @crypto_sign attributes {nix.key = "cryptoSign", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"
     %t = irdl.base "!trikeshed.series2"
@@ -1137,6 +1214,17 @@ irdl.dialect @nixstore attributes {nix.summary = "Store writes: derivations, fet
     irdl.results(r: %r)
   }
   irdl.operation @store_derivation attributes {nix.key = "storeDerivation", nix.fx = "store"} {
+    %n = irdl.base "!nix.value"
+    %s = irdl.base "!trikeshed.series"
+    %t = irdl.base "!trikeshed.series2"
+    %j = irdl.base "!trikeshed.join"
+    %f = irdl.base "!builtin.function"
+    %o0 = irdl.any_of(%n, %s, %t, %j, %f)
+    %r = irdl.any_of(%n, %s, %t, %j, %f)
+    irdl.operands(a0: %o0)
+    irdl.results(r: %r)
+  }
+  irdl.operation @store_env_derivation attributes {nix.key = "storeEnvDerivation", nix.fx = "store"} {
     %n = irdl.base "!nix.value"
     %s = irdl.base "!trikeshed.series"
     %t = irdl.base "!trikeshed.series2"

@@ -34,7 +34,7 @@ func.func private @rows_desc(%p: !llvm.ptr, %n: i64) -> !d {
   return %f : !d
 }
 
-func.func @mlnix_rows_find(%rows: !llvm.ptr, %rb: i64, %n: i64, %k: i64) -> i64 {
+func.func private @rows_find_any(%rows: !llvm.ptr, %rb: i64, %n: i64, %k: i64) -> i64 {
   %c0 = arith.constant 0 : i64
   %c4 = arith.constant 4 : i64
   %i0 = arith.constant 0 : index
@@ -133,7 +133,7 @@ func.func @mlnix_rows_unique_first(%rows: !llvm.ptr, %rb: i64, %n: i64) -> i64 {
   return %r : i64
 }
 
-func.func @mlnix_rows_union_size(%x: !llvm.ptr, %rb: i64, %nx: i64, %y: !llvm.ptr, %ny: i64) -> i64 {
+func.func private @rows_union_size_any(%x: !llvm.ptr, %rb: i64, %nx: i64, %y: !llvm.ptr, %ny: i64) -> i64 {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
   %c4 = arith.constant 4 : i64
@@ -232,7 +232,7 @@ func.func @mlnix_rows_union_size(%x: !llvm.ptr, %rb: i64, %nx: i64, %y: !llvm.pt
   return %res : i64
 }
 
-func.func @mlnix_rows_union_into(%x: !llvm.ptr, %rb: i64, %nx: i64, %y: !llvm.ptr, %ny: i64, %out: !llvm.ptr) -> i64 {
+func.func private @rows_union_into_any(%x: !llvm.ptr, %rb: i64, %nx: i64, %y: !llvm.ptr, %ny: i64, %out: !llvm.ptr) -> i64 {
   %c4 = arith.constant 4 : i64
   %c16 = arith.constant 16 : i64
   %i0 = arith.constant 0 : index
@@ -696,4 +696,45 @@ func.func @mlnix_rows_sort_u32(%src: !llvm.ptr, %dst: !llvm.ptr, %temp: !llvm.pt
     scf.yield %w241, %b, %a : i64, !llvm.ptr, !llvm.ptr
   }
   return
+}
+
+// The entries.  Each kernel above takes the row width; an entry asks whether the rows are 16 bytes (Attr: every caller
+// of find and union, Bindings::get and `//`) and runs the kernel with that width as a constant there.  Rows.mlir is
+// lowered with MLIR's --inline (lib/CMakeLists.txt), so that branch is the kernel with w = 4 folded in (a row's move two
+// 8-byte loads and stores, no generic width) and the other the kernel as written: any keyed row still works (B69).
+func.func @mlnix_rows_find(%rows: !llvm.ptr, %rb: i64, %n: i64, %k: i64) -> i64 {
+  %c16 = arith.constant 16 : i64
+  %attr = arith.cmpi eq, %rb, %c16 : i64
+  %r = scf.if %attr -> i64 {
+    %a = func.call @rows_find_any(%rows, %c16, %n, %k) : (!llvm.ptr, i64, i64, i64) -> i64
+    scf.yield %a : i64
+  } else {
+    %a = func.call @rows_find_any(%rows, %rb, %n, %k) : (!llvm.ptr, i64, i64, i64) -> i64
+    scf.yield %a : i64
+  }
+  return %r : i64
+}
+func.func @mlnix_rows_union_size(%x: !llvm.ptr, %rb: i64, %nx: i64, %y: !llvm.ptr, %ny: i64) -> i64 {
+  %c16 = arith.constant 16 : i64
+  %attr = arith.cmpi eq, %rb, %c16 : i64
+  %r = scf.if %attr -> i64 {
+    %a = func.call @rows_union_size_any(%x, %c16, %nx, %y, %ny) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> i64
+    scf.yield %a : i64
+  } else {
+    %a = func.call @rows_union_size_any(%x, %rb, %nx, %y, %ny) : (!llvm.ptr, i64, i64, !llvm.ptr, i64) -> i64
+    scf.yield %a : i64
+  }
+  return %r : i64
+}
+func.func @mlnix_rows_union_into(%x: !llvm.ptr, %rb: i64, %nx: i64, %y: !llvm.ptr, %ny: i64, %out: !llvm.ptr) -> i64 {
+  %c16 = arith.constant 16 : i64
+  %attr = arith.cmpi eq, %rb, %c16 : i64
+  %r = scf.if %attr -> i64 {
+    %a = func.call @rows_union_into_any(%x, %c16, %nx, %y, %ny, %out) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, !llvm.ptr) -> i64
+    scf.yield %a : i64
+  } else {
+    %a = func.call @rows_union_into_any(%x, %rb, %nx, %y, %ny, %out) : (!llvm.ptr, i64, i64, !llvm.ptr, i64, !llvm.ptr) -> i64
+    scf.yield %a : i64
+  }
+  return %r : i64
 }

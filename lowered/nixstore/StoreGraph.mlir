@@ -8,7 +8,7 @@
 //   nixstore_ts_samecontent  sameContent: the two derivations' token streams walked in step
 //   nixstore_ts_closure      computeFSClosure: the worklist (a stack of frames) and the visited set (bisect + insert)
 //   nixstore_ts_gc           collectGarbage: dead = valid minus live (where + bisect), then the referrer-safe rounds
-//   nixstore_ts_infolines    queryPathInfo's lines (parts at '\n', the first ": ", the five keys)
+//   nixstore_ts_infolines    queryPathInfo's lines (parts at '\n', the first ": ", the seven keys)
 //
 // A window is 16 bytes {const char *p, int64 n}.  A token is 24 bytes {int64 tag, int64 a, int64 b}; tags:
 //   0 a word (a)                 1 a string (a = ptr bits, b = length)      2 a word the fingerprint skips
@@ -28,10 +28,10 @@
 
 memref.global "private" constant @sg_secret : memref<192xi8> = dense<"0xb8fe6c3923a44bbe7c01812cf721ad1cded46de9839097db7240a4a4b7b3671fcb79e64eccc0e578825ad07dccff7221b8084674f743248ee03590e6813a264c3c2852bb91c300cb88d0658b1b532ea371644897a20df94e3819ef46a9deacd8a8fa763fe39c343ff9dcbbc7c70b4f1d8a51e04bcdb45931c89f7ec9d9787364eac5ac8334d3ebc3c581a0fffa1363eb170ddd51b7f0da49d316552629d4689e2b16be587d47a1fc8ff8b8d17ad031ce45cb3a8f95160428afd7fbcabb4b407e">
 memref.global "private" constant @sg_drv : memref<4xi8> = dense<"0x2e647276">
-// queryPathInfo's keys: narHash narSize ref deriver ca, one blob with their offsets and lengths
-memref.global "private" constant @sg_keys : memref<26xi8> = dense<"0x6e6172486173686e617253697a65726566646572697665726361">
-memref.global "private" constant @sg_koff : memref<5xi8> = dense<[0, 7, 14, 17, 24]>
-memref.global "private" constant @sg_klen : memref<5xi8> = dense<[7, 7, 3, 7, 2]>
+// queryPathInfo's keys: narHash narSize ref deriver ca sig ultimate, one blob with their offsets and lengths
+memref.global "private" constant @sg_keys : memref<37xi8> = dense<"0x6e6172486173686e617253697a65726566646572697665726361736967756c74696d617465">
+memref.global "private" constant @sg_koff : memref<7xi8> = dense<[0, 7, 14, 17, 24, 26, 29]>
+memref.global "private" constant @sg_klen : memref<7xi8> = dense<[7, 7, 3, 7, 2, 3, 8]>
 
 func.func private @_ZNK8nixstore4HasheqERKS0_(!llvm.ptr, !llvm.ptr) -> i1
 func.func private @nixstore_walk_room(!llvm.ptr, i64, i64) -> !llvm.ptr
@@ -889,18 +889,24 @@ func.func private @sg_isdrv(%p: !llvm.ptr, %n: i64) -> i1 {
 // computeFSClosure: the paths still to visit are a stack of frames (a window array and how many of it are left, the last
 // taken first: the old worklist's pops), the visited set is room 0's windows kept sorted (bisect, then the rows after
 // the place move up one: SortedSet::insert).  A path seen for the first time is inserted, then its references
-// (nixstore_walk_next 0: its info's references, else a cached derivation's) are pushed, then, with includeOutputs and a
-// path ending in ".drv", its valid outputs (nixstore_walk_next 1).  Answers the visited count; room 0 holds them sorted.
-func.func @nixstore_ts_closure(%ctx: !llvm.ptr, %seeds: !llvm.ptr, %ns: i64, %outs: i64) -> i64 {
+// (nixstore_walk_next 0: its info's references, else a cached derivation's) are pushed, then, with includeOutputs (bit 0
+// of flags) and a path ending in ".drv", its valid outputs (nixstore_walk_next 1), then, with includeDerivers (bit 1),
+// its deriver where valid (nixstore_walk_next 4).  Answers the visited count; room 0 holds them sorted.
+func.func @nixstore_ts_closure(%ctx: !llvm.ptr, %seeds: !llvm.ptr, %ns: i64, %flags: i64) -> i64 {
   %zero = arith.constant 0 : i64
   %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+  %four = arith.constant 4 : i64
   %cnt = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
   %fr0 = func.call @nixstore_walk_room(%ctx, %one, %one) : (!llvm.ptr, i64, i64) -> !llvm.ptr
   func.call @sg_put(%fr0, %zero, %seeds, %ns) : (!llvm.ptr, i64, !llvm.ptr, i64) -> ()
   %some = arith.cmpi sgt, %ns, %zero : i64
   %nf0 = arith.select %some, %one, %zero : i64
   %vis0 = func.call @nixstore_walk_room(%ctx, %zero, %one) : (!llvm.ptr, i64, i64) -> !llvm.ptr
-  %wantOuts = arith.cmpi ne, %outs, %zero : i64
+  %ob = arith.andi %flags, %one : i64
+  %db = arith.andi %flags, %two : i64
+  %wantOuts = arith.cmpi ne, %ob, %zero : i64
+  %wantDrv = arith.cmpi ne, %db, %zero : i64
   %r:4 = scf.while (%nv = %zero, %nf = %nf0, %vis = %vis0, %fr = %fr0) : (i64, i64, !llvm.ptr, !llvm.ptr) -> (i64, i64, !llvm.ptr, !llvm.ptr) {
     %more = arith.cmpi sgt, %nf, %zero : i64
     scf.condition(%more) %nv, %nf, %vis, %fr : i64, i64, !llvm.ptr, !llvm.ptr
@@ -959,7 +965,15 @@ func.func @nixstore_ts_closure(%ctx: !llvm.ptr, %seeds: !llvm.ptr, %ns: i64, %ou
       } else {
         scf.yield %pa#0, %pa#1 : i64, !llvm.ptr
       }
-      scf.yield %nv1, %pb#0, %vis2, %pb#1 : i64, i64, !llvm.ptr, !llvm.ptr
+      %pd:2 = scf.if %wantDrv -> (i64, !llvm.ptr) {
+        %dp = func.call @nixstore_walk_next(%ctx, %p, %n, %four, %cnt) : (!llvm.ptr, !llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
+        %dc = llvm.load %cnt : !llvm.ptr -> i64
+        %pe:2 = func.call @sg_push(%ctx, %pb#1, %pb#0, %dp, %dc) : (!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, i64) -> (i64, !llvm.ptr)
+        scf.yield %pe#0, %pe#1 : i64, !llvm.ptr
+      } else {
+        scf.yield %pb#0, %pb#1 : i64, !llvm.ptr
+      }
+      scf.yield %nv1, %pd#0, %vis2, %pd#1 : i64, i64, !llvm.ptr, !llvm.ptr
     }
     scf.yield %res#0, %res#1, %res#2, %res#3 : i64, i64, !llvm.ptr, !llvm.ptr
   }
@@ -1402,16 +1416,16 @@ func.func private @gc_lazy(%ctx: !llvm.ptr, %valid: !llvm.ptr, %nvalid: i64, %li
 // queryPathInfo's lines
 //===----------------------------------------------------------------------===//
 
-// the key's place among the five keys, or -1
+// the key's place among the seven keys, or -1
 func.func private @sg_keycode(%key: !s) -> i64 {
-  %kg = memref.get_global @sg_keys : memref<26xi8>
-  %keys = trikeshed.text %kg : memref<26xi8> -> !s
-  %og = memref.get_global @sg_koff : memref<5xi8>
-  %offs = trikeshed.text %og : memref<5xi8> -> !s
-  %lg = memref.get_global @sg_klen : memref<5xi8>
-  %lens = trikeshed.text %lg : memref<5xi8> -> !s
-  %c5 = arith.constant 5 : index
-  %ws = trikeshed.series %c5 : !s64 {
+  %kg = memref.get_global @sg_keys : memref<37xi8>
+  %keys = trikeshed.text %kg : memref<37xi8> -> !s
+  %og = memref.get_global @sg_koff : memref<7xi8>
+  %offs = trikeshed.text %og : memref<7xi8> -> !s
+  %lg = memref.get_global @sg_klen : memref<7xi8>
+  %lens = trikeshed.text %lg : memref<7xi8> -> !s
+  %c7 = arith.constant 7 : index
+  %ws = trikeshed.series %c7 : !s64 {
   ^bb0(%i: index):
     %i64 = arith.index_cast %i : index to i64
     trikeshed.yield %i64 : i64
@@ -1437,7 +1451,7 @@ func.func private @sg_keycode(%key: !s) -> i64 {
 }
 
 // The info file's lines (eachLine: the parts between '\n'); in each the first ": " splits the key from the value.  A line
-// whose key is one of the five gives a record {key, value offset, value length} (3 x i64), in line order; their count is
+// whose key is one of the seven gives a record {key, value offset, value length} (3 x i64), in line order; their count is
 // returned.  The value's reading (parseHash, the number, the sets) stays with the caller.
 func.func @nixstore_ts_infolines(%tp: !llvm.ptr, %tn: i64, %recs: !llvm.ptr) -> i64 {
   %d = func.call @sg_desc(%tp, %tn) : (!llvm.ptr, i64) -> !d

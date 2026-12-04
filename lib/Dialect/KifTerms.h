@@ -147,6 +147,18 @@ inline uint32_t subst(Terms &T, const Bind &b, uint32_t s) {
 
 /// Each (child, parent) of an ontology theory: its sumo.subclass ops and its (subclass X Y) facts, in order (as
 /// datalog.nix reads them through sumo.nix: both sides strings, a variable a string too; a list is skipped).
+template <class F> void eachSubclass(TheoryOp onto, F &&edge);
+
+/// The ontology a theory names (none: nothing to read), each of its (child, parent) edges given to `edge`; failure when
+/// the name is not a kif.theory.
+template <class F> LogicalResult eachOntologyEdge(TheoryOp theory, F &&edge) {
+  auto ref = theory.getOntologyAttr();
+  if (!ref) return success();
+  auto onto = SymbolTable::lookupNearestSymbolFrom<TheoryOp>(theory, ref);
+  if (!onto) return theory.emitOpError("names an ontology that is not a kif.theory: ") << ref;
+  return eachSubclass(onto, edge), success();
+}
+
 template <class F> void eachSubclass(TheoryOp onto, F &&edge) {
   auto text = [](Value v) -> StringRef {
     if (auto x = v.getDefiningOp<AtomOp>()) return x.getName();

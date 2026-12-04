@@ -11,7 +11,6 @@
 !d = !llvm.struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>
 
 memref.global "private" constant @esc_tab : memref<512xi8> = dense<"0x0000010002000300040005000600070008005c745c6e0b000c005c720e000f0010001100120013001400150016001700180019001a001b001c001d001e001f00200021005c2223002400250026002700280029002a002b002c002d002e002f0030003100320033003400350036003700380039003a003b003c003d003e003f0040004100420043004400450046004700480049004a004b004c004d004e004f0050005100520053005400550056005700580059005a005b005c5c5d005e005f0060006100620063006400650066006700680069006a006b006c006d006e006f0070007100720073007400750076007700780079007a007b007c007d007e007f0080008100820083008400850086008700880089008a008b008c008d008e008f0090009100920093009400950096009700980099009a009b009c009d009e009f00a000a100a200a300a400a500a600a700a800a900aa00ab00ac00ad00ae00af00b000b100b200b300b400b500b600b700b800b900ba00bb00bc00bd00be00bf00c000c100c200c300c400c500c600c700c800c900ca00cb00cc00cd00ce00cf00d000d100d200d300d400d500d600d700d800d900da00db00dc00dd00de00df00e000e100e200e300e400e500e600e700e800e900ea00eb00ec00ed00ee00ef00f000f100f200f300f400f500f600f700f800f900fa00fb00fc00fd00fe00ff00">
-memref.global "private" constant @esc_len : memref<256xi8> = dense<"0x01010101010101010102020101020101010101010101010101010101010101010101020101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010201010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101">
 memref.global "private" constant @l_derive : memref<8xi8> = dense<"0x446572697665285b">
 memref.global "private" constant @l_brk : memref<3xi8> = dense<"0x5d2c5b">
 memref.global "private" constant @l_brk2 : memref<2xi8> = dense<"0x5d2c">
@@ -22,7 +21,9 @@ memref.global "private" constant @l_open : memref<1xi8> = dense<"0x28">
 memref.global "private" constant @l_closep : memref<1xi8> = dense<"0x29">
 memref.global "private" constant @l_quote : memref<1xi8> = dense<"0x22">
 
-// a byte the ATerm escapes (" \ newline CR tab: the bytes esc_len gives two), as compares the loop vectorizer can widen
+// a byte the ATerm escapes (" \ newline CR tab: the bytes whose esc_tab entry is two bytes), as compares the loop
+// vectorizer can widen.  Each string's part a byte is the select of its two-byte escape and the byte itself: drainAt makes
+// the select a branch, so either side is one fixed-size move, and the string's size is its bytes plus its escapes.
 func.func private @dr_esc(%b: i8) -> i1 {
   %q = arith.constant 34 : i8
   %bs = arith.constant 92 : i8
@@ -39,6 +40,118 @@ func.func private @dr_esc(%b: i8) -> i1 {
   %o3 = arith.ori %o1, %o2 : i1
   %o = arith.ori %o3, %e5 : i1
   return %o : i1
+}
+
+// the i64 at byte `at` of a record (a field's length)
+func.func private @dr_len(%r: !llvm.ptr, %at: i64) -> i64 {
+  %p = llvm.getelementptr %r[%at] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %n = llvm.load %p : !llvm.ptr -> i64
+  return %n : i64
+}
+// The ATerm's size at most: every byte escaped (two each) and every field's two quotes, with each element's parentheses,
+// brackets and separators: 28 for Derive(...)'s own, 14 an output, 8 an input and 3 each of its outputs, 3 a source or
+// an argument, 8 an environment pair.  Records as the bridge lays them out: an output 64 bytes (four windows), an input
+// 32 (its path, its outputs and their count), a source or an argument 16 (a window), an environment pair 32.
+func.func private @dr_worst(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr, %ninputs: i64, %srcs: !llvm.ptr,
+                            %nsrcs: i64, %platformLen: i64, %builderLen: i64, %args: !llvm.ptr, %nargs: i64,
+                            %env: !llvm.ptr, %nenv: i64) -> i64 {
+  %z = arith.constant 0 : i64
+  %c2 = arith.constant 2 : i64
+  %c3 = arith.constant 3 : i64
+  %c8 = arith.constant 8 : i64
+  %c14 = arith.constant 14 : i64
+  %c16 = arith.constant 16 : i64
+  %c24 = arith.constant 24 : i64
+  %c28 = arith.constant 28 : i64
+  %c32 = arith.constant 32 : i64
+  %c40 = arith.constant 40 : i64
+  %c56 = arith.constant 56 : i64
+  %c64 = arith.constant 64 : i64
+  %i0 = arith.constant 0 : index
+  %i1 = arith.constant 1 : index
+  %no = arith.index_cast %nouts : i64 to index
+  %wo = scf.for %k = %i0 to %no step %i1 iter_args(%a = %z) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c64 : i64
+    %r = llvm.getelementptr %outs[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %l0 = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %l1 = func.call @dr_len(%r, %c24) : (!llvm.ptr, i64) -> i64
+    %l2 = func.call @dr_len(%r, %c40) : (!llvm.ptr, i64) -> i64
+    %l3 = func.call @dr_len(%r, %c56) : (!llvm.ptr, i64) -> i64
+    %s01 = arith.addi %l0, %l1 : i64
+    %s23 = arith.addi %l2, %l3 : i64
+    %s = arith.addi %s01, %s23 : i64
+    %b = arith.muli %s, %c2 : i64
+    %e = arith.addi %b, %c14 : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %nin = arith.index_cast %ninputs : i64 to index
+  %wi = scf.for %k = %i0 to %nin step %i1 iter_args(%a = %wo) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c32 : i64
+    %r = llvm.getelementptr %inputs[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %lp = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %pp = llvm.getelementptr %r[%c16] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %op = llvm.load %pp : !llvm.ptr -> !llvm.ptr
+    %nj64 = func.call @dr_len(%r, %c24) : (!llvm.ptr, i64) -> i64
+    %nj = arith.index_cast %nj64 : i64 to index
+    %wj = scf.for %j = %i0 to %nj step %i1 iter_args(%b = %z) -> (i64) {
+      %j64 = arith.index_cast %j : index to i64
+      %oj = arith.muli %j64, %c16 : i64
+      %rj = llvm.getelementptr %op[%oj] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+      %lj = func.call @dr_len(%rj, %c8) : (!llvm.ptr, i64) -> i64
+      %bj = arith.muli %lj, %c2 : i64
+      %ej = arith.addi %bj, %c3 : i64
+      %nb = arith.addi %b, %ej : i64
+      scf.yield %nb : i64
+    }
+    %bp = arith.muli %lp, %c2 : i64
+    %e0 = arith.addi %bp, %c8 : i64
+    %e = arith.addi %e0, %wj : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %ns = arith.index_cast %nsrcs : i64 to index
+  %ws = scf.for %k = %i0 to %ns step %i1 iter_args(%a = %wi) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c16 : i64
+    %r = llvm.getelementptr %srcs[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %l = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %b = arith.muli %l, %c2 : i64
+    %e = arith.addi %b, %c3 : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %na = arith.index_cast %nargs : i64 to index
+  %wa = scf.for %k = %i0 to %na step %i1 iter_args(%a = %ws) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c16 : i64
+    %r = llvm.getelementptr %args[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %l = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %b = arith.muli %l, %c2 : i64
+    %e = arith.addi %b, %c3 : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %ne = arith.index_cast %nenv : i64 to index
+  %we = scf.for %k = %i0 to %ne step %i1 iter_args(%a = %wa) -> (i64) {
+    %k64 = arith.index_cast %k : index to i64
+    %o = arith.muli %k64, %c32 : i64
+    %r = llvm.getelementptr %env[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    %lk = func.call @dr_len(%r, %c8) : (!llvm.ptr, i64) -> i64
+    %lv = func.call @dr_len(%r, %c24) : (!llvm.ptr, i64) -> i64
+    %s = arith.addi %lk, %lv : i64
+    %b = arith.muli %s, %c2 : i64
+    %e = arith.addi %b, %c8 : i64
+    %n = arith.addi %a, %e : i64
+    scf.yield %n : i64
+  }
+  %pb = arith.addi %platformLen, %builderLen : i64
+  %pb2 = arith.muli %pb, %c2 : i64
+  %t0 = arith.addi %we, %pb2 : i64
+  %t = arith.addi %t0, %c28 : i64
+  return %t : i64
 }
 
 func.func private @nx_desc(%p: !llvm.ptr, %n: i64) -> !d {
@@ -303,8 +416,6 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %ni226 = arith.index_cast %l211 : i64 to index
   %g227 = memref.get_global @esc_tab : memref<512xi8>
   %t228 = trikeshed.text %g227 : memref<512xi8> -> !s
-  %g229 = memref.get_global @esc_len : memref<256xi8>
-  %t230 = trikeshed.text %g229 : memref<256xi8> -> !s
   %q226 = trikeshed.fold %s225, %noesc : !s, i1 -> i1 {
   ^bb0(%qa226: i1, %qb226: i8):
     %qe226 = func.call @dr_esc(%qb226) : (i8) -> i1
@@ -317,10 +428,11 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   ^bb0(%j234: index):
     %b235 = trikeshed.at %s225[%j234] : !s, index -> i8
     %bi236 = arith.index_castui %b235 : i8 to index
-    %bl237 = trikeshed.at %t230[%bi236] : !s, index -> i8
-    %bli238 = arith.index_castui %bl237 : i8 to index
+    %e237 = func.call @dr_esc(%b235) : (i8) -> i1
     %at239 = arith.muli %bi236, %c231 : index
-    %p240 = trikeshed.slice %t228[%at239, %bli238] : !s -> !s
+    %x240 = trikeshed.slice %t228[%at239, %c231] : !s -> !s
+    %y240 = trikeshed.slice %s225[%j234, %c44] : !s -> !s
+    %p240 = arith.select %e237, %x240, %y240 : !s
     %qw226 = trikeshed.slice %s225[%c37, %ni226] : !s -> !s
     %qs226 = arith.select %q226, %p240, %qw226 : !s
     trikeshed.yield %qs226 : !s
@@ -373,8 +485,6 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %ni283 = arith.index_cast %l255 : i64 to index
   %g284 = memref.get_global @esc_tab : memref<512xi8>
   %t285 = trikeshed.text %g284 : memref<512xi8> -> !s
-  %g286 = memref.get_global @esc_len : memref<256xi8>
-  %t287 = trikeshed.text %g286 : memref<256xi8> -> !s
   %q283 = trikeshed.fold %s282, %noesc : !s, i1 -> i1 {
   ^bb0(%qa283: i1, %qb283: i8):
     %qe283 = func.call @dr_esc(%qb283) : (i8) -> i1
@@ -387,10 +497,11 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   ^bb0(%j290: index):
     %b291 = trikeshed.at %s282[%j290] : !s, index -> i8
     %bi292 = arith.index_castui %b291 : i8 to index
-    %bl293 = trikeshed.at %t287[%bi292] : !s, index -> i8
-    %bli294 = arith.index_castui %bl293 : i8 to index
+    %e293 = func.call @dr_esc(%b291) : (i8) -> i1
     %at295 = arith.muli %bi292, %c231 : index
-    %p296 = trikeshed.slice %t285[%at295, %bli294] : !s -> !s
+    %x296 = trikeshed.slice %t285[%at295, %c231] : !s -> !s
+    %y296 = trikeshed.slice %s282[%j290, %c44] : !s -> !s
+    %p296 = arith.select %e293, %x296, %y296 : !s
     %qw283 = trikeshed.slice %s282[%c37, %ni283] : !s -> !s
     %qs283 = arith.select %q283, %p296, %qw283 : !s
     trikeshed.yield %qs283 : !s
@@ -408,8 +519,6 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %ni307 = arith.index_cast %l259 : i64 to index
   %g308 = memref.get_global @esc_tab : memref<512xi8>
   %t309 = trikeshed.text %g308 : memref<512xi8> -> !s
-  %g310 = memref.get_global @esc_len : memref<256xi8>
-  %t311 = trikeshed.text %g310 : memref<256xi8> -> !s
   %q307 = trikeshed.fold %s306, %noesc : !s, i1 -> i1 {
   ^bb0(%qa307: i1, %qb307: i8):
     %qe307 = func.call @dr_esc(%qb307) : (i8) -> i1
@@ -422,10 +531,11 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   ^bb0(%j314: index):
     %b315 = trikeshed.at %s306[%j314] : !s, index -> i8
     %bi316 = arith.index_castui %b315 : i8 to index
-    %bl317 = trikeshed.at %t311[%bi316] : !s, index -> i8
-    %bli318 = arith.index_castui %bl317 : i8 to index
+    %e317 = func.call @dr_esc(%b315) : (i8) -> i1
     %at319 = arith.muli %bi316, %c231 : index
-    %p320 = trikeshed.slice %t309[%at319, %bli318] : !s -> !s
+    %x320 = trikeshed.slice %t309[%at319, %c231] : !s -> !s
+    %y320 = trikeshed.slice %s306[%j314, %c44] : !s -> !s
+    %p320 = arith.select %e317, %x320, %y320 : !s
     %qw307 = trikeshed.slice %s306[%c37, %ni307] : !s -> !s
     %qs307 = arith.select %q307, %p320, %qw307 : !s
     trikeshed.yield %qs307 : !s
@@ -469,8 +579,6 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %ni355 = arith.index_cast %builderLen : i64 to index
   %g356 = memref.get_global @esc_tab : memref<512xi8>
   %t357 = trikeshed.text %g356 : memref<512xi8> -> !s
-  %g358 = memref.get_global @esc_len : memref<256xi8>
-  %t359 = trikeshed.text %g358 : memref<256xi8> -> !s
   %q355 = trikeshed.fold %s354, %noesc : !s, i1 -> i1 {
   ^bb0(%qa355: i1, %qb355: i8):
     %qe355 = func.call @dr_esc(%qb355) : (i8) -> i1
@@ -483,10 +591,11 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   ^bb0(%j362: index):
     %b363 = trikeshed.at %s354[%j362] : !s, index -> i8
     %bi364 = arith.index_castui %b363 : i8 to index
-    %bl365 = trikeshed.at %t359[%bi364] : !s, index -> i8
-    %bli366 = arith.index_castui %bl365 : i8 to index
+    %e365 = func.call @dr_esc(%b363) : (i8) -> i1
     %at367 = arith.muli %bi364, %c231 : index
-    %p368 = trikeshed.slice %t357[%at367, %bli366] : !s -> !s
+    %x368 = trikeshed.slice %t357[%at367, %c231] : !s -> !s
+    %y368 = trikeshed.slice %s354[%j362, %c44] : !s -> !s
+    %p368 = arith.select %e365, %x368, %y368 : !s
     %qw355 = trikeshed.slice %s354[%c37, %ni355] : !s -> !s
     %qs355 = arith.select %q355, %p368, %qw355 : !s
     trikeshed.yield %qs355 : !s
@@ -500,8 +609,20 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %g375 = memref.get_global @l_close : memref<2xi8>
   %s376 = trikeshed.text %g375 : memref<2xi8> -> !s
   %cb377 = trikeshed.combine %s327, %ol6, %s329, %il103, %s331, %sl173, %s335, %q345, %sl348, %e372, %s374, %al202, %s333, %el246, %s376 : !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s, !s -> !s
+  // A room of at least the ATerm's worst case (dr_worst, a pass over the records, not the bytes) is drained into
+  // without the views' size, which is a pass over every byte; a smaller one is sized first and answered -needed.
+  %wcb = func.call @dr_worst(%outs, %nouts, %inputs, %ninputs, %srcs, %nsrcs, %platformLen, %builderLen, %args, %nargs, %env, %nenv) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64, i64, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i64
+  %fits = arith.cmpi uge, %cap, %wcb : i64
+  %r382 = scf.if %fits -> i64 {
+    %dF = func.call @nx_desc(%into, %cap) : (!llvm.ptr, i64) -> !d
+    %mF = builtin.unrealized_conversion_cast %dF : !d to !m
+    %endF = trikeshed.drain %cb377, %mF : !s, !m -> index
+    %wF = arith.index_cast %endF : index to i64
+    scf.yield %wF : i64
+  } else {
   %sz378 = trikeshed.size %cb377 : !s
   %sz379 = arith.index_cast %sz378 : index to i64
+<<<<<<< HEAD
   // Where the text goes: the Text at `into`, sized once to the text (mode 0); or a room of its own, whose SHA-256 is
   // then put in the Hash at `into` (mode 1).  One drain either way.
   %zero64 = arith.constant 0 : i64
@@ -514,16 +635,35 @@ func.func @nixstore_ts_unparse(%outs: !llvm.ptr, %nouts: i64, %inputs: !llvm.ptr
   %hp = llvm.inttoptr %hb64 : i64 to !llvm.ptr
   %tp = scf.if %hashed -> (!llvm.ptr) {
     scf.yield %hp : !llvm.ptr
+||||||| feaae5d
+  %neg380 = arith.subi %c13, %sz379 : i64
+  %tb381 = arith.cmpi ult, %cap, %sz379 : i64
+  %r382 = scf.if %tb381 -> i64 {
+    scf.yield %neg380 : i64
+=======
+  %neg380 = arith.subi %c13, %sz379 : i64
+  %tb381 = arith.cmpi ult, %cap, %sz379 : i64
+  %r0 = scf.if %tb381 -> i64 {
+    scf.yield %neg380 : i64
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   } else {
     %t = func.call @nixstore_text_sized(%into, %sz379) : (!llvm.ptr, i64) -> !llvm.ptr
     scf.yield %t : !llvm.ptr
   }
+<<<<<<< HEAD
   %td = func.call @nx_desc(%tp, %sz379) : (!llvm.ptr, i64) -> !d
   %tm = builtin.unrealized_conversion_cast %td : !d to !m
   %tend = trikeshed.drain %cb377, %tm : !s, !m -> index
   scf.if %hashed {
     %sha256 = arith.constant 2 : i64
     func.call @nixstore_ts_hashstring(%sha256, %hp, %sz379, %into) : (i64, !llvm.ptr, i64, !llvm.ptr) -> ()
+||||||| feaae5d
+  return %r382 : i64
+=======
+    scf.yield %r0 : i64
+  }
+  return %r382 : i64
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   }
   return %sz379 : i64
 }

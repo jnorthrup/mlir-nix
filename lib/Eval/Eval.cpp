@@ -382,6 +382,14 @@ void EvalState::printStats() {
     if (w > (int64_t)sizeof room) { cp::Text t; t.resize(size_t(w)); nixev_ts_stats(kind, vals, wins, rows, nrows, t.begin(), w); llvm::errs() << llvm::StringRef(t.data(), size_t(w)); }
     else llvm::errs() << llvm::StringRef(room, size_t(w));
   };
+  auto rankedOut = [&](int32_t kind, auto &m, auto key, auto row, size_t limit) { // the table's entries, largest first, as rows
+    auto g = ranked(m, key);
+    cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
+    for (size_t i = 0; i < g.size() && i < limit; i++) rs.append(row(g[i]));
+    out(kind, rs.data(), int64_t(rs.size()));
+  };
+  auto opRow = [](auto *e) { return StatsRow{e->v.name.data(), e->v.name.size(), e->v.n[0], e->v.n[1], e->v.n[2], nullptr, 0, 0}; };
+  auto mb = [](uint64_t b) { return b / 1048576.0; };
   V({sizeof(Attr), attributePositions.size(), attributePositions.capacity() * sizeof(PosPtr)}); out(0);
   if (perceusRows)
     llvm::errs() << "== perceus rows: merges=" << rowReuse.merges << " own_left=" << rowReuse.ownLeft
@@ -393,7 +401,6 @@ void EvalState::printStats() {
                  << " covered_bytes=" << rowReuse.coveredBytes << '\n';
   V({nFrames, nFrameBytes, nFrameSlots}); out(1);
   if (nFrames) {
-    auto mb = [](uint64_t b) { return b / 1048576.0; };
     struct rusage ru; getrusage(RUSAGE_SELF, &ru);
 #ifdef __APPLE__
     double rss = mb(ru.ru_maxrss);
@@ -432,7 +439,6 @@ void EvalState::printStats() {
 #endif
   if (!pools.empty()) {
     // What the per-file pools keep for deferred bodies: the Confix band tables, the lambda rows and their names, outside the arena.
-    auto mb = [](uint64_t b) { return b / 1048576.0; };
     V({pools.size(), pt.bandRows, pt.ends, pt.openingEntries, pt.poolRows});
     F("%.1f", {mb(pt.bandBytes), mb(pt.ends * 4), mb(pt.openingBytes), mb(pt.poolRowBytes), mb(pt.nameBytes), mb(pt.freeBytes), mb(pt.seenBytes)}); out(8);
   }
@@ -441,6 +447,7 @@ void EvalState::printStats() {
     F("%.1f", {nReturnBytes / 1048576.0, 100.0 * nRunDead / nReturns, nRunDeadBytes / 1048576.0, 100.0 * nSonDead / nReturns, nSonDeadBytes / 1048576.0}); out(9);
     V({nSonGap[1], nSonGap[2], nSonGap[3], nSonGap[4]}); out(10);
   }
+<<<<<<< HEAD
   printFrameLife(nReturns, nFrames, nFrameBytes);
   if (nSonGap[2] + nSonGap[3] + nSonGap[4]) {
     auto g = ranked(sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; });
@@ -448,6 +455,16 @@ void EvalState::printStats() {
     for (size_t i = 0; i < g.size() && i < 10; ++i) rs.append(StatsRow{g[i]->v.name.data(), g[i]->v.name.size(), g[i]->v.n[0], g[i]->v.n[1], g[i]->v.n[2], nullptr, 0, 0});
     out(11, rs.data(), int64_t(rs.size()));
   }
+||||||| feaae5d
+  if (nSonGap[2] + nSonGap[3] + nSonGap[4]) {
+    auto g = ranked(sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; });
+    cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
+    for (size_t i = 0; i < g.size() && i < 10; ++i) rs.append(StatsRow{g[i]->v.name.data(), g[i]->v.name.size(), g[i]->v.n[0], g[i]->v.n[1], g[i]->v.n[2], nullptr, 0, 0});
+    out(11, rs.data(), int64_t(rs.size()));
+  }
+=======
+  if (nSonGap[2] + nSonGap[3] + nSonGap[4]) rankedOut(11, sonGapByOp, [](auto &e) { return e.v.n[0] + e.v.n[1] + e.v.n[2]; }, opRow, 10);
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
   V({nStackFrames}); out(12);
   V({nSelectorCalls}); out(13);
   V({nStackCells, nStackCells * sizeof(Value)}); out(14);
@@ -491,17 +508,12 @@ void EvalState::printStats() {
   }
   if (pre) { V({pre->adopted, pre->waited, pre->missed}); out(18); }
   V({symbols.creates, symbols.size()}); out(19);
-  { // the dynamic mix: what the run evaluated, by op kind
-    uint64_t tot = 0;
-    for (auto &e : evalsByKind) tot += e.v.n[0];
-    if (tot) {
-      auto ev = ranked(evalsByKind, [](auto &e) { return e.v.n[0]; });
-      char pb[16][16]; cp::MutableSeries<StatsRow> rs; rs.reserve(ev.size());
-      for (size_t i = 0; i < ev.size() && i < 16; i++) { int pn = snprintf(pb[i], 16, "%.1f", 100.0 * ev[i]->v.n[0] / tot);
-        rs.append(StatsRow{ev[i]->v.name.data(), ev[i]->v.name.size(), ev[i]->v.n[0], 0, 0, pb[i], (uint64_t)pn, 0}); }
-      V({tot}); out(20, rs.data(), int64_t(rs.size()));
-    }
-  }
+  uint64_t tot = 0; // the dynamic mix: what the run evaluated, by op kind, each kind's share of it
+  for (auto &e : evalsByKind) tot += e.v.n[0];
+  char pb[16][16]; size_t pi = 0;
+  if (tot) V({tot}), rankedOut(20, evalsByKind, [](auto &e) { return e.v.n[0]; }, [&](auto *e) {
+    int pn = snprintf(pb[pi], 16, "%.1f", 100.0 * e->v.n[0] / tot);
+    return StatsRow{e->v.name.data(), e->v.name.size(), e->v.n[0], 0, 0, pb[pi++], (uint64_t)pn, 0}; }, 16);
   V({total}); out(21);
   V({nUpdMerged, nUpdTop}); out(22);
   F("%.0f", {nsLower / 1e6, nsMint / 1e6}); out(23);
@@ -514,18 +526,12 @@ void EvalState::printStats() {
     V({pools.size(), pt.poolRows, pt.minted, pt.poolRows - pt.minted, nm}); out(25);
   }
   auto section = [&](int32_t kind, cp::TextTable<uint64_t> &m) {
-    auto g = ranked(m, [](auto &e) { return e.v; });
-    cp::MutableSeries<StatsRow> rs; rs.reserve(g.size());
-    for (auto *e : g) rs.append(StatsRow{e->p, e->n, e->v, 0, 0, nullptr, 0, 0});
-    V({m.size()}); out(kind, rs.data(), int64_t(rs.size()));
+    V({m.size()}); rankedOut(kind, m, [](auto &e) { return e.v; }, [](auto *e) { return StatsRow{e->p, e->n, e->v, 0, 0, nullptr, 0, 0}; }, SIZE_MAX);
   };
   section(26, perScope);
   section(27, perContinent);
   section(28, perDialect);
-  { auto o = ranked(opStats, [](auto &e) { return e.v.n[0]; });
-    cp::MutableSeries<StatsRow> rs; rs.reserve(o.size());
-    for (size_t i = 0; i < o.size() && i < 14; i++) rs.append(StatsRow{o[i]->v.name.data(), o[i]->v.name.size(), o[i]->v.n[0], 0, 0, nullptr, 0, 0});
-    out(29, rs.data(), int64_t(rs.size())); }
+  rankedOut(29, opStats, [](auto &e) { return e.v.n[0]; }, [](auto *e) { return StatsRow{e->v.name.data(), e->v.name.size(), e->v.n[0], 0, 0, nullptr, 0, 0}; }, 14);
 }
 
 EvalState::~EvalState() {
@@ -2311,7 +2317,7 @@ cp::Text EvalState::coerceToString(Value &v, NixStringContext &ctx, bool coerceM
 }
 
 cp::Text EvalState::copyPathToStore(NixStringContext &ctx, std::string_view path) {
-  cp::Text base = nixstore::baseNameOf(path);
+  cp::Text base = nixstore::baseNameOf(path, "source");
   if (base.ends_with(".drv"))
     throw EvalError("file names are not allowed to end in '.drv'");
   const char *dst;
@@ -2487,15 +2493,9 @@ struct TracePrinter {
 
   void put(std::string_view s) { out.put(cp::chars(s)); }
   void print(Value &v, size_t depth) {
-    if (force) {
-      try {
-        st.forceValue(v);
-      } catch (EvalError &e) {
-        tsPv(out, 0, PV_error, 0, 32);
-        put(e.msg);
-        tsPv(out, 0, PV_guilClose, 0, 32);
-        return;
-      }
+    if (force) try { st.forceValue(v); } catch (EvalError &e) { // «error: ...», as Nix's printer shows a value that throws
+      tsPv(out, 0, PV_error, 0, 32), put(e.msg), tsPv(out, 0, PV_guilClose, 0, 32);
+      return;
     }
     switch (v.type) {
     case VType::Int: tsPv(out, 1, v.integer, 0, 21); break;
@@ -2503,31 +2503,20 @@ struct TracePrinter {
     case VType::Bool: tsPv(out, 0, v.boolean ? PV_true : PV_false, 0, 32); break;
     case VType::Null: tsPv(out, 0, PV_null, 0, 32); break;
     case VType::Path: put(v.pathView()); break;
-    case VType::String: {
+    case VType::String: { // past maxStr bytes: those, then how many more
       auto s = v.sv();
-      if (s.size() > maxStr) {
-        nixfe::printLiteralString(out, s.substr(0, maxStr));
-        tsPv(out, 0, PV_space, 0, 32);
-        tsPv(out, 2, int64_t(s.size() - maxStr), 0, 48);
-      } else {
-        nixfe::printLiteralString(out, s);
-      }
+      nixfe::printLiteralString(out, s.substr(0, maxStr));
+      if (s.size() > maxStr) tsPv(out, 0, PV_space, 0, 32), tsPv(out, 2, int64_t(s.size() - maxStr), 0, 48);
       break;
     }
     case VType::Attrs: {
       if (!firstTime(seen, v.attrs)) { tsPv(out, 0, PV_repeated, 0, 32); break; }
-      if (force && st.isDerivation(v)) {
+      if (force && st.isDerivation(v)) { // «derivation P», its drvPath unless that throws
         tsPv(out, 0, PV_derivation, 0, 32);
-        if (const Attr *d = v.attrs->get(st.s.drvPath)) {
-          try {
-            st.forceValue(*d->value);
-            if (d->value->type == VType::String) {
-              tsPv(out, 0, PV_space, 0, 32);
-              put(d->value->sv());
-            }
-          } catch (EvalError &) {
-          }
-        }
+        if (const Attr *d = v.attrs->get(st.s.drvPath)) try {
+          st.forceValue(*d->value);
+          if (d->value->type == VType::String) tsPv(out, 0, PV_space, 0, 32), put(d->value->sv());
+        } catch (EvalError &) {}
         tsPv(out, 0, PV_guilClose, 0, 32);
         break;
       }
@@ -2541,21 +2530,15 @@ struct TracePrinter {
         if (ai != bi) return ai;
         return st.symbols.less(a->name, b->name);
       });
-      size_t cur = 0;
-      for (auto *a : sorted) {
+      for (size_t i = 0; i < sorted.size(); i++, attrsPrinted++) { // past maxAttrs in all: how many more
         tsPv(out, 0, PV_space, 0, 32);
-        if (attrsPrinted >= maxAttrs) {
-          tsPv(out, 2, int64_t(sorted.size() - cur), 1, 48);
-          break;
-        }
-        auto n = st.symbols[a->name];
+        if (attrsPrinted >= maxAttrs) { tsPv(out, 2, int64_t(sorted.size() - i), 1, 48); break; }
+        auto n = st.symbols[sorted[i]->name];
         if (nixfe::isValidIdentifier(n)) put(n);
         else nixfe::printLiteralString(out, n);
         tsPv(out, 0, PV_eq, 0, 32);
-        print(*a->value, depth + 1);
+        print(*sorted[i]->value, depth + 1);
         tsPv(out, 0, PV_semiTrace, 0, 32);
-        attrsPrinted++;
-        cur++;
       }
       tsPv(out, 0, PV_setCloseTrace, 0, 32);
       break;
@@ -2564,16 +2547,10 @@ struct TracePrinter {
       if (v.listSize() && !firstTime(seen, &v)) { tsPv(out, 0, PV_repeated, 0, 32); break; }
       if (depth >= maxDepth) { tsPv(out, 0, PV_listElide, 0, 32); break; }
       tsPv(out, 0, PV_listOpenTrace, 0, 32);
-      size_t cur = 0;
-      for (size_t i = 0; i < v.listSize(); i++) {
+      for (size_t i = 0; i < v.listSize(); i++, listPrinted++) { // past maxList in all: how many more
         tsPv(out, 0, PV_space, 0, 32);
-        if (listPrinted >= maxList) {
-          tsPv(out, 2, int64_t(v.listSize() - cur), 2, 48);
-          break;
-        }
+        if (listPrinted >= maxList) { tsPv(out, 2, int64_t(v.listSize() - i), 2, 48); break; }
         print(*v.list.elems[i], depth + 1);
-        listPrinted++;
-        cur++;
       }
       tsPv(out, 0, PV_listCloseTrace, 0, 32);
       break;
@@ -2581,10 +2558,7 @@ struct TracePrinter {
     case VType::Lambda: {
       auto lam = cast<nd::LambdaOp>(v.thunk.node->def);
       tsPv(out, 0, PV_lambdaTrace, 0, 32);
-      if (auto n = lam.getName()) {
-        tsPv(out, 0, PV_space, 0, 32);
-        put(*n);
-      }
+      if (auto n = lam.getName()) tsPv(out, 0, PV_space, 0, 32), put(*n);
       tsPv(out, 0, PV_at, 0, 32);
       put(st.showPos(nd::posOfOp(lam)));
       tsPv(out, 0, PV_guilClose, 0, 32);
@@ -2607,9 +2581,10 @@ struct TracePrinter {
 };
 } // namespace
 
-cp::Text EvalState::printValueForTrace(Value &v) {
+cp::Text EvalState::printValueForTrace(Value &v, bool full) {
   cp::Text t;
-  TracePrinter p{*this, t, false};
+  TracePrinter p{*this, t, full};
+  if (full) p.maxDepth = p.maxAttrs = p.maxList = p.maxStr = SIZE_MAX;
   p.print(v, 0);
   return t;
 }
@@ -2853,11 +2828,9 @@ cp::Text followLinks(cp::Text path, bool mustExist) {
       break;
     }
     if (!S_ISLNK(st.st_mode)) break;
-    char buf[PATH_MAX + 1];
-    ssize_t n = readlink(path.c_str(), buf, PATH_MAX);
-    if (n < 0) break;
-    cp::Text tgt(buf, size_t(n));
-    if (tgt.empty() || tgt[0] != '/') tgt = cp::cat(nixstore::dirOf(path), '/', tgt); // (tgt[0] of an empty standard string was its NUL)
+    cp::Text tgt = nixsys::readLink(path);
+    if (tgt.empty()) break;
+    if (tgt[0] != '/') tgt = cp::cat(nixstore::dirOf(path), '/', tgt);
     path = nixfe::canonPath(tgt);
   }
   return path;
@@ -2877,10 +2850,7 @@ Value *EvalState::evalFile(std::string_view pathIn) {
   if (Value **hit = fileEvalCache.find(path.data(), uint32_t(path.size()))) return *hit;
   cp::Text real = realisePath(path, nullptr);
   cp::Text resolved = resolveExprPath(real);
-  // Map back from the physical location when using a chroot store.
-  cp::Text logical = resolved.clone();
-  if (!store->config().realRoot.empty() && resolved.starts_with(store->config().realRoot))
-    logical = cp::Text(resolved.substr(store->config().realRoot.size()));
+  cp::Text logical = store->toLogical(resolved); // a chroot store's physical location, mapped back
   if (Value **hit = fileEvalCache.find(logical.data(), uint32_t(logical.size()))) {
     Value *same = *hit; // read before the set, which may move the rows
     fileEvalCache.set(path.data(), uint32_t(path.size()), same, [&] { return copyString(path); });
@@ -2944,6 +2914,9 @@ cp::Text EvalState::realisePath(std::string_view path, PosPtr pos) {
   // Store paths are realised through string context (realiseContext); here we
   // only map logical store paths to their physical location.
   const cp::Text &sd = store->storeDir();
+  if (settings.pureEval && !path.starts_with("/__corepkgs__/") &&
+      !cp::anyOf(allowedPaths, [&](const cp::Text &a) { return path.starts_with(a) && (path.size() == a.size() || path[a.size()] == '/'); }))
+    throw RestrictedPathError(cp::cat("access to absolute path '", path, "' is forbidden in pure evaluation mode (use '--impure' to override)"));
   if (path == sd || path == sd + "/" || nixstore::isInStore(sd, path)) return store->toReal(path);
   return cp::Text(path);
 }
@@ -2959,11 +2932,14 @@ void EvalState::realiseContext(const NixStringContext &ctx, PosPtr pos) { // a s
     } else if (!store->isValidPath(c)) {
       throw EvalError(cp::cat("path '", c, "' is not valid"), pos);
     }
+    if (settings.pureEval && c[0] != '!' && c[0] != '=') // Nix's allowClosure: the path and what it refers to
+      for (auto &p : store->computeFSClosure(nixstore::SortedSet::of(c))) allowedPaths.append(p.clone());
   }
 }
 
 cp::Text EvalState::realisedPath(Value &v, PosPtr pos) {
   NixStringContext ctx;
+  if (v.isThunk()) try { forceValue(v, pos); } catch (EvalError &e) { e.addTrace(nullptr, "while realising the context of a path"); throw; } // Nix's: at noPos
   cp::Text p = coerceToPath(v, ctx, pos, "while realising the context of a path");
   try {
     realiseContext(ctx, pos);
@@ -3018,12 +2994,7 @@ static cp::Text sourceFor(EvalState *state, std::string_view file) {
   if (state)
     for (auto &o : state->origins)
       if (o->name == file && o->text) return cp::Text(o->text->view());
-  if (!file.empty() && file[0] == '/' && nixstore::pathExists(file)) {
-    try {
-      return nixstore::readFile(file);
-    } catch (...) {
-    }
-  }
+  if (!file.empty() && file[0] == '/' && nixstore::pathExists(file)) try { return nixstore::readFile(file); } catch (...) {}
   return "";
 }
 
@@ -3056,18 +3027,26 @@ static cp::Text errorText(const cp::MutableSeries<ErrRec> &rs) {
 
 cp::Text formatError(EvalState *state, const EvalError &e) {
   // The header, every trace outermost first, the note that traces were cut, then the error; each position's source is
-  // read here and kept for the call.
-  size_t nt = state ? e.traces.size() : 0;
+  // read here and kept for the call.  mlnix's own corepkgs stand for Nix's C++ (the nix command, installables, flakes,
+  // the substituter, derivation show): no frame of theirs is shown and an error raised in them has no position, as Nix's
+  // C++ has none.  Nix's own corepkgs (fetchurl.nix, derivation-internal.nix) show theirs, as in Nix.
+  auto own = [](const cp::Maybe<nd::SrcPos> &f) {
+    return f && f->file.starts_with("<nix/") && f->file != "<nix/fetchurl.nix>" && f->file != "<nix/derivation-internal.nix>";
+  };
+  cp::MutableSeries<const Trace *> ts; // the frames shown, outermost first
   cp::MutableSeries<cp::Maybe<nd::SrcPos>> at;
-  for (size_t i = nt; i > 0; i--) at.append(nd::decodePos(e.traces.begin()[i - 1].pos));
-  at.append(nullptr), at.append(nd::decodePos(e.pos)); // the note has no position
+  for (size_t i = state ? e.traces.size() : 0; i > 0; i--)
+    if (auto f = nd::decodePos(e.traces.begin()[i - 1].pos); !own(f)) ts.append(&e.traces.begin()[i - 1]), at.append(f);
+  size_t nt = ts.size();
+  auto ep = nd::decodePos(e.pos);
+  at.append(nullptr), at.append(own(ep) ? cp::Maybe<nd::SrcPos>() : ep); // the note has no position
   cp::MutableSeries<cp::Text> srcs;
   for (auto &f : at) srcs.append(f ? sourceFor(state, f->file) : cp::Text());
   cp::MutableSeries<ErrRec> rs;
   rs.append(ErrRec{.kind = 4, .flags = uint64_t(state && state->settings.showTrace)});
   cp::Text note("(stack trace truncated; use '--show-trace' to show the full, detailed trace)");
   for (size_t k = 0; k <= nt + 1; k++) {
-    const Trace *t = k < nt ? &e.traces.begin()[nt - 1 - k] : nullptr;
+    const Trace *t = k < nt ? ts.begin()[k] : nullptr;
     const cp::Text &m = t ? t->msg : k == nt ? note : e.msg;
     const auto &f = at.begin()[k];
     const cp::Text &src = srcs.begin()[k];

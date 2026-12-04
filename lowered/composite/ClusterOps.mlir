@@ -766,3 +766,95 @@ func.func @mmx_funnel_get(%cells: !llvm.ptr, %top: i32, %levels: i32, %rs: i64, 
   }
   return %w#1 : !llvm.ptr
 }
+
+// trikeshed.cluster_order's kernel: LowerClusters makes the op a call of trikeshed_cluster_order, and this is its C
+// interface, two pointers to rank-1 memref descriptors {allocated, aligned, offset, size, stride} (keys, order).  A
+// stable permutation of at most 23 keys: rows of (key, index) through one cluster of 15 + 8 (mmx_order with no `<`: key,
+// then index), each row's index written to `order` as the cluster drains.  Every key is read into the rows before any
+// index is written, so `order` may be the keys' own buffer.  False, nothing written, for more than 23 keys, two lengths
+// that differ, or a stride that is not 1.  TrikeShedRuntime is this object alone (no C++).
+func.func private @mmx_word(%desc: !llvm.ptr, %i: i64) -> i64 {
+  %p = llvm.getelementptr %desc[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %w = llvm.load %p : !llvm.ptr -> i64
+  return %w : i64
+}
+// the first element's address: aligned + offset
+func.func private @mmx_data(%desc: !llvm.ptr) -> !llvm.ptr {
+  %ap = llvm.getelementptr %desc[1] : (!llvm.ptr) -> !llvm.ptr, !llvm.ptr
+  %a = llvm.load %ap : !llvm.ptr -> !llvm.ptr
+  %c2 = arith.constant 2 : i64
+  %off = func.call @mmx_word(%desc, %c2) : (!llvm.ptr, i64) -> i64
+  %p = llvm.getelementptr %a[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  return %p : !llvm.ptr
+}
+// the drain's emit: ctx is {i64 *out, i64 at}; the row's index (u32 at 8) is written at out[at]
+llvm.func @mmx_order_put(%ctx: !llvm.ptr, %row: !llvm.ptr) {
+  %out = llvm.load %ctx : !llvm.ptr -> !llvm.ptr
+  %atp = llvm.getelementptr %ctx[1] : (!llvm.ptr) -> !llvm.ptr, i64
+  %at = llvm.load %atp : !llvm.ptr -> i64
+  %ip = llvm.getelementptr %row[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %i = llvm.load %ip : !llvm.ptr -> i32
+  %i64 = llvm.zext %i : i32 to i64
+  %dst = llvm.getelementptr %out[%at] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  llvm.store %i64, %dst : i64, !llvm.ptr
+  %one = llvm.mlir.constant(1 : i64) : i64
+  %next = llvm.add %at, %one : i64
+  llvm.store %next, %atp : i64, !llvm.ptr
+  llvm.return
+}
+func.func @_mlir_ciface_trikeshed_cluster_order(%keys: !llvm.ptr, %order: !llvm.ptr) -> i1 {
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %c2 = arith.constant 2 : i64
+  %c3 = arith.constant 3 : i64
+  %c4 = arith.constant 4 : i64
+  %c16 = arith.constant 16 : i64
+  %c23 = arith.constant 23 : i64
+  %z32 = arith.constant 0 : i32
+  %rows = llvm.alloca %c23 x !llvm.array<2 x i64> {alignment = 16 : i64} : (i64) -> !llvm.ptr
+  %heap = llvm.alloca %c16 x !llvm.array<2 x i64> {alignment = 16 : i64} : (i64) -> !llvm.ptr
+  %pegs = llvm.alloca %c16 x !llvm.array<2 x i64> {alignment = 16 : i64} : (i64) -> !llvm.ptr
+  %counts = llvm.alloca %c2 x i32 : (i64) -> !llvm.ptr
+  %ctx = llvm.alloca %c2 x i64 : (i64) -> !llvm.ptr
+  %n = func.call @mmx_word(%keys, %c3) : (!llvm.ptr, i64) -> i64
+  %no = func.call @mmx_word(%order, %c3) : (!llvm.ptr, i64) -> i64
+  %sk = func.call @mmx_word(%keys, %c4) : (!llvm.ptr, i64) -> i64
+  %so = func.call @mmx_word(%order, %c4) : (!llvm.ptr, i64) -> i64
+  %small = arith.cmpi ule, %n, %c23 : i64
+  %same = arith.cmpi eq, %no, %n : i64
+  %unitk = arith.cmpi eq, %sk, %c1 : i64
+  %unito = arith.cmpi eq, %so, %c1 : i64
+  %a = arith.andi %small, %same : i1
+  %b = arith.andi %unitk, %unito : i1
+  %ok = arith.andi %a, %b : i1
+  scf.if %ok {
+    %kd = func.call @mmx_data(%keys) : (!llvm.ptr) -> !llvm.ptr
+    %od = func.call @mmx_data(%order) : (!llvm.ptr) -> !llvm.ptr
+    %ni = arith.index_cast %n : i64 to index
+    %i0 = arith.constant 0 : index
+    %i1 = arith.constant 1 : index
+    scf.for %i = %i0 to %ni step %i1 {
+      %ix = arith.index_cast %i : index to i64
+      %kp = llvm.getelementptr %kd[%ix] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+      %key = llvm.load %kp : !llvm.ptr -> i64
+      %rp = llvm.getelementptr %rows[%ix] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.array<2 x i64>
+      llvm.store %key, %rp : i64, !llvm.ptr
+      %ip = llvm.getelementptr %rp[8] : (!llvm.ptr) -> !llvm.ptr, i8
+      %i32 = arith.trunci %ix : i64 to i32
+      llvm.store %i32, %ip : i32, !llvm.ptr
+    }
+    llvm.store %z32, %counts : i32, !llvm.ptr
+    %pn = llvm.getelementptr %counts[1] : (!llvm.ptr) -> !llvm.ptr, i32
+    llvm.store %z32, %pn : i32, !llvm.ptr
+    llvm.store %od, %ctx : !llvm.ptr, !llvm.ptr
+    %atp = llvm.getelementptr %ctx[1] : (!llvm.ptr) -> !llvm.ptr, i64
+    llvm.store %c0, %atp : i64, !llvm.ptr
+    %c15 = arith.constant 15 : i32
+    %c8 = arith.constant 8 : i32
+    %n32 = arith.trunci %n : i64 to i32
+    %none = llvm.mlir.zero : !llvm.ptr
+    %put = llvm.mlir.addressof @mmx_order_put : !llvm.ptr
+    func.call @mmx_order(%heap, %counts, %c15, %pegs, %pn, %c8, %c16, %none, %rows, %n32, %ctx, %put) : (!llvm.ptr, !llvm.ptr, i32, !llvm.ptr, !llvm.ptr, i32, i64, !llvm.ptr, !llvm.ptr, i32, !llvm.ptr, !llvm.ptr) -> ()
+  }
+  return %ok : i1
+}

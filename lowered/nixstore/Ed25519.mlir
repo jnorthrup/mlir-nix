@@ -1,10 +1,12 @@
-// Ed25519 signature verification (RFC 8032), hollowed from lib/Store/Ed25519.cpp (after TweetNaCl's crypto_sign_open)
+// Ed25519 (RFC 8032): verification, hollowed from the old lib/Store/Ed25519.cpp (after TweetNaCl's crypto_sign_open), and
+// signing (crypto_sign, detached) and a secret key's public key, for nix key; the primops call these entries directly.
+// Verification:
 // into MLIR: the field arithmetic over GF(2^255-19) as 16 signed 64-bit limbs (gf = memref<16xi64>: set/car/sel/pack/
 // neq/par/unpack/A/Z/M/S/inv/pow2523), the point arithmetic in extended coordinates (add/cswap/pack/scalarmult/
 // scalarbase/unpackneg), the scalar reduction mod L (modL/reduce), the canonical-S check, the SHA-512 of R || A || M
 // (through Sha512.mlir's entries beside it) and the final comparison.  The base64 decoding of the signature and the key
 // (Ed25519.cpp's old unbase64: '=' ends the data, any other byte outside the standard alphabet makes it empty) is here
-// too, so lib/Store/Ed25519.cpp keeps only the bridge ed25519VerifyBase64 -> mlnix_ed25519_verify_b64.
+// too, so no C++ is left: cryptoVerify calls mlnix_ed25519_verify_b64, cryptoSign mlnix_ed25519_sign_b64.
 //
 // Entries (C ABI, nothing allocated on the heap, nothing thrown):
 //   mlnix_ed25519_verify(sig, siglen, msg, msglen, key, keylen) -> 1 valid / 0 not   (raw bytes; sig 64, key 32)
@@ -795,4 +797,194 @@ func.func @mlnix_ed25519_verify_b64(%sig: !llvm.ptr, %siglen: i64, %msg: !llvm.p
   %kp = func.call @ed_addr64(%kb) : (memref<64xi8>) -> !llvm.ptr
   %r = func.call @mlnix_ed25519_verify(%sp, %ns2, %msg, %mlen, %kp, %nk2) : (!llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr, i64) -> i32
   return %r : i32
+}
+
+// -- signing (TweetNaCl's crypto_sign, detached; crypto_sign_ed25519_sk_to_pk) --------------------------------------
+// The secret key is libsodium's 64 bytes: the 32-byte seed, then the public key.  d = SHA-512(seed), clamped; the
+// public key is [d[0..32)]B packed.  A signature over m: r = SHA-512(d[32..64) || m) mod L, R = [r]B packed,
+// h = SHA-512(R || A || m) mod L, S = (r + h·a) mod L (a = clamped d[0..32)); the signature R || S.
+
+// mlnix_ed25519_pk(sk, pk): pk (32 bytes) from the secret key's seed (sk's first 32 bytes)
+func.func @mlnix_ed25519_pk(%sk: !llvm.ptr, %pk: !llvm.ptr) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c32 = arith.constant 32 : index
+  %k32 = arith.constant 32 : i64
+  %d = memref.alloca() : memref<64xi8>
+  func.call @ed_seedhash(%sk, %d) : (!llvm.ptr, memref<64xi8>) -> ()
+  %a = memref.alloca() : !by
+  scf.for %i = %c0 to %c32 step %c1 {
+    %b = memref.load %d[%i] : memref<64xi8>
+    memref.store %b, %a[%i] : !by
+  }
+  %p0 = memref.alloca() : !gf
+  %p1 = memref.alloca() : !gf
+  %p2 = memref.alloca() : !gf
+  %p3 = memref.alloca() : !gf
+  func.call @ed_scalarbase(%p0, %p1, %p2, %p3, %a) : (!gf, !gf, !gf, !gf, !by) -> ()
+  %out = memref.alloca() : !by
+  func.call @ed_packpt(%out, %p0, %p1, %p2, %p3) : (!by, !gf, !gf, !gf, !gf) -> ()
+  func.call @ed_store32(%pk, %out) : (!llvm.ptr, !by) -> ()
+  return
+}
+
+// mlnix_ed25519_sign(sig, msg, mlen, sk): the detached signature (64 bytes) of msg by the 64-byte secret key sk
+func.func @mlnix_ed25519_sign(%sig: !llvm.ptr, %msg: !llvm.ptr, %mlen: i64, %sk: !llvm.ptr) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c32 = arith.constant 32 : index
+  %c64 = arith.constant 64 : index
+  %k32 = arith.constant 32 : i64
+  %z = arith.constant 0 : i64
+  %d = memref.alloca() : memref<64xi8>
+  func.call @ed_seedhash(%sk, %d) : (!llvm.ptr, memref<64xi8>) -> ()
+  // r = SHA-512(d[32..64) || m) mod L
+  %cx = memref.alloca() {alignment = 16 : i64} : memref<26xi64>
+  %cxp = func.call @ed_ctx(%cx) : (memref<26xi64>) -> !llvm.ptr
+  %dp = func.call @ed_addr64(%d) : (memref<64xi8>) -> !llvm.ptr
+  %dhi = llvm.getelementptr %dp[32] : (!llvm.ptr) -> !llvm.ptr, i8
+  func.call @mlnix_sha512_init(%cxp) : (!llvm.ptr) -> ()
+  func.call @mlnix_sha512_update(%cxp, %dhi, %k32) : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  func.call @mlnix_sha512_update(%cxp, %msg, %mlen) : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  %r = memref.alloca() : memref<64xi8>
+  %rp = func.call @ed_addr64(%r) : (memref<64xi8>) -> !llvm.ptr
+  func.call @mlnix_sha512_final(%cxp, %rp) : (!llvm.ptr, !llvm.ptr) -> ()
+  func.call @ed_reduce(%r) : (memref<64xi8>) -> ()
+  // R = [r]B
+  %r32 = memref.alloca() : !by
+  scf.for %i = %c0 to %c32 step %c1 {
+    %b = memref.load %r[%i] : memref<64xi8>
+    memref.store %b, %r32[%i] : !by
+  }
+  %p0 = memref.alloca() : !gf
+  %p1 = memref.alloca() : !gf
+  %p2 = memref.alloca() : !gf
+  %p3 = memref.alloca() : !gf
+  func.call @ed_scalarbase(%p0, %p1, %p2, %p3, %r32) : (!gf, !gf, !gf, !gf, !by) -> ()
+  %R = memref.alloca() : !by
+  func.call @ed_packpt(%R, %p0, %p1, %p2, %p3) : (!by, !gf, !gf, !gf, !gf) -> ()
+  // h = SHA-512(R || A || m) mod L (A: the secret key's second half)
+  %Rp = func.call @ed_addr32(%R) : (!by) -> !llvm.ptr
+  %pk = llvm.getelementptr %sk[32] : (!llvm.ptr) -> !llvm.ptr, i8
+  func.call @mlnix_sha512_init(%cxp) : (!llvm.ptr) -> ()
+  func.call @mlnix_sha512_update(%cxp, %Rp, %k32) : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  func.call @mlnix_sha512_update(%cxp, %pk, %k32) : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  func.call @mlnix_sha512_update(%cxp, %msg, %mlen) : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  %h = memref.alloca() : memref<64xi8>
+  %hp = func.call @ed_addr64(%h) : (memref<64xi8>) -> !llvm.ptr
+  func.call @mlnix_sha512_final(%cxp, %hp) : (!llvm.ptr, !llvm.ptr) -> ()
+  func.call @ed_reduce(%h) : (memref<64xi8>) -> ()
+  // S = (r + h·a) mod L: x[i] = r[i] for i < 32, then x[i+j] += h[i]·a[j]
+  %x = memref.alloca() : memref<64xi64>
+  scf.for %i = %c0 to %c64 step %c1 {
+    memref.store %z, %x[%i] : memref<64xi64>
+  }
+  scf.for %i = %c0 to %c32 step %c1 {
+    %rb = memref.load %r[%i] : memref<64xi8>
+    %rv = arith.extui %rb : i8 to i64
+    memref.store %rv, %x[%i] : memref<64xi64>
+  }
+  scf.for %i = %c0 to %c32 step %c1 {
+    %hb = memref.load %h[%i] : memref<64xi8>
+    %hv = arith.extui %hb : i8 to i64
+    scf.for %j = %c0 to %c32 step %c1 {
+      %ab = memref.load %d[%j] : memref<64xi8>
+      %av = arith.extui %ab : i8 to i64
+      %ij = arith.addi %i, %j : index
+      %xv = memref.load %x[%ij] : memref<64xi64>
+      %pr = arith.muli %hv, %av : i64
+      %s = arith.addi %xv, %pr : i64
+      memref.store %s, %x[%ij] : memref<64xi64>
+    }
+  }
+  %S = memref.alloca() : memref<64xi8>
+  func.call @ed_modL(%S, %x) : (memref<64xi8>, memref<64xi64>) -> ()
+  // the signature: R || S
+  func.call @ed_store32(%sig, %R) : (!llvm.ptr, !by) -> ()
+  %sig2 = llvm.getelementptr %sig[32] : (!llvm.ptr) -> !llvm.ptr, i8
+  %S32 = memref.alloca() : !by
+  scf.for %i = %c0 to %c32 step %c1 {
+    %b = memref.load %S[%i] : memref<64xi8>
+    memref.store %b, %S32[%i] : !by
+  }
+  func.call @ed_store32(%sig2, %S32) : (!llvm.ptr, !by) -> ()
+  return
+}
+
+// mlnix_ed25519_sign_b64(out, msg, mlen, key, keylen): by a base64 secret key (64 bytes once decoded) the signature of
+// msg (64 bytes), or for mlen 0 the public key (32 bytes), into out; the count written, 0 for a key not 64 bytes long
+func.func @mlnix_ed25519_sign_b64(%out: !llvm.ptr, %msg: !llvm.ptr, %mlen: i64, %key: !llvm.ptr, %keylen: i64) -> i64 {
+  %k0 = arith.constant 0 : i64
+  %k32 = arith.constant 32 : i64
+  %k64 = arith.constant 64 : i64
+  %kb = memref.alloca() : memref<64xi8>
+  %nk = func.call @ed_unb64(%key, %keylen, %kb) : (!llvm.ptr, i64, memref<64xi8>) -> i64
+  %ok = arith.cmpi eq, %nk, %k64 : i64
+  %r = scf.if %ok -> (i64) {
+    %kp = func.call @ed_addr64(%kb) : (memref<64xi8>) -> !llvm.ptr
+    %pkOnly = arith.cmpi eq, %mlen, %k0 : i64
+    %w = scf.if %pkOnly -> (i64) {
+      func.call @mlnix_ed25519_pk(%kp, %out) : (!llvm.ptr, !llvm.ptr) -> ()
+      scf.yield %k32 : i64
+    } else {
+      func.call @mlnix_ed25519_sign(%out, %msg, %mlen, %kp) : (!llvm.ptr, !llvm.ptr, i64, !llvm.ptr) -> ()
+      scf.yield %k64 : i64
+    }
+    scf.yield %w : i64
+  } else {
+    scf.yield %k0 : i64
+  }
+  return %r : i64
+}
+
+// d = SHA-512(the seed: sk's first 32 bytes), its first half clamped (d[0] &= 248; d[31] &= 127; d[31] |= 64)
+func.func private @ed_seedhash(%sk: !llvm.ptr, %d: memref<64xi8>) {
+  %c0 = arith.constant 0 : index
+  %c31 = arith.constant 31 : index
+  %k32 = arith.constant 32 : i64
+  %m248 = arith.constant -8 : i8
+  %m127 = arith.constant 127 : i8
+  %o64 = arith.constant 64 : i8
+  %cx = memref.alloca() {alignment = 16 : i64} : memref<26xi64>
+  %cxp = func.call @ed_ctx(%cx) : (memref<26xi64>) -> !llvm.ptr
+  func.call @mlnix_sha512_init(%cxp) : (!llvm.ptr) -> ()
+  func.call @mlnix_sha512_update(%cxp, %sk, %k32) : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  %dp = func.call @ed_addr64(%d) : (memref<64xi8>) -> !llvm.ptr
+  func.call @mlnix_sha512_final(%cxp, %dp) : (!llvm.ptr, !llvm.ptr) -> ()
+  %d0 = memref.load %d[%c0] : memref<64xi8>
+  %d0c = arith.andi %d0, %m248 : i8
+  memref.store %d0c, %d[%c0] : memref<64xi8>
+  %d31 = memref.load %d[%c31] : memref<64xi8>
+  %d31a = arith.andi %d31, %m127 : i8
+  %d31b = arith.ori %d31a, %o64 : i8
+  memref.store %d31b, %d[%c31] : memref<64xi8>
+  return
+}
+
+func.func private @ed_ctx(%cx: memref<26xi64>) -> !llvm.ptr {
+  %cxi = memref.extract_aligned_pointer_as_index %cx : memref<26xi64> -> index
+  %cxi64 = arith.index_cast %cxi : index to i64
+  %cxp = llvm.inttoptr %cxi64 : i64 to !llvm.ptr
+  return %cxp : !llvm.ptr
+}
+
+func.func private @ed_addr32(%a: !by) -> !llvm.ptr {
+  %ai = memref.extract_aligned_pointer_as_index %a : !by -> index
+  %ai64 = arith.index_cast %ai : index to i64
+  %ap = llvm.inttoptr %ai64 : i64 to !llvm.ptr
+  return %ap : !llvm.ptr
+}
+
+// 32 bytes of a out to p
+func.func private @ed_store32(%p: !llvm.ptr, %a: !by) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c32 = arith.constant 32 : index
+  scf.for %i = %c0 to %c32 step %c1 {
+    %b = memref.load %a[%i] : !by
+    %i64 = arith.index_cast %i : index to i64
+    %q = llvm.getelementptr %p[%i64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+    llvm.store %b, %q : i8, !llvm.ptr
+  }
+  return
 }

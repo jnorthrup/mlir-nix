@@ -28,6 +28,24 @@ include(AddLLVM)
 include(AddMLIR)
 include(HandleLLVMOptions)
 
+# ThinLTO across the C++ and the lowered MLIR (docs/GAPS.md B69): every hollowed interface is a C ABI call between the
+# two, Bindings::get's row search and the bridges' callbacks among them, which only the linker can inline across.  AUTO
+# turns it on where the C++ compiler is the clang of the LLVM the modules are lowered with (one bitcode) and the
+# toolchain links an IPO program (CheckIPOSupported); lib/CMakeLists.txt then links each lowered module as bitcode.
+set(MLNIX_THINLTO AUTO CACHE STRING "ThinLTO across the C++ and the lowered modules: AUTO, ON or OFF")
+if(MLNIX_THINLTO STREQUAL "AUTO")
+  string(REGEX MATCH "^[0-9]+" MLNIX_CXX_MAJOR "${CMAKE_CXX_COMPILER_VERSION}")
+  set(MLNIX_THINLTO OFF)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MLNIX_CXX_MAJOR STREQUAL LLVM_VERSION_MAJOR)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT MLNIX_THINLTO LANGUAGES C CXX)
+  endif()
+endif()
+if(MLNIX_THINLTO)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+endif()
+message(STATUS "ThinLTO across the C++ and the lowered modules: ${MLNIX_THINLTO}")
+
 include_directories(${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})
 include_directories(${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
 link_directories(${LLVM_BUILD_LIBRARY_DIR})

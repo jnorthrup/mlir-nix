@@ -9,6 +9,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+extern char **environ;
+extern "C" int64_t mlnix_ed25519_sign_b64(char *out, const char *msg, int64_t mlen, const char *key, int64_t keylen); // Ed25519.mlir
+extern "C" int mlnix_ed25519_verify_b64(const char *sig, size_t siglen, const char *msg, size_t mlen, const char *key, size_t keylen);
+extern "C" int64_t nixstore_ts_argv(const char *, const void *, int64_t, char **);
+
 namespace nixev {
 
 using A = Value **;
@@ -46,12 +51,20 @@ static composite::Text drvMsg(int64_t c, std::string_view a = {}, std::string_vi
 
 static void addOutputsToResult(EvalState &st, EvalState::BindingsBuilder &bb, std::string_view drvPath,
                                const nixstore::Derivation &drv) {
-  for (auto &[name, o] : drv.outputs) {
-    composite::Text p = o.kind == nixstore::DerivationOutput::CAFixed && o.path.empty()
-                            ? o.fixedPath(st.store->storeDir(), drv.name, name) : o.path.clone();
-    st.mkString(bb.alloc(name), p, NixStringContext{st.copyString(drvMsg(DM_OUTCTX, name, drvPath))});
-  }
+  for (auto &[name, o] : drv.outputs)
+    st.mkString(bb.alloc(name), o.pathIn(st.store->storeDir(), drv.name, name), NixStringContext{st.copyString(drvMsg(DM_OUTCTX, name, drvPath))});
 }
+
+/// `import` of a valid store derivation: <nix/imported-drv-to-derivation.nix> on its path; false for any other path.
+bool importDerivation(EvalState &st, std::string_view path, Value &v, PosPtr pos) {
+  if (!path.ends_with(".drv") || !nixstore::isInStore(st.store->storeDir(), path) || !st.store->isValidPath(path)) return false;
+  Value *p = st.allocValue();
+  st.mkString(*p, path);
+  st.callFunction(*st.evalFile("/__corepkgs__/imported-drv-to-derivation.nix"), *p, v, pos);
+  return st.forceAttrs(v, pos, "while calling imported-drv-to-derivation.nix.gen.hh"), true;
+}
+
+static composite::MutableSeries<composite::Text> wordsOf(EvalState &st, Value &list, PosPtr pos);
 
 static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
   st.forceAttrs(*args[0], pos, "while evaluating the argument passed to builtins.derivationStrict");
@@ -143,13 +156,7 @@ static void derivationStrict(EvalState &st, A args, Value &v, PosPtr pos) {
           else if (i->name == st.s.outputHash) outputHash = composite::Text(st.forceStringNoCtx(*i->value, pos));
           else if (i->name == st.s.outputHashAlgo) outputHashAlgo = parseAlgo(st.forceStringNoCtx(*i->value, pos));
           else if (i->name == st.s.outputHashMode) handleHashMode(st.forceStringNoCtx(*i->value, pos));
-          else if (i->name == st.s.outputs) {
-            st.forceList(*i->value, pos, "");
-            auto strs = i->value->values() |cp::α| [&](Value &e) { return composite::Text(st.forceStringNoCtx(e, pos)); };
-            composite::MutableSeries<composite::Text> ss;
-            for (uint32_t k = 0, n = strs.size(); k < n; k++) ss.append(strs[k]);
-            handleOutputs(ss);
-          }
+          else if (i->name == st.s.outputs) handleOutputs(wordsOf(st, *i->value, pos));
           if (nixev_ts_drv_word(key.data(), int64_t(key.size()), 5, 11) >= 0) st.warn(drvMsg(DM_LEGACY, drvName, key)); // structuredAttrs disables it
         } else {
           const StringContext *own = nullptr;
@@ -303,23 +310,38 @@ static void addPath(EvalState &st, PosPtr pos, std::string_view name, std::strin
   throw EvalError(se.what()).addTrace(nullptr, composite::cat("while adding path '", path, "'"));
 }
 
-static composite::Text downloadToTemp(std::string_view url, PosPtr pos) {
-  char tmpl[] = "/tmp/mlnix-dl-XXXXXX";
-  int fd = mkstemp(tmpl);
-  if (fd < 0) throw EvalError("cannot create temporary file", pos);
-  close(fd);
-  composite::Text out;
-  int rc;
-  if (url.rfind("file://", 0) == 0) {
-    rc = nixstore::runProgram("cp", progArgs(url.substr(7), tmpl), &out);
-  } else {
-    rc = nixstore::runProgram("curl", progArgs("-fsSL", "--retry", "3", "-o", tmpl, url), &out);
+/// A fetch's temporary file or tree, deleted however the fetch ends (a store's error, a hash that does not match).
+struct Gone { const char *d; ~Gone() { nixstore::deletePathRecursive(d); } };
+
+/// Nix's fetch into the store: the URL's bytes into a fresh temporary directory (as Nix's prefetchFile names it,
+/// $TMPDIR/nix-PID-N/tmp), made executable or unpacked (an archive's one top-level entry, else all of it: `one` says
+/// whether a single entry is taken when it is not a directory), its hash in algo (its NAR's when recursive) refused
+/// unless it is `expected` (the store's words), added under name.  The hash is put in *got.  Temporaries go however it ends.
+static composite::Text fetchIntoStore(EvalState &st, std::string_view url, std::string_view name, nixstore::HashAlgo algo, bool recursive,
+                                      bool unpack, bool executable, bool one, composite::Maybe<nixstore::Hash> expected, PosPtr pos,
+                                      nixstore::Hash *got = nullptr) {
+  try { nixstore::checkName(name); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
+  auto method = recursive ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
+  if (composite::Text p = expected ? nixstore::makeFixedOutputPath(st.store->storeDir(), name, method, *expected) : composite::Text(); !p.empty() && st.store->isValidPath(p)) {
+    if (got) *got = *expected; // a path already there under the expected hash, taken as it is
+    return p;
   }
-  if (rc != 0) {
-    unlink(tmpl);
-    throw EvalError(composite::cat("unable to download '", url, "': HTTP error (curl exit code ", rc, ")"), pos);
+  composite::Text dir = nixsys::tempDir(composite::cat("nix-", getpid()).c_str()), src = dir + "/tmp", tree = dir + "/unpacked", out;
+  if (dir.empty()) throw EvalError(composite::cat("creating temporary directory: ", strerror(errno)), pos);
+  Gone gone{dir.c_str()};
+  try { nixstore::download(url, src); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
+  if (executable) chmod(src.c_str(), 0700);
+  if (unpack) {
+    mkdir(tree.c_str(), 0700);
+    if (nixstore::runProgram("tar", progArgs("xf", src, "-C", tree), &out) != 0) throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
+    auto entries = nixstore::dirNames(tree);
+    if (entries.empty() && one) throw EvalError(composite::cat("archive '", url, "' is empty"), pos);
+    src = entries.size() == 1 && (one || nixstore::typeOf(composite::cat(tree, '/', entries[0])) == 'd') ? composite::cat(tree, '/', entries[0]) : composite::mv(tree);
   }
-  return composite::Text(tmpl);
+  if (got) *got = recursive ? nixstore::hashPath(src, nullptr, algo).a : nixstore::hashFile(algo, src);
+  if (got && expected && !(*got == *expected)) throw EvalError(composite::cat("hash mismatch for '", src, "'"), pos); // prefetchFile's words
+  nixstore::Store::FetchWrites writes(*st.store);
+  return st.store->addToStore(name, src, method, algo, nullptr, {}, expected);
 }
 
 // Nix 2.35.4's fetch (primops/fetchTree.cc): url, sha256 and name, each forced at its attribute; the name (else the URL's
@@ -354,39 +376,7 @@ static void fetchImpl(EvalState &st, A args, Value &v, PosPtr pos, bool unpack, 
   }
   if (st.settings.pureEval && !expected)
     throw EvalError(composite::cat("in pure evaluation mode, '", who, "' requires a 'sha256' argument"), pos);
-  auto method = unpack ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
-  if (expected) {
-    composite::Text exp = nixstore::makeFixedOutputPath(st.store->storeDir(), name, method, *expected);
-    if (st.store->isValidPath(exp)) {
-      st.mkStoreString(v, exp);
-      return;
-    }
-  }
-  composite::Text file = downloadToTemp(url, pos);
-  composite::Text dst;
-  nixstore::Store::FetchWrites writes(*st.store);
-  if (unpack) {
-    char dtmpl[] = "/tmp/mlnix-unpack-XXXXXX";
-    if (!mkdtemp(dtmpl)) throw EvalError("cannot create temporary directory", pos);
-    composite::Text out;
-    int rc = nixstore::runProgram("tar", progArgs("xf", file, "-C", dtmpl), &out);
-    unlink(file.c_str());
-    if (rc != 0) {
-      nixstore::deletePathRecursive(dtmpl);
-      throw EvalError(composite::cat("failed to unpack '", url, "'"), pos);
-    }
-    // Use the single top-level directory if there is one.
-    composite::MutableSeries<composite::Text> entries = nixstore::dirNames(dtmpl);
-    composite::Text root(dtmpl);
-    if (entries.size() == 1 && nixstore::typeOf(composite::cat(root, '/', entries[0])) == 'd') root.put('/').put(entries[0]);
-    dst = st.store->addToStore(name, root, method, nixstore::HashAlgo::SHA256, nullptr, {}, expected);
-    nixstore::deletePathRecursive(dtmpl);
-  } else {
-    dst = st.store->addToStore(name, file, method, expected ? expected->algo : nixstore::HashAlgo::SHA256, nullptr, {},
-                               expected);
-    unlink(file.c_str());
-  }
-  st.mkStoreString(v, dst);
+  st.mkStoreString(v, fetchIntoStore(st, url, name, expected && !unpack ? expected->algo : nixstore::HashAlgo::SHA256, unpack, unpack, false, false, expected, pos));
 }
 
 // Nix's fetchTree checks before it fetches (primops/fetchTree.cc, fetchers/tarball.cc), which lib/Corepkgs/flake.nix then
@@ -426,33 +416,29 @@ static void corepkgCall(EvalState &st, const char *attr, A args, Value &v, PosPt
 
 static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
   composite::Text url, ref, rev, name("source");
-  bool submodules = false, shallow = false, allRefs = false;
+  bool submodules = false, shallow = false;
+  auto urlOf = [&](Value &x) { NixStringContext ctx; return st.coerceToString(x, ctx, false, false, pos); };
   st.forceValue(*args[0], pos);
   if (args[0]->type == VType::Attrs) {
     for (auto &a : *args[0]->attrs) {
       auto n = st.symbols[a.name];
-      if (n == "url") {
-        NixStringContext ctx;
-        url = st.coerceToString(*a.value, ctx, false, false, pos);
-      } else if (n == "ref") ref = composite::Text(st.forceStringNoCtx(*a.value, pos));
+      if (n == "url") url = urlOf(*a.value);
+      else if (n == "ref") ref = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else if (n == "rev") rev = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else if (n == "name") name = composite::Text(st.forceStringNoCtx(*a.value, pos));
       else if (n == "submodules") submodules = st.forceBool(*a.value, pos);
       else if (n == "shallow") shallow = st.forceBool(*a.value, pos);
-      else if (n == "allRefs") allRefs = st.forceBool(*a.value, pos);
+      else if (n == "allRefs") st.forceBool(*a.value, pos); // every ref is fetched anyway
       else if (n == "narHash" || n == "lastModified" || n == "revCount" || n == "exportIgnore") {
       } else throw EvalError(composite::cat("unsupported argument '", n, "' to 'fetchGit'"), pos);
     }
-  } else {
-    NixStringContext ctx;
-    url = st.coerceToString(*args[0], ctx, false, false, pos);
-  }
-  (void)allRefs;
+  } else url = urlOf(*args[0]);
   if (st.settings.pureEval && rev.empty())
     throw EvalError("in pure evaluation mode, 'fetchGit' requires a Git revision", pos);
-  char tmpl[] = "/tmp/mlnix-git-XXXXXX";
-  if (!mkdtemp(tmpl)) throw EvalError("cannot create temporary directory", pos);
-  composite::Text dir = composite::cat(tmpl, "/checkout");
+  composite::Text tmp = nixsys::tempDir("mlnix-git");
+  if (tmp.empty()) throw EvalError("cannot create temporary directory", pos);
+  Gone gone{tmp.c_str()}; // the checkout, however this ends
+  composite::Text dir = composite::cat(tmp, "/checkout");
   composite::Text out;
   composite::MutableSeries<composite::Text> cloneArgs = {"clone", "--quiet"};
   if (shallow && rev.empty()) cloneArgs.append("--depth=1");
@@ -462,14 +448,9 @@ static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
   }
   cloneArgs.append(url.clone());
   cloneArgs.append(dir.clone());
-  if (nixstore::runProgram("git", cloneArgs, &out) != 0) {
-    nixstore::deletePathRecursive(tmpl);
-    throw EvalError(composite::cat("failed to clone '", url, "'"), pos);
-  }
-  if (!rev.empty() && nixstore::runProgram("git", progArgs("-C", dir, "checkout", "--quiet", rev), &out) != 0) {
-    nixstore::deletePathRecursive(tmpl);
+  if (nixstore::runProgram("git", cloneArgs, &out) != 0) throw EvalError(composite::cat("failed to clone '", url, "'"), pos);
+  if (!rev.empty() && nixstore::runProgram("git", progArgs("-C", dir, "checkout", "--quiet", rev), &out) != 0)
     throw EvalError(composite::cat("cannot find Git revision '", rev, "' in '", url, "'"), pos);
-  }
   if (submodules) nixstore::runProgram("git", progArgs("-C", dir, "submodule", "update", "--init", "--recursive", "--quiet"), &out);
   composite::Text headRev;
   nixstore::runProgram("git", progArgs("-C", dir, "rev-parse", "HEAD"), &headRev);
@@ -481,14 +462,8 @@ static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
   nixstore::deletePathRecursive(composite::cat(dir, "/.git"));
   composite::Text dst;
   nixstore::Store::FetchWrites writes(*st.store);
-  try {
-    dst = st.store->addToStore(name, dir);
-  } catch (nixstore::Error &e) {
-    nixstore::deletePathRecursive(tmpl);
-    throw EvalError(e.what(), pos);
-  }
+  try { dst = st.store->addToStore(name, dir); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
   auto [narHash, narSize] = nixstore::hashPath(st.store->toReal(dst));
-  nixstore::deletePathRecursive(tmpl);
   EvalState::BindingsBuilder bb(st);
   st.mkStoreString(bb.alloc(st.s.outPath), dst);
   st.mkString(bb.alloc(st.s.rev), headRev);
@@ -568,7 +543,8 @@ void registerStoreBuiltins(EvalState &state) {
       mustBeDir = (sv.size() >= 1 && sv.back() == '/') || (sv.size() >= 2 && sv.substr(sv.size() - 2) == "/.");
     }
     composite::Text p = st.realisedPath(*args[0], pos); // its errors propagate, as Nix's (it catches a restricted path alone)
-    composite::Text real = st.realisePath(nixfe::canonPath(p), pos);
+    composite::Text real;
+    try { real = st.realisePath(nixfe::canonPath(p), pos); } catch (RestrictedPathError &) { return st.mkBool(v, false); } // Nix's: false
     struct stat sb;
     nixprefetch::note('S', real.c_str());
     bool ok = mustBeDir ? (stat(real.c_str(), &sb) == 0 && S_ISDIR(sb.st_mode)) : (stat(real.c_str(), &sb) == 0 || nixstore::pathExists(real));
@@ -576,8 +552,8 @@ void registerStoreBuiltins(EvalState &state) {
   });
   S.addPrimOp("__readFile", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text p = st.realisedPath(*args[0], pos);
-    composite::Text real = regularFile(st.realisePath(p, pos));
-    composite::Text s = nixstore::readFile(real);
+    // a corepkg (<nix/get-env.sh>) is read from the binary as import reads it; any other path from its file
+    composite::Text s = p.starts_with("/__corepkgs__/") ? readSource(p) : nixstore::readFile(regularFile(st.realisePath(p, pos)));
     if (s.find('\0') != composite::npos)
       throw EvalError(composite::cat("the contents of the file '", p, "' cannot be represented as a Nix string"), pos);
     NixStringContext refs;
@@ -657,14 +633,14 @@ void registerStoreBuiltins(EvalState &state) {
       else throw EvalError(composite::cat("unsupported argument '", n, "' to 'builtins.path'"), st.positionOf(a));
     }
     if (path.empty()) throw EvalError("missing required 'path' attribute in the first argument to 'builtins.path'", pos);
-    if (name.empty()) name = nixstore::baseNameOf(path);
+    if (name.empty()) name = nixstore::baseNameOf(path, "source");
     addPath(st, pos, name, path, filter, method, expected, v, ctx);
   });
   S.addPrimOp("__filterSource", [](EvalState &st, A args, Value &v, PosPtr pos) {
     NixStringContext ctx;
     composite::Text path = st.coerceToPath(*args[1], ctx, pos, "while evaluating the second argument (the path to filter) passed to 'builtins.filterSource'");
     st.forceFunction(*args[0], pos, "while evaluating the first argument passed to builtins.filterSource");
-    addPath(st, pos, nixstore::baseNameOf(path), path, args[0], nixstore::FileIngestionMethod::NixArchive,
+    addPath(st, pos, nixstore::baseNameOf(path, "source"), path, args[0], nixstore::FileIngestionMethod::NixArchive,
             nullptr, v, ctx);
   });
   S.addPrimOp("__fetchurl", [](EvalState &st, A args, Value &v, PosPtr pos) { fetchImpl(st, args, v, pos, false, "fetchurl"); });
@@ -700,6 +676,7 @@ static composite::MutableSeries<composite::Text> wordsOf(EvalState &st, Value &l
   for (size_t i = 0; i < list.listSize(); i++) words.append(composite::Text(st.forceStringNoCtx(*list.list.elems[i], pos)));
   return words;
 }
+static nixstore::SortedSet setOf(EvalState &st, Value &set, const char *name, PosPtr pos) { auto w = wordsOf(st, *namedArg(st, set, name, pos), pos); return {w.begin(), w.end()}; }
 
 static void fsEffect(EvalState &st, Value &v, PosPtr pos, const char *what, int rc, std::string_view path) {
   if (rc != 0) throw EvalError(composite::cat("cannot ", what, " '", path, "': ", strerror(errno)), pos);
@@ -709,9 +686,7 @@ static void fsEffect(EvalState &st, Value &v, PosPtr pos, const char *what, int 
 static void registerBoundary(EvalState &S) {
   S.addPrimOp("fsMkdir", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path(st.forceStringNoCtx(*args[0], pos));
-    int rc = mkdir(path.c_str(), 0755);
-    if (rc != 0 && errno == EEXIST) rc = 0;
-    fsEffect(st, v, pos, "create directory", rc, path);
+    fsEffect(st, v, pos, "create directory", mkdir(path.c_str(), 0755) != 0 && errno != EEXIST, path); // one already there is fine
   });
   S.addPrimOp("fsSymlink", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text target = pathArg(st, *args[0], "target", pos), link = pathArg(st, *args[0], "link", pos);
@@ -722,64 +697,142 @@ static void registerBoundary(EvalState &S) {
     fsEffect(st, v, pos, "rename", rename(from.c_str(), to.c_str()), from);
   });
   S.addPrimOp("fsWrite", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    composite::Text path = pathArg(st, *args[0], "path", pos), text = pathArg(st, *args[0], "text", pos);
-    nixstore::writeFile(path, text);
-    st.mkNull(v);
+    nixstore::writeFile(pathArg(st, *args[0], "path", pos), pathArg(st, *args[0], "text", pos)), st.mkNull(v);
   });
-  S.addPrimOp("fsUnlink", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    composite::Text path(st.forceStringNoCtx(*args[0], pos));
-    unlink(path.c_str());
-    st.mkNull(v);
+  S.addPrimOp("fsUnlink", [](EvalState &st, A args, Value &v, PosPtr pos) { // a file, or a tree and all in it
+    nixstore::deletePathRecursive(st.forceStringNoCtx(*args[0], pos)), st.mkNull(v);
   });
-  S.addPrimOp("storeValid", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.mkBool(v, st.store->isValidPath(st.forceStringNoCtx(*args[0], pos)));
+  // storePrefetch { url; name; algo; recursive; unpack; executable; expected (SRI or null); }: Nix's prefetchFile,
+  // { path; hash (SRI); }
+  S.addPrimOp("storePrefetch", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    auto flag = [&](const char *n) { return st.forceBool(*namedArg(st, *args[0], n, pos), pos); };
+    auto algo = nixstore::parseHashAlgo(pathArg(st, *args[0], "algo", pos)).value_or(nixstore::HashAlgo::SHA256);
+    Value *want = namedArg(st, *args[0], "expected", pos);
+    composite::Maybe<nixstore::Hash> expected;
+    if (st.forceValue(*want, pos), want->type != VType::Null) expected = nixstore::parseHash(st.forceStringNoCtx(*want, pos), algo);
+    nixstore::Hash h;
+    composite::Text path = fetchIntoStore(st, pathArg(st, *args[0], "url", pos), pathArg(st, *args[0], "name", pos), algo, flag("recursive"),
+                                          flag("unpack"), flag("executable"), true, expected, pos, &h);
+    EvalState::BindingsBuilder bb(st);
+    st.mkString(bb.alloc(st.symbols.create("path")), path);
+    st.mkString(bb.alloc(st.symbols.create("hash")), h.to_string(nixstore::HashFormat::SRI, true));
+    st.mkAttrs(v, bb.finish());
   });
-  // storeImportNar { path; nar; narHash; references; deriver; ca; }: restore the NAR file `nar` as store path `path`, check it
-  // against `narHash`, and register it with its references (what a binary cache's narinfo says).
+  // storeAddTree { name; path; references; }: a tree added as Nix adds a profile version (its NAR's SHA-256, referring
+  // to those paths and never to itself); its store path
+  S.addPrimOp("storeAddTree", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    nixstore::Store::FetchWrites writes(*st.store);
+    st.mkString(v, st.store->addToStore(pathArg(st, *args[0], "name", pos), pathArg(st, *args[0], "path", pos), nixstore::FileIngestionMethod::NixArchive, nixstore::HashAlgo::SHA256, nullptr, setOf(st, *args[0], "references", pos)));
+  });
+  // storeImportNar { path; nar; narHash; references; deriver; ca; sigs; }: restore the NAR file `nar` as store path `path`,
+  // check it against `narHash`, and register it with its references and signatures (what a binary cache's narinfo says).
   S.addPrimOp("storeImportNar", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path = pathArg(st, *args[0], "path", pos), nar = pathArg(st, *args[0], "nar", pos);
     nixstore::PathInfo info;
-    info.path = path.clone();
-    info.deriver = pathArg(st, *args[0], "deriver", pos);
-    info.ca = pathArg(st, *args[0], "ca", pos);
-    for (auto &r : wordsOf(st, *namedArg(st, *args[0], "references", pos), pos)) info.references.insert(r);
+    info.path = path.clone(), info.deriver = pathArg(st, *args[0], "deriver", pos), info.ca = pathArg(st, *args[0], "ca", pos);
+    info.references = setOf(st, *args[0], "references", pos), info.sigs = setOf(st, *args[0], "sigs", pos);
+    for (auto &r : info.references) // registered only with its closure there (Nix's registerValidPaths)
+      if (r != path && !st.store->isValidPath(r)) throw EvalError(composite::cat("path '", r, "' is not valid"), pos);
     nixstore::Store::FetchWrites writes(*st.store);
     composite::Text real = st.store->toReal(path);
     nixstore::Hash want = nixstore::parseHash(pathArg(st, *args[0], "narHash", pos), nullptr);
-    nixstore::createDirs(nixstore::dirOf(real));
-    if (nixstore::pathExists(real)) nixstore::deletePathRecursive(real);
-    nixstore::restorePath(real, nixstore::readFile(nar));
+    nixstore::createDirs(nixstore::dirOf(real)), nixstore::deletePathRecursive(real), nixstore::restorePath(real, nixstore::readFile(nar));
     auto [got, size] = nixstore::hashPath(real);
     if (!(got == want)) {
       nixstore::deletePathRecursive(real);
       throw EvalError(composite::cat("hash mismatch in the NAR of '", path, "': wanted ", want.to_string(nixstore::HashFormat::SRI, true), ", got ",
                                      got.to_string(nixstore::HashFormat::SRI, true)), pos);
     }
-    info.narHash = got;
-    info.narSize = size;
-    st.store->registerValidPath(info);
-    st.mkNull(v);
+    info.narHash = got, info.narSize = size;
+    st.store->registerValidPath(info), st.mkNull(v);
+  });
+  // storeAddSignatures { path; sigs; }: the signatures the valid path lacks added to its info (Nix's addSignatures); how
+  // many were new
+  S.addPrimOp("storeAddSignatures", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    composite::Text path = pathArg(st, *args[0], "path", pos);
+    auto info = st.store->queryPathInfo(path);
+    if (!info) throw EvalError(composite::cat("path '", path, "' is not valid"), pos);
+    size_t had = info->sigs.size();
+    for (auto &s : setOf(st, *args[0], "sigs", pos)) info->sigs.insert(s);
+    st.store->registerValidPath(*info), st.mkInt(v, int64_t(info->sigs.size() - had));
   });
   // cryptoVerify { sig; message; key; }: an Ed25519 signature (base64) over `message` by a public key (base64).
   S.addPrimOp("cryptoVerify", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.mkBool(v, nixstore::ed25519VerifyBase64(pathArg(st, *args[0], "sig", pos), pathArg(st, *args[0], "message", pos), pathArg(st, *args[0], "key", pos)));
+    composite::Text sig = pathArg(st, *args[0], "sig", pos), msg = pathArg(st, *args[0], "message", pos), key = pathArg(st, *args[0], "key", pos);
+    st.mkBool(v, mlnix_ed25519_verify_b64(sig.data(), sig.size(), msg.data(), msg.size(), key.data(), key.size()) != 0);
   });
-  // storeDerivation DRVPATH: the derivation as `nix derivation show` prints it (JSON), from this evaluation's own record of it.
+  // cryptoSign { key; message; }: by a secret key (base64; libsodium's 64 bytes, seed and public key) the signature of
+  // `message`, or for "" the public key; base64, "" for a key that is not 64 bytes (Ed25519.mlir's sign_b64)
+  S.addPrimOp("cryptoSign", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    composite::Text key = pathArg(st, *args[0], "key", pos), msg = pathArg(st, *args[0], "message", pos);
+    char out[64]; int64_t n = mlnix_ed25519_sign_b64(out, msg.data(), int64_t(msg.size()), key.data(), int64_t(key.size())); // a signature (64) or a public key (32)
+    st.mkString(v, n ? nixstore::base64Encode(std::string_view(out, size_t(n))) : composite::Text());
+  });
+  // storeDerivation DRVPATH: the derivation's record as JSON (the pre-2.33 `nix derivation show` format: <nix/derivation-show.nix>
+  // reshapes it to 2.35's), from this evaluation's own record of it.
   S.addPrimOp("storeDerivation", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text drvPath(st.forceStringNoCtx(*args[0], pos));
     st.mkString(v, nixstore::derivationToJSON(st.store->storeDir(), drvPath, st.store->readDerivation(drvPath)));
   });
-  S.addPrimOp("fsReadLink", [](EvalState &st, A args, Value &v, PosPtr pos) { // the link's target, or null when it is not a link
+  // storeEnvDerivation { drv; script; json? }: Nix's getDerivationEnvironment (nix develop's): DRV with SCRIPT (get-env.sh,
+  // in the store) its one argument and an input, its reference checks dropped (structured attributes: JSON, the text
+  // without outputChecks), named NAME-env, each input-addressed or fixed output deferred and filled in again; written
+  S.addPrimOp("storeEnvDerivation", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    composite::Text script = pathArg(st, *args[0], "script", pos);
+    nixstore::Derivation drv = st.store->readDerivation(pathArg(st, *args[0], "drv", pos));
+    drv.args = {}, drv.args.append(script.clone()), drv.inputSrcs.insert(script);
+    if (args[0]->attrs->get(st.symbols.create("json"))) drv.structuredAttrs = pathArg(st, *args[0], "json", pos);
+    for (const char *k : {"allowedReferences", "allowedRequisites", "disallowedReferences", "disallowedRequisites"}) drv.env.erase(k);
+    drv.name = composite::cat(drv.name, "-env"), drv.env["name"] = drv.name.clone();
+    for (auto &[n, o] : drv.outputs)
+      if (o.kind == nixstore::DerivationOutput::InputAddressed || o.kind == nixstore::DerivationOutput::CAFixed) o = {}, drv.env[n] = "";
+    st.store->fillInOutputPaths(drv);
+    st.mkString(v, st.store->writeDerivation(std::move(drv)));
+  });
+  // fsLstat PATH: null where nothing is, else { type ("regular", "directory", "symlink" or "unknown"); size; executable; target
+  // (a symlink's, else null); mtime; }
+  S.addPrimOp("fsLstat", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text path(st.forceStringNoCtx(*args[0], pos));
-    char buf[4096];
-    ssize_t n = readlink(path.c_str(), buf, sizeof buf);
-    if (n < 0) st.mkNull(v);
-    else st.mkString(v, std::string_view(buf, size_t(n)));
+    struct stat sb;
+    if (lstat(path.c_str(), &sb) != 0) return st.mkNull(v);
+    EvalState::BindingsBuilder bb(st);
+    st.mkString(bb.alloc(st.symbols.create("type")), S_ISREG(sb.st_mode) ? "regular" : S_ISDIR(sb.st_mode) ? "directory" : S_ISLNK(sb.st_mode) ? "symlink" : "unknown");
+    st.mkInt(bb.alloc(st.symbols.create("size")), S_ISREG(sb.st_mode) ? int64_t(sb.st_size) : 0);
+    st.mkInt(bb.alloc(st.symbols.create("mtime")), int64_t(sb.st_mtime));
+    st.mkBool(bb.alloc(st.symbols.create("executable")), S_ISREG(sb.st_mode) && (sb.st_mode & S_IXUSR));
+    if (!S_ISLNK(sb.st_mode)) st.mkNull(bb.alloc(st.symbols.create("target"))); else st.mkString(bb.alloc(st.symbols.create("target")), nixsys::readLink(path));
+    st.mkAttrs(v, bb.finish());
+  });
+  // fsNarHash { path; algo; }: its NAR serialisation's hash in that algorithm, in SRI (a path fetch's narHash: no store)
+  S.addPrimOp("fsNarHash", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    auto algo = nixstore::parseHashAlgo(pathArg(st, *args[0], "algo", pos));
+    st.mkString(v, nixstore::hashPath(pathArg(st, *args[0], "path", pos), nullptr, algo ? *algo : nixstore::HashAlgo::SHA256).a.to_string(nixstore::HashFormat::SRI, true));
+  });
+  // utcOffset T: the host's offset from UTC at time T, in seconds east (localtime's tm_gmtoff: what %F %T in local time needs)
+  S.addPrimOp("utcOffset", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    time_t t = time_t(st.forceInt(*args[0], pos));
+    struct tm tmv;
+    st.mkInt(v, localtime_r(&t, &tmv) ? int64_t(tmv.tm_gmtoff) : 0);
+  });
+  // storeInfo PATH: null unless valid, else its info { narHash (SRI); narSize; references; deriver; ca; registrationTime;
+  // signatures; ultimate; }
+  S.addPrimOp("storeInfo", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    NixStringContext ctx; // a store path's own context is no reason to refuse it
+    std::string_view p = st.forceString(*args[0], ctx, pos);
+    auto info = st.store->queryPathInfo(p);
+    if (!info) return st.mkNull(v);
+    struct stat sb; EvalState::BindingsBuilder bb(st); // registered when its info was written
+    st.mkString(bb.alloc(st.symbols.create("narHash")), info->narHash.to_string(nixstore::HashFormat::SRI, true));
+    st.mkInt(bb.alloc(st.symbols.create("narSize")), int64_t(info->narSize));
+    auto list = [&](const char *k, const nixstore::SortedSet &xs) { Value &l = bb.alloc(st.symbols.create(k)); st.mkList(l, xs.size()); for (size_t i = 0; i < xs.size(); i++) st.mkString(*(l.list.elems[i] = st.allocValue()), xs.rows[uint32_t(i)]); };
+    list("references", info->references), list("signatures", info->sigs), st.mkBool(bb.alloc(st.symbols.create("ultimate")), info->ultimate);
+    for (auto [k, s] : {std::pair{"deriver", &info->deriver}, std::pair{"ca", &info->ca}})
+      if (s->empty()) st.mkNull(bb.alloc(st.symbols.create(k))); else st.mkString(bb.alloc(st.symbols.create(k)), *s);
+    st.mkInt(bb.alloc(st.symbols.create("registrationTime")), stat(st.store->infoFile(p).c_str(), &sb) == 0 ? int64_t(sb.st_mtime) : 0);
+    st.mkAttrs(v, bb.finish());
   });
   // A store path where it lies on disk: itself, or inside the chroot store when the store directory is not there.
-  S.addPrimOp("storeReal", [](EvalState &st, A args, Value &v, PosPtr pos) {
-    st.mkString(v, st.store->toReal(st.forceStringNoCtx(*args[0], pos)));
-  });
+  S.addPrimOp("storeReal", [](EvalState &st, A args, Value &v, PosPtr pos) { st.mkString(v, st.store->toReal(st.forceStringNoCtx(*args[0], pos))); });
   S.addPrimOp("procSelf", [](EvalState &st, A args, Value &v, PosPtr pos) { st.mkString(v, nixsys::executablePath()); });
   // procRun { prog; args; }: run it, standard error shared, and answer { status; stdout; }.
   S.addPrimOp("procRun", [](EvalState &st, A args, Value &v, PosPtr pos) {
@@ -791,17 +844,26 @@ static void registerBoundary(EvalState &S) {
     st.mkString(bb.alloc(st.symbols.create("stdout")), out);
     st.mkAttrs(v, bb.finish());
   });
-  // procExec { prog; args; }: become it (this process ends there).
+  // procEnviron null: this process's environment, NAME = VALUE.
+  S.addPrimOp("procEnviron", [](EvalState &st, A args, Value &v, PosPtr pos) {
+    EvalState::BindingsBuilder bb(st);
+    for (char **e = environ; *e; e++) if (const char *eq = strchr(*e, '=')) st.mkString(bb.alloc(st.symbols.create(std::string_view(*e, size_t(eq - *e)))), eq + 1);
+    st.mkAttrs(v, bb.finish());
+  });
+  // procExec { prog; args; env ? (this one's); }: become it (this process ends there); a prog without a slash is looked
+  // up in env's PATH.  Its failure in Nix's words (execProgramInStore's), status 1.
   S.addPrimOp("procExec", [](EvalState &st, A args, Value &v, PosPtr pos) {
     composite::Text prog = pathArg(st, *args[0], "prog", pos);
-    composite::MutableSeries<composite::Text> words = wordsOf(st, *namedArg(st, *args[0], "args", pos), pos);
-    composite::MutableSeries<char *> argv;
-    argv.append(const_cast<char *>(prog.c_str()));
-    for (auto &w : words) argv.append(const_cast<char *>(w.c_str()));
-    argv.append(nullptr);
+    composite::MutableSeries<composite::Text> words = wordsOf(st, *namedArg(st, *args[0], "args", pos), pos), envs;
+    composite::MutableSeries<char *> argv(words.size() + 2), envp;
+    nixstore_ts_argv(prog.c_str(), words.data(), int64_t(words.size()), argv.data());
+    if (const Attr *e = args[0]->attrs->get(st.symbols.create("env"))) { // execvp looks prog up in its PATH (no execvpe on macOS)
+      for (auto &a : *(st.forceAttrs(*e->value, pos), e->value->attrs)) envs.append(composite::cat(st.symbols[a.name], "=", st.forceStringNoCtx(*a.value, pos)));
+      envp.resize(envs.size() + 2), nixstore_ts_argv(nullptr, envs.data(), int64_t(envs.size()), envp.data()), environ = envp.data() + 1;
+    }
     fflush(stdout);
     execvp(prog.c_str(), argv.data());
-    throw EvalError(composite::cat("cannot execute '", prog, "': ", strerror(errno)), pos);
+    nixsys::lineToStderr(composite::cat("error: unable to execute '", prog, "': ", strerror(errno))), exit(1);
   });
 }
 

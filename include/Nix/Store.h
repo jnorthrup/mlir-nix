@@ -27,6 +27,14 @@ struct Error : std::runtime_error {
   explicit Error(const composite::Text &m) : std::runtime_error(m.c_str()) {}
   template <class V> requires(composite::ByteView<V> && !composite::same<V, composite::Text>) explicit Error(const V &m) : std::runtime_error(composite::Text(m).c_str()) {}
 };
+/// A build that failed (Nix's "Cannot build '...'" with its reason and output paths), then each dependent's that failed by
+/// it ("1 dependency failed"), as Nix reports each; the commands exit 100 for it, as Nix's do.
+struct BuildError : Error {
+  using Error::Error;
+  composite::MutableSeries<composite::Text> more; // each dependent that failed by it, its own "Cannot build"
+  composite::MutableSeries<composite::Text> log;  // the failed builder's last lines (up to 25), the nix command's report
+  composite::Text drvPath;                        // whose log they are
+};
 
 /// A copy of a value, said out loud: a Text is cloned, anything else is copied.
 template <class T> T copyOf(const T &v) {
@@ -117,6 +125,13 @@ template <class V> struct SortedMap {
     return i >= 0 ? begin() + i : settle(i, Row{composite::Text(k), V()});
   }
   V &operator[](std::string_view k) { return place(k)->second; }
+  /// Drops k (SortedSet's erase): false when it was not there.
+  bool erase(std::string_view k) {
+    int64_t i = row(k);
+    if (i < 0) return false;
+    nixstore_ts_rowrotate(rows.data(), i, rows.size(), 1, sizeof(Row)), rows.pop();
+    return true;
+  }
   V &at(std::string_view k) { Row *r = find(k); if (r == end()) throw std::out_of_range(composite::cat("no entry '", k, "'").c_str()); return r->second; }
   const V &at(std::string_view k) const { const Row *r = find(k); if (r == end()) throw std::out_of_range(composite::cat("no entry '", k, "'").c_str()); return r->second; }
   /// An entry, moved in: at the end when it sorts there (the hint is the end), else where it sorts; an existing key keeps its value.
@@ -166,7 +181,7 @@ struct HashSink {
 };
 
 Hash hashString(HashAlgo a, std::string_view s);
-Hash hashFile(HashAlgo a, std::string_view path);
+Hash hashFile(HashAlgo a, std::string_view path, bool rawWords = false); // rawWords: readChunks'
 /// Parse a hash in any supported encoding; `algo` is required when the string
 /// carries no algorithm prefix.  Throws Error.
 Hash parseHash(std::string_view s, composite::Maybe<HashAlgo> algo);
@@ -185,8 +200,6 @@ Hash compressHash(const Hash &h, size_t newSize);
 using PathFilter = composite::Fn<bool(std::string_view path, std::string_view type)>;
 using Sink = composite::Fn<void(std::string_view)>;
 
-/// Ed25519 verification (RFC 8032) of a base64 signature (64 bytes) over `message` by a base64 public key (32 bytes).
-bool ed25519VerifyBase64(std::string_view sig, std::string_view message, std::string_view publicKey);
 
 /// Serialise `path` as a Nix ARchive.  Throws Error on I/O failure.
 void dumpPath(std::string_view path, const Sink &sink,
@@ -253,6 +266,10 @@ struct DerivationOutput {
   composite::Text methodAlgo() const;   // "r:sha256", "sha256", "text:sha256"
   composite::Text fixedPath(std::string_view storeDir, std::string_view drvName,
                             std::string_view output) const;
+  /// Its store path: the one recorded, else (a fixed output written without it) the one its hash makes.
+  composite::Text pathIn(std::string_view storeDir, std::string_view drvName, std::string_view output) const {
+    return kind == CAFixed && path.empty() ? fixedPath(storeDir, drvName, output) : path.clone();
+  }
 };
 
 struct Derivation {
@@ -302,10 +319,11 @@ struct PathInfo {
   SortedSet references;
   composite::Text deriver;
   composite::Text ca;
+  SortedSet sigs; bool ultimate = false; // its signatures (NAME:BASE64); built here (Nix's ultimate trust)
   PathInfo() = default;
   PathInfo(PathInfo &&) = default;
   PathInfo &operator=(PathInfo &&) = default;
-  PathInfo(const PathInfo &o) : path(o.path.clone()), narHash(o.narHash), narSize(o.narSize), references(o.references), deriver(o.deriver.clone()), ca(o.ca.clone()) {}
+  PathInfo(const PathInfo &o) : path(o.path.clone()), narHash(o.narHash), narSize(o.narSize), references(o.references), deriver(o.deriver.clone()), ca(o.ca.clone()), sigs(o.sigs), ultimate(o.ultimate) {}
   PathInfo &operator=(const PathInfo &o) {
     if (this != &o) { PathInfo t(o); *this = static_cast<PathInfo &&>(t); }
     return *this;
@@ -320,13 +338,15 @@ struct StoreSettings {
   bool dummy = false;                    // dummy://: nothing is ever written, not even by a fetcher
   unsigned cores = 0;
   bool keepFailed = false;
+  bool quietBuilds = false;              // a builder's output kept for its failure's report, not shown as it comes (nix build's)
+  bool quietMissing = false;             // buildPaths without printMissing's lines first (nix-env's createUserEnv builds)
   composite::Text system;
   StoreSettings() = default;
   StoreSettings(StoreSettings &&) = default;
   StoreSettings &operator=(StoreSettings &&) = default;
   StoreSettings(const StoreSettings &o)
       : storeDir(o.storeDir.clone()), realRoot(o.realRoot.clone()), stateDir(o.stateDir.clone()), readOnly(o.readOnly), dummy(o.dummy), cores(o.cores),
-        keepFailed(o.keepFailed), system(o.system.clone()) {}
+        keepFailed(o.keepFailed), quietBuilds(o.quietBuilds), quietMissing(o.quietMissing), system(o.system.clone()) {}
   StoreSettings &operator=(const StoreSettings &o) {
     if (this != &o) { StoreSettings t(o); *this = static_cast<StoreSettings &&>(t); }
     return *this;
@@ -346,8 +366,12 @@ struct Store {
     ~FetchWrites() { s.settings.readOnly = was; }
   };
 
-  /// Physical location of a logical store path.
+  /// Physical location of a logical store path, and back: a path under a chroot store's root without the root.
   composite::Text toReal(std::string_view logical) const;
+  composite::Text toLogical(std::string_view real) const {
+    const composite::Text &r = settings.realRoot;
+    return composite::Text(!r.empty() && real.starts_with(std::string_view(r)) ? real.substr(r.size()) : real);
+  }
 
   bool isValidPath(std::string_view path);
   composite::Maybe<PathInfo> queryPathInfo(std::string_view path);
@@ -384,19 +408,24 @@ struct Store {
   bool takeLater(std::string_view drvPath, SortedMap<Hash> &out);
   LaterHashes *later = nullptr; // the hasher thread's too: never freed, as the thread may still wait on it when the process ends
 
-  SortedSet computeFSClosure(const SortedSet &paths,
-                                         bool includeOutputs = false);
+  /// The paths and everything they refer to; with includeOutputs a derivation's valid outputs too, with includeDerivers
+  /// a path's deriver where it is valid (Nix's computeFSClosure flags; the GC uses Nix's defaults: derivers, not outputs).
+  SortedSet computeFSClosure(const SortedSet &paths, bool includeOutputs = false, bool includeDerivers = false);
 
   /// Realise derivation outputs (building as necessary).  Returns the output
   /// paths by name.
   SortedMap<composite::Text> buildDerivation(std::string_view drvPath);
+  /// Nix's buildPaths, keep-going off: the derivations these need built (each with an output not valid, and so on through
+  /// its inputs) listed in printMissing's words and order (each after what it needs, from the paths in order), then built
+  /// in the order given; dryRun lists them alone.
+  void buildPaths(const composite::MutableSeries<composite::Text> &drvs, bool dryRun = false);
   void ensurePath(std::string_view path);
 
   /// Add a symlink GC root.
   void addPermRoot(std::string_view storePath, std::string_view link);
 
-  bool collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted);
-  bool deletePath(std::string_view path);
+  /// Nix's GC (see LocalStore.cpp); `only`: nix-store --delete's paths alone.  A deleted path is logged as it goes.
+  bool collectGarbage(bool dryRun, composite::MutableSeries<composite::Text> &deleted, uint64_t *freed = nullptr, const SortedSet *only = nullptr);
 
   void (*log)(std::string_view) = nullptr;
 
@@ -439,6 +468,7 @@ struct Store {
   const composite::Text *sameDerivation(const Derivation &drv, uint64_t &fingerprint) const;
   void rememberDerivation(uint64_t fingerprint, std::string_view drvPath);
   composite::Text infoFile(std::string_view path) const;
+  composite::Text logFile(std::string_view drvPath) const;
   SortedMap<composite::Text> realise(std::string_view drvPath,
                                              SortedSet &visiting);
 };
@@ -452,8 +482,9 @@ composite::Text rewritePlaceholders(std::string_view s, const SortedMap<composit
 
 /// Helpers.
 composite::Text readFile(std::string_view path);
-/// A file's bytes a buffer at a time (readFile's and hashFile's one reader), with Nix's words for a missing file.
-void readChunks(std::string_view path, Sink each);
+/// A file's bytes a buffer at a time (readFile's and hashFile's one reader), with Nix's words for a missing file (rawWords:
+/// those of Nix's plain readFile, as nix-hash --flat says them).
+void readChunks(std::string_view path, Sink each, bool rawWords = false);
 void writeFile(std::string_view path, std::string_view data, mode_t mode = 0644);
 bool pathExists(std::string_view path);
 /// The names in a directory, without "." and "..", in readdir's order; `ok` false (when given) when it cannot be opened.
@@ -463,13 +494,17 @@ composite::MutableSeries<composite::Text> dirNames(std::string_view path, bool *
 char typeOf(std::string_view path);
 std::string_view typeName(char t);
 void createDirs(std::string_view path);
-void deletePathRecursive(std::string_view path);
-composite::Text baseNameOf(std::string_view p);
+void deletePathRecursive(std::string_view path, uint64_t *freed = nullptr); // the bytes freed added to *freed, as Nix counts them
+/// The last component, one trailing slash stripped (Nix's legacyBaseNameOf); `none` when there is none: a source path's
+/// name passes "source", as Nix's SourcePath::baseName names the root.
+composite::Text baseNameOf(std::string_view p, std::string_view none = "");
 composite::Text dirOf(std::string_view p);
 /// Run a program, capturing stdout. Returns exit status.
 int runProgram(std::string_view prog, const composite::MutableSeries<composite::Text> &args,
                composite::Text *out, const composite::Text *input = nullptr,
                std::string_view cwd = "");
+/// url's bytes into the file dest (curl; file:// too); a failure throws Error in Nix's words (StorePaths.cpp)
+void download(std::string_view url, std::string_view dest);
 
 } // namespace nixstore
 

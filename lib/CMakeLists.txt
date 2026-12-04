@@ -44,10 +44,12 @@ add_mlir_dialect_library(MLIRTrikeShed
   LINK_LIBS PUBLIC MLIRIR MLIRSideEffectInterfaces MLIRFuncDialect MLIRMemRefDialect MLIRPass
                    MLIRArithDialect MLIRSCFDialect MLIRSCFTransforms MLIRFuncTransforms MLIRTransformUtils MLIRLLVMDialect)
 
-add_library(TrikeShedRuntime SHARED Composite/ClusterRuntime.cpp)
-set_target_properties(TrikeShedRuntime PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
+# trikeshed.cluster_order's kernel, a shared library mlir-runner loads (test/mlir/cluster-order.mlir): ClusterOps.mlir's
+# C interface of trikeshed_cluster_order and the cluster it drives, its position-independent object alone (below).
+add_library(TrikeShedRuntime SHARED)
+set_target_properties(TrikeShedRuntime PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib LINKER_LANGUAGE C)
 
-add_library(NixStore STATIC Store/Hash.cpp Store/StorePaths.cpp Store/LocalStore.cpp Store/StructuredAttrs.cpp Store/Prefetch.cpp Store/Ed25519.cpp)
+add_library(NixStore STATIC Store/Hash.cpp Store/StorePaths.cpp Store/LocalStore.cpp Store/StructuredAttrs.cpp Store/Prefetch.cpp)
 target_link_libraries(NixStore PUBLIC LLVMSupport)
 # SHA-256 is lowered/nixstore/Sha256.mlir (below, with the other lowered modules): its rounds are the CPU's SHA-2 instructions
 # where the processor has them, else portable.  On arm64 that is the rate of CommonCrypto and of libcrypto (measured
@@ -92,6 +94,24 @@ find_program(MLNIX_MLIR_TRANSLATE mlir-translate HINTS ${LLVM_TOOLS_BINARY_DIR} 
 find_program(MLNIX_LOWER_CLANG clang HINTS ${LLVM_TOOLS_BINARY_DIR} REQUIRED)
 set(MLNIX_LOWERED_DIR ${CMAKE_CURRENT_BINARY_DIR}/lowered)
 file(MAKE_DIRECTORY ${MLNIX_LOWERED_DIR})
+# A lowered module's object, compiled from its .ll (ARGN: more clang flags) and linked into the target.  ${stem}.o is
+# native code, which the checks in scripts/ link directly; with ThinLTO (the top CMakeLists.txt) the target links a
+# bitcode twin, ${stem}.lto.o, so the linker can inline across the C ABI between the C++ and the module.
+function(mlnix_lowered_object target ll stem)
+  set(o ${MLNIX_LOWERED_DIR}/${stem}.o)
+  add_custom_command(OUTPUT ${o} COMMAND ${MLNIX_LOWER_CLANG} -O2 -Wno-override-module ${ARGN} -c ${ll} -o ${o}
+    DEPENDS ${ll} COMMENT "compiling lowered ${stem}.o")
+  set(linked ${o})
+  if(MLNIX_THINLTO)
+    set(linked ${MLNIX_LOWERED_DIR}/${stem}.lto.o)
+    add_custom_command(OUTPUT ${linked} COMMAND ${MLNIX_LOWER_CLANG} -O2 -flto=thin -Wno-override-module ${ARGN} -c ${ll} -o ${linked}
+      DEPENDS ${ll} COMMENT "compiling lowered ${stem}.lto.o (bitcode)")
+  endif()
+  add_custom_target(mlnix_lowered_${stem} DEPENDS ${o} ${linked})
+  add_dependencies(${target} mlnix_lowered_${stem})
+  target_sources(${target} PRIVATE ${linked})
+  set_source_files_properties(${linked} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+endfunction()
 function(mlnix_lower_interface target mlir stem)
   if(IS_ABSOLUTE ${mlir})
     set(src ${mlir})
@@ -99,17 +119,10 @@ function(mlnix_lower_interface target mlir stem)
     set(src ${PROJECT_SOURCE_DIR}/${mlir})
   endif()
   set(ll ${MLNIX_LOWERED_DIR}/${stem}.ll)
-  set(o ${MLNIX_LOWERED_DIR}/${stem}.o)
   add_custom_command(OUTPUT ${ll}
     COMMAND ${MLNIX_MLIR_TRANSLATE} --mlir-to-llvmir ${src} -o ${ll}
     DEPENDS ${src} COMMENT "lowering ${mlir} to LLVM IR")
-  add_custom_command(OUTPUT ${o}
-    COMMAND ${MLNIX_LOWER_CLANG} -O2 -c ${ll} -o ${o}
-    DEPENDS ${ll} COMMENT "compiling lowered ${stem}.o")
-  add_custom_target(mlnix_lowered_${stem} DEPENDS ${o})
-  add_dependencies(${target} mlnix_lowered_${stem})
-  target_sources(${target} PRIVATE ${o})
-  set_source_files_properties(${o} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  mlnix_lowered_object(${target} ${ll} ${stem})
 endfunction()
 # A hollowed interface written in the TrikeShed dialect (not yet the llvm dialect): first --trikeshed-lower-cursors
 # (mlnix-opt), then the stock buffer pipeline mlnixci and the LLVM arm lower with (scripts/nix-native.sh), then translate
@@ -134,7 +147,6 @@ function(mlnix_lower_trikeshed target mlir stem)
   set(cur ${MLNIX_LOWERED_DIR}/${stem}.cursors.mlir)
   set(low ${MLNIX_LOWERED_DIR}/${stem}.lowered.mlir)
   set(ll ${MLNIX_LOWERED_DIR}/${stem}.ll)
-  set(o ${MLNIX_LOWERED_DIR}/${stem}.o)
   add_custom_command(OUTPUT ${cur}
     COMMAND ${lower_opt} ${src} --trikeshed-lower-cursors ${MLNIX_LOWER_OPT_ARGS} -o ${cur}
     DEPENDS ${src} mlnix-opt COMMENT "trikeshed-lower-cursors ${mlir}")
@@ -144,13 +156,7 @@ function(mlnix_lower_trikeshed target mlir stem)
   add_custom_command(OUTPUT ${ll}
     COMMAND ${MLNIX_MLIR_TRANSLATE} --mlir-to-llvmir ${low} -o ${ll}
     DEPENDS ${low} COMMENT "translating ${stem} to LLVM IR")
-  add_custom_command(OUTPUT ${o}
-    COMMAND ${MLNIX_LOWER_CLANG} -O2 -Wno-override-module ${MLNIX_LOWER_CLANG_ARGS} -c ${ll} -o ${o}
-    DEPENDS ${ll} COMMENT "compiling lowered ${stem}.o")
-  add_custom_target(mlnix_lowered_${stem} DEPENDS ${o})
-  add_dependencies(${target} mlnix_lowered_${stem})
-  target_sources(${target} PRIVATE ${o})
-  set_source_files_properties(${o} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  mlnix_lowered_object(${target} ${ll} ${stem} ${MLNIX_LOWER_CLANG_ARGS})
 endfunction()
 # KifTptp.cpp's relation closures (the KB cache's getChildRelations, supers): trikeshed.adjacency and closure, compiled
 # into MLIRKifTptp, its own library: mlnix-opt links MLIRNix, so a kernel lowered by mlnix-opt cannot be a dependency of
@@ -163,14 +169,15 @@ mlnix_lower_trikeshed(MLIRKifTptp lowered/kif/TptpClosure.mlir TptpClosure --inl
 # that includes Rows.h (NixStore here, NixFrontend at its definition; NixEval and the tools through them).
 add_library(CompositeRows STATIC)
 set_target_properties(CompositeRows PROPERTIES LINKER_LANGUAGE CXX)
-mlnix_lower_trikeshed(CompositeRows lowered/composite/Rows.mlir Rows)
+# --inline: each C entry is its kernel with the row width folded in where the entry fixes it (the 16-byte Attr rows)
+mlnix_lower_trikeshed(CompositeRows lowered/composite/Rows.mlir Rows --inline)
 target_link_libraries(NixStore PUBLIC CompositeRows)
 # nixstore::Hash::operator== (lib/Store/Hash.cpp's definition is gone; include/Nix/Store.h keeps the declaration).
 mlnix_lower_interface(NixStore lowered/nixstore/HashEq.mlir HashEq)
 # nixstore::isInStore (lib/Store/StorePaths.cpp's definition is gone; include/Nix/Store.h keeps the declaration).
 mlnix_lower_interface(NixStore lowered/nixstore/IsInStore.mlir IsInStore)
 # SHA-512 (lib/Store/Hash.cpp's SHA512Ctx is gone; HashSink keeps the context as plain state and calls these entries) and
-# Ed25519 verification (lib/Store/Ed25519.cpp keeps only the ed25519VerifyBase64 bridge).  The compression is a fold over
+# Ed25519 verification and signing (cryptoVerify's and cryptoSign's entries; no C++ left).  The compression is a fold over
 # each block's 8-byte slices plus scf.for rounds; the padding a combine of a pad slice and a length series, drained; the
 # field/point/scalar arithmetic is scf/arith over i64 limb memrefs with trikeshed.fold/compare for the S < L and R checks.
 mlnix_lower_trikeshed(NixStore lowered/nixstore/Sha512.mlir Sha512)
@@ -446,7 +453,7 @@ mlnix_lower_trikeshed(NixFrontend lowered/nixfrontend/LexScan.mlir LexScan --lif
 mlnix_lower_trikeshed(NixFrontend lowered/nixfe/BandLayers.mlir BandLayers)
 
 # The Nix sources the evaluator ships (lib/Corepkgs/*.nix: flakes) embedded as <nix/NAME>.
-file(GLOB COREPKGS_NIX CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Corepkgs/*.nix)
+file(GLOB COREPKGS_NIX CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Corepkgs/*.nix ${CMAKE_CURRENT_SOURCE_DIR}/Corepkgs/*.sh)
 set(COREPKGS_INC ${CMAKE_CURRENT_BINARY_DIR}/Corepkgs.inc)
 add_custom_command(OUTPUT ${COREPKGS_INC}
   COMMAND ${CMAKE_COMMAND} -DOUT=${COREPKGS_INC} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/Corepkgs -P ${CMAKE_CURRENT_SOURCE_DIR}/Corepkgs/Embed.cmake

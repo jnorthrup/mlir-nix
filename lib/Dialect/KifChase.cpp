@@ -19,23 +19,14 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "NixDialect/Kif.h"
-#include "NixDialect/Sumo.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallString.h"
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/StringMap.h"
-#include "llvm/Support/Allocator.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include "Composite/Series.h"
 #include "KifTerms.h"
 
 namespace mlir::kif {
@@ -202,12 +193,6 @@ struct Chase {
   }
 };
 
-/// The ontology a theory names: its `(subclass Child Parent)` facts of two atoms, and its sumo.subclass ops.
-void readOntology(Chase &c, TheoryOp onto) {
-  c.hasOntology = true;
-  eachSubclass(onto, [&](StringRef child, StringRef parent) { c.parents[child].push_back(parent); });
-}
-
 /// An op for term `id` in the theory: the theory's own, or one made at the end of its block.
 Value valueOf(Terms &T, OpBuilder &b, Location loc, uint32_t id) {
   if (T.terms[id].value) return T.terms[id].value;
@@ -246,11 +231,8 @@ LogicalResult chaseTheory(TheoryOp theory) {
   // atoms the rules test by name, interned after the theory's terms: a theory without `and` has no and-premise
   c.aAnd = T.lookupAtom("and"), c.aExists = T.lookupAtom("exists"), c.aNot = T.lookupAtom("not");
   c.aEqual = T.lookupAtom("equal"), c.aInstance = T.lookupAtom("instance");
-  if (auto ref = theory.getOntologyAttr()) {
-    auto onto = SymbolTable::lookupNearestSymbolFrom<TheoryOp>(theory, ref);
-    if (!onto) return theory.emitOpError("names an ontology that is not a kif.theory: ") << ref;
-    readOntology(c, onto);
-  }
+  c.hasOntology = bool(theory.getOntologyAttr()); // its `(subclass Child Parent)` facts of two atoms, its sumo.subclass ops
+  if (failed(eachOntologyEdge(theory, [&](StringRef child, StringRef parent) { c.parents[child].push_back(parent); }))) return failure();
   for (uint32_t f : facts)
     if (!c.idx.count(f)) {
       c.idx[f] = uint32_t(c.entries.size());

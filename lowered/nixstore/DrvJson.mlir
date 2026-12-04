@@ -1,9 +1,26 @@
+<<<<<<< HEAD
 // The derivation JSON writer (nixstore::derivationToJSON, through lowered/nixstore/DrvMarshal.mlir: `nix derivation
 // show`'s format) as fill-drain.  The caller gives DrvUnparse's records as they lie (the outputs as {name, path, algo,
 // hash} windows; the inputs, sources, arguments and the environment, __json at its place in key order, as rows of
 // Texts: a count is its word's low 32 bits) and each output's kind; this module composes the WHOLE JSON text as one
 // variadic trikeshed.combine of literal slices, escaped strings and list combineAlls, and drains it ONCE into the Text
 // at `into`, sized once to the text.  Each escaped string is a combineAll over slices of Nix's JSON escape table (the
+||||||| feaae5d
+// The derivation JSON writer (nixstore::derivationToJSON, lib/Store/StorePaths.cpp: `nix derivation show`'s
+// format) hollowed into the TrikeShed dialect as fill-drain: the bridge marshals the Derivation into DrvUnparse's
+// record arrays (marshalDrv with maskOutputs off: outputs as {name,path,algo,hash} windows, inputs, srcs, args, the
+// env with __json slotted at its place in key order) plus each output's kind; this module composes the WHOLE JSON
+// text as one variadic trikeshed.combine of literal slices, escaped strings and list combineAlls, and drains it
+// ONCE into the caller's room.  Each escaped string is a combineAll over slices of Nix's JSON escape table (the
+=======
+// The derivation JSON writer (nixstore::derivationToJSON, lib/Store/StorePaths.cpp: builtins.storeDerivation's record,
+// in the format `nix derivation show` printed before Nix 2.33; lib/Corepkgs/derivation-show.nix reshapes it to 2.35's
+// version 4, and substitute.nix reads it) hollowed into the TrikeShed dialect as fill-drain: the bridge marshals the Derivation into DrvUnparse's
+// record arrays (marshalDrv with maskOutputs off: outputs as {name,path,algo,hash} windows, inputs, srcs, args, the
+// env with __json slotted at its place in key order) plus each output's kind; this module composes the WHOLE JSON
+// text as one variadic trikeshed.combine of literal slices, escaped strings and list combineAlls, and drains it
+// ONCE into the caller's room.  Each escaped string is a combineAll over slices of Nix's JSON escape table (the
+>>>>>>> e9dcb6ab75af2ca74bc01a217cc80bbd19e9cc7b
 // StructuredAttrsOps/PrintOps table: \" \\ \b \f \n \r \t, \u00xx below 0x20).  An output's fields by kind
 // (0 input-addressed: path; 1 fixed: hash, hashAlgo, path; 2 floating, 4 impure: hashAlgo; 3 deferred: none) are
 // pieces whose lengths are 0 when absent.  Answers the text's bytes.

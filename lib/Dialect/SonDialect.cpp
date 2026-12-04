@@ -10,6 +10,7 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/RegionUtils.h"
+#include "llvm/Support/JSON.h"
 
 #include "Composite/Mutable.h"
 #include "Composite/Vocab.h"
@@ -481,18 +482,7 @@ struct SonExportPass : PassWrapper<SonExportPass, OperationPass<ModuleOp>> {
   llvm::DenseMap<Value, unsigned> ids;
   unsigned id(Value v) { return ids.try_emplace(v, unsigned(ids.size())).first->second; }
 
-  static void string(raw_ostream &os, StringRef s) {
-    os << '"';
-    for (unsigned char c : s) {
-      if (c == '"' || c == '\\') os << '\\' << char(c);
-      else if (c == '\n') os << "\\n";
-      else if (c == '\t') os << "\\t";
-      else if (c == '\r') os << "\\r";
-      else if (c < 0x20) { os << "\\u00"; os.write_hex(c >> 4); os.write_hex(c & 15); }
-      else os << char(c);
-    }
-    os << '"';
-  }
+  static void string(raw_ostream &os, StringRef s) { os << llvm::json::Value(llvm::json::isUTF8(s) ? s.str() : llvm::json::fixUTF8(s)); } // JSON's escapes, llvm's
   static void attr(raw_ostream &os, Attribute a, bool inArray) {
     if (auto b = dyn_cast<BoolAttr>(a)) os << (b.getValue() ? "true" : "false");
     else if (auto i = dyn_cast<IntegerAttr>(a)) os << i.getValue().getSExtValue();

@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "NixDialect/Kursive.h"
+#include "Composite/Kursive.h" // mlnix_kursive_walk, the walk the grammars run on
 
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Builders.h"
@@ -209,10 +210,6 @@ Grammar readGrammar(ModuleOp m, StringRef sym) {
   return p;
 }
 
-extern "C" int32_t mlnix_kursive_walk(const void *steps, const void *sets, uint32_t groups, uint32_t loops,
-    const char *text, uint32_t n, uint32_t start, int32_t exact, int32_t notNull,
-    uint32_t *caps, uint32_t *best, void *loopsArr, void *stack, uint32_t cap, uint64_t *budget);
-
 const Grammar *ereGrammars() {
   static const char *text =
 #include "KursiveEre.inc"
@@ -275,7 +272,7 @@ struct Reader {
     if (stack.empty()) stack.resize(3 * 256);
     for (;;) {
       uint64_t budget = ~uint64_t(0);
-      int32_t r = mlnix_kursive_walk(g.steps.data(), g.sets.data(), g.counts[2], g.counts[3], s.data(), uint32_t(s.size()),
+      int32_t r = composite::kursive::mlnix_kursive_walk(g.steps.data(), g.sets.data(), g.counts[2], g.counts[3], s.data(), uint32_t(s.size()),
           uint32_t(p), 0, 1, marks.data(), best.data(), loops.data(), stack.data(), uint32_t(stack.size() / 3), &budget);
       if (r == 2) { stack.resize(2 * stack.size()); continue; }
       m = best.data();

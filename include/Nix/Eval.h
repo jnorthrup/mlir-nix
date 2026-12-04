@@ -381,6 +381,8 @@ struct Abort : EvalError { using EvalError::EvalError; };
 struct TypeError : EvalError { using EvalError::EvalError; };
 struct InfiniteRecursionError : EvalError { using EvalError::EvalError; };
 struct StackOverflowError : EvalError { using EvalError::EvalError; };
+/// Pure evaluation's refusal of a path outside its allowed set (Nix's RestrictedPathError: pathExists answers false to it).
+struct RestrictedPathError : EvalError { using EvalError::EvalError; };
 struct UsageError : EvalError { using EvalError::EvalError; }; // Nix's UsageError: the command adds "Try '... --help'"
 
 //===----------------------------------------------------------------------===//
@@ -667,7 +669,9 @@ struct EvalState {
 
   // -- Printing ---------------------------------------------------------------
   void printValue(composite::Text &out, Value &v, composite::WordTable<char> *seen, size_t depth = 0); // seen: a set by address
-  composite::Text printValueForTrace(Value &v);
+  /// The value in Nix's newer printer: the trace's (depth, attributes and items elided past 10, unforced parts as they
+  /// are), or with `full` the one nix eval prints by (everything, forced as it goes, a nested error «error: ...»).
+  composite::Text printValueForTrace(Value &v, bool full = false);
   void printValueAsJSON(JsonOut &out, Value &v, bool strict, NixStringContext &ctx,
                         bool copyToStore = true, PosPtr pos = nullptr);
   void printValueAsXML(composite::Text &out, Value &v, bool strict, bool location, NixStringContext &ctx);
@@ -689,7 +693,10 @@ struct EvalState {
 
   composite::Text resolveExprPath(std::string_view path);
   composite::Text findFile(Value &searchPath, Value &name, PosPtr pos);
+  /// A path's physical place; in pure evaluation a path outside the allowed set (the corepkgs, and what a context realised
+  /// with its closure: allowedPaths) is refused with Nix's RestrictedPathError.
   composite::Text realisePath(std::string_view path, PosPtr pos);
+  composite::MutableSeries<composite::Text> allowedPaths; // pure evaluation's: a path is allowed when it is one of these or below one
   /// Nix's EvalState::realisePath for a builtin's path argument: coerced "while realising the context of a path", its
   /// context realised, any error of that framed "while realising the context of path '...'"; the logical path.
   composite::Text realisedPath(Value &v, PosPtr pos);

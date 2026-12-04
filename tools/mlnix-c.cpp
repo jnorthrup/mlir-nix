@@ -1,13 +1,6 @@
 #include "mlnix-c/MlnixC.h"
 
-#include "Composite/TrikeShed.h"
-#include "NixDialect/NixDialect.h"
-#include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Async/IR/Async.h"
-#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "NixDialect/ToolDialects.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
@@ -22,11 +15,8 @@ struct MlnixSession {
 };
 
 MlnixSession *mlnixOpen() {
-  mlir::DialectRegistry registry; // the set mlnix-opt registers
-  registry.insert<mlir::arith::ArithDialect, mlir::async::AsyncDialect, mlir::cf::ControlFlowDialect,
-                  mlir::func::FuncDialect, mlir::memref::MemRefDialect, mlir::scf::SCFDialect>();
-  mlir::nix::registerNixDialects(registry);
-  composite::registerTrikeShedDialect(registry);
+  mlir::DialectRegistry registry;
+  mlir::nix::registerToolDialects(registry); // the set mlnix-opt registers
   return new MlnixSession(registry);
 }
 

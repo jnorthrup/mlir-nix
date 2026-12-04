@@ -813,10 +813,14 @@ struct Parser {
     for (Comp &c : path) if (r.comps.push_back(c.name); c.computed()) r.dyn.push_back(val(c.expr)), r.dynAt.push_back(at(c.expr.pos));
     return r;
   }
-  Node select(Pos p, Node &e, Path &path, Node *def) {
+  Node select(Pos p, Node &e, Path &path, Node *def) { return attrAccess(p, e, path, def, false); }
+  Node hasAttr(Pos p, Node &e, Path &path) { return attrAccess(p, e, path, nullptr, true); }
+  /// `e.path or def` and `e ? path`: one walk of the path (shown, skipped or lowered), the op by `has`
+  Node attrAccess(Pos p, Node &e, Path &path, Node *def, bool has) {
     if (mode == Mode::Show) {
       for (Comp &c : path)
         if (c.computed()) txt(c.expr);
+      if (has) return text(composite::cat("((", txt(e), ") ? ", showPath(path), ")"), K_EXPR, p);
       composite::Text s = composite::cat("(", txt(e), ").", showPath(path));
       if (def) s.put(" or (").put(txt(*def)).put(')');
       return text(composite::mv(s), K_EXPR, p);
@@ -824,19 +828,9 @@ struct Parser {
     if (mode == Mode::Skip) return mk(K_EXPR, p);
     Value base = val(e);
     PathIR q = pathIR(path);
+    if (has) return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, q.dyn, q.comps, q.dynAt, at(p)));
     Value dv = def ? val(*def) : Value();
     return mk(K_EXPR, p, nd::SelectOp::create(b, noLoc(), valTy(), base, q.dyn, dv, q.comps, q.dynAt, at(p)));
-  }
-  Node hasAttr(Pos p, Node &e, Path &path) {
-    if (mode == Mode::Show) {
-      for (Comp &c : path)
-        if (c.computed()) txt(c.expr);
-      return text(composite::cat("((", txt(e), ") ? ", showPath(path), ")"), K_EXPR, p);
-    }
-    if (mode == Mode::Skip) return mk(K_EXPR, p);
-    Value base = val(e);
-    PathIR q = pathIR(path);
-    return mk(K_EXPR, p, nd::HasAttrOp::create(b, noLoc(), valTy(), base, q.dyn, q.comps, q.dynAt, at(p)));
   }
   Node not_(Pos p, Node e) {
     if (mode == Mode::Show) return text(composite::cat("(! ", txt(e), ")"), K_EXPR, p);
@@ -972,10 +966,7 @@ struct Parser {
   /// The head of statement j of band r.  What the lexer refuses here, the parser reports when it gets there.
   Head headOf(uint32_t r, uint32_t j) {
     Head hd;
-    try {
-      readHead(hd, r, j);
-    } catch (const ParseError &) {
-    }
+    try { readHead(hd, r, j); } catch (const ParseError &) {} // a head that does not parse: what was read of it
     return hd;
   }
   void readHead(Head &hd, uint32_t r, uint32_t j) {
@@ -2213,8 +2204,7 @@ composite::MutableSeries<composite::Text> shownNames(Origin *origin, Pos pos, co
     p.parseSimple();
     for (Comp &c : p.atChar('.') ? (p.take(), p.parseAttrPath()) : Path())
       if (c.computed()) names.append(composite::Text(p.txt(c.expr)));
-  } catch (ParseError &) {
-  }
+  } catch (ParseError &) {}
   return names;
 }
 
