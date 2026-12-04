@@ -117,6 +117,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B88 | `nix registry` (add, remove, list, resolve, --registry FILE) as Nix 2.35.4's, and indirect flake references resolved through the user registry | pass 85, Kali against Nix 2.35.4 (scratch gaps/p49/registry-forms.sh: 22 forms, each side its own HOME and XDG_CONFIG_HOME, the global registry off by `flake-registry =`; the registry file's text compared too): 0/20 at dd19333 (the set then had 20 forms), `nix registry` was "not a recognised command" and `mine#attr` resolved only the built-in defaults | registry-forms.sh, test/mlir/nix-registry.mlir | **closed** (pass 85); `nix registry pin` left (it locks a flake: needs fetchTree's locking for every input type) |
 | B89 | `nix search` as Nix 2.35.4's: the walk (packages, legacyPackages with recurseForDerivations, an attribute path, -f/--expr), POSIX extended case-insensitive regexes and -e, Nix's highlighting, --json, the "evaluating" lines; and `mlnix eval --apply` whose function keeps its argument | pass 86, Kali against Nix 2.35.4 (scratch gaps/p49/search-forms.sh: 26 forms; evaluation only): 0/26 at 069fb25, `nix search` was "not a recognised command"; the --apply bug (found by search's -f path: `--apply 'v: { s = v.a; }'` read v from the result being built, infinite recursion or a wrong attribute) is in HEAD's tools/mlnix.cpp | search-forms.sh, test/mlir/nix-search.mlir | **closed** (pass 86): 25/26; left: an invalid regex's message is boost's in Nix ("Unmatched marking parenthesis ( or \\(. ..."), mlnix's says "invalid regular expression" (kept: each engine words its own) |
 | B90 | `nix key` (generate-secret, convert-secret-to-public) as Nix 2.35.4's, on Ed25519 signing in MLIR (TweetNaCl's crypto_sign, detached, and sk_to_pk beside the verification) | pass 87, Kali against Nix 2.35.4 (scratch gaps/p49/key-forms.sh: 22 forms; the conversion of fixed keys, RFC 8032's test keys as libsodium secret keys and broken ones, byte for byte; generated keys by shape and by each side's key converting identically on the other; the errors); RFC 8032 tests 1 and 2 (public keys, test 2's signature) and a cryptoVerify round trip (scratch gaps/p49/ed-sign-check.sh): 0/22 at 6a8bf1f, `nix key` was "not a recognised command" and mlnix could not sign | key-forms.sh, ed-sign-check.sh, test/mlir/nix-key.mlir | **closed** (pass 87): 22/22, the RFC vectors exact; `nix store sign` left (it needs signatures kept in the store's path info) |
+| B91 | `nix flake` info, prefetch, archive, check, init, new and lock as Nix 2.35.4's (for flakes without inputs), `nix flake` alone and unknown sub-commands; flake metadata's Locked URL escaped as Nix's (`/` kept) | pass 88, Kali against Nix 2.35.4 (scratch gaps/p49/flake-forms.sh: 23 forms, each in a fresh copy of the fixtures, each side on its own chroot store; stdout, stderr, status and the files the form leaves compared): 0/22 at 0fe9782 (the set then had 22 forms) | flake-forms.sh, test/mlir/nix-flake-init.mlir | **partly closed** (pass 88): 16/23; left: the 7 forms of a flake with inputs (`nix flake lock`/`update`, `metadata`, `show`, `archive` and `nix eval` of a flake with a path input write flake.lock and print "warning: creating lock file ... • Added input" as Nix does: lock-file creation is not done yet), `nix flake clone`, `prefetch-inputs`, a failed check build's report |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2453,3 +2454,33 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: key-forms 22/22 (from 0/22); every other probe set unchanged.  On the Mac: the
   language suite exact 488/488 both schedules, mlir 70/0 (test/mlir/nix-key.mlir new), prims 127/127, the gate's sets
   unchanged, the parse corpus IDENTICAL.
+
+### Pass 88 (2026-12-03, from `0fe9782`): `nix flake` info, prefetch, archive, check, init, new, lock (B91)
+- Next by the list: the nix flake sub-commands mlnix lacked (it had metadata and show, for flakes without inputs).
+  Measured with a new probe set, scratch gaps/p49/flake-forms.sh: 23 forms, each in a fresh copy of the fixtures (a
+  flake with packages, checks and lib; one with a path input; a template flake with three templates, one with a
+  Markdown welcomeText; a flake whose package is not a derivation), each side on its own chroot store with the
+  sandbox off and the global registry off; stdout, stderr, status and the files left in the work directory
+  compared.  0/22 at 0fe9782.
+- Done, in cli.nix from Nix's src/nix/flake.cc: `nix flake` alone (Nix's sub-command list) and an unknown one;
+  info (metadata with Nix's deprecation warning); prefetch (the locked reference without its NAR hash, as
+  lazyFetch's, on stderr, or --json); archive (--json: the source and its inputs; --dry-run); lock of a flake with
+  no inputs (nothing to write); check (CmdFlakeCheck: the outputs in Nix's symbol order, their first appearance in
+  flake.nix; each kind checked as Nix's: derivations with their .drv, apps, overlays, NixOS modules, templates,
+  formatter, legacyPackages' systems, deprecated outputs warned, community outputs unchecked, others "unknown flake
+  output"; other systems omitted unless --all-systems; then the local system's checks not yet valid built
+  ("running N flake checks"); the first error with Nix's trace frames, libutil's code frame: the line before, the
+  line, the caret, the line after, the file as the store's real path); init and new (CmdFlakeInitCommon: the
+  template by Nix's candidates, copied entry by entry with "wrote", "skipping identical file" and "refusing to
+  overwrite" conflicts, git add -N in a git work tree, the welcomeText rendered as Nix renders Markdown to a
+  terminal for headings, paragraphs, lists, emphasis, code and links).
+- Fixed on the way: flake metadata's Locked URL escaped '/' in the NAR hash as %2F; Nix keeps it (its query
+  encoding escapes '+' and '=' only); a flake whose hash had a '/' printed a different URL and fingerprint input.
+- Checked and not a bug: a regex with `\]` outside a bracket (`\[([^]]*)\]`) is rejected by mlnix, and by Nix too
+  (scratch gaps/p49/regex-brackets.sh: ten bracket forms, all the same on both).
+- Left (7 of 23): every form on a flake with a path input, because Nix writes its flake.lock first ("warning:
+  creating lock file", "• Added input") and mlnix does not create lock files yet; then `nix flake clone`,
+  `prefetch-inputs`, and the report of a check whose build fails.
+- Measured on Kali against Nix 2.35.4: flake-forms 16/23 (from 0/22); every other probe set unchanged.  On the Mac:
+  the language suite exact 488/488 both schedules, mlir 71/0 (test/mlir/nix-flake-init.mlir new), prims 127/127, the
+  gate's sets unchanged, the parse corpus IDENTICAL.  C++ 22,142 -> 22,142.

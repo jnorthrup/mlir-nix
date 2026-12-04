@@ -164,7 +164,7 @@ let
   ymd = t: let c = civil (t / 86400); in "${toString c.y}-${two c.m}-${two c.d}";
   # a path flake as Nix locks it: its tree's lastModified and NAR hash in the URL
   pathLock = dir: let src = builtins.fetchTree { type = "path"; path = dir; }; in
-    { inherit src; url = "path:${dir}?lastModified=${toString src.lastModified}&narHash=${builtins.replaceStrings [ "+" "/" "=" ] [ "%2B" "%2F" "%3D" ] src.narHash}"; };
+    { inherit src; url = "path:${dir}?lastModified=${toString src.lastModified}&narHash=${builtins.replaceStrings [ "+" "=" ] [ "%2B" "%3D" ] src.narHash}"; };
 
   # Nix's findGenerations of profile NAME in DIR: its versions by number (n, path, t: the link's mtime) and the current one
   generationsOf = dir: name:
@@ -552,17 +552,204 @@ let
           else if n == 2 && top == "nixosConfigurations" then "NixOS configuration"
           else if (n == 1 && top == "nixosModule") || (n == 2 && top == "nixosModules") then "NixOS module" else "unknown"));
       shown = showNode [ ] flake.outputs (bold locked) "";
+      asJson = elem "--json" q.flags;
+      prefetched = { hash = src.narHash; locked = { inherit (src) lastModified; path = dir; type = "path"; }; original = { path = dir; type = "path"; }; storePath = builtins.unsafeDiscardStringContext (toString src.outPath); };
     in
-    if !(builtins.pathExists "${dir}/flake.nix") then say "" "error: path '${dir}' does not contain a 'flake.nix'\n" 1
+    if q.paths == [ ] then multiUsage "flake" [ "archive" "check" "clone" "info" "init" "lock" "metadata" "new" "prefetch-inputs" "prefetch" "show" "update" ]
+    else if sub == "init" || sub == "new" then flakeInit sub argv
+    else if !(elem sub [ "archive" "check" "info" "lock" "metadata" "prefetch" "show" ]) then
+      (if elem sub [ "clone" "prefetch-inputs" "update" ] then say "" "error: 'nix flake ${sub}' is not supported by mlnix\n" 1 else usageError "'${sub}' is not a recognised command")
+    else if !(builtins.pathExists "${dir}/flake.nix") then say "" "error: path '${dir}' does not contain a 'flake.nix'\n" 1
     else if builtins.pathExists "${dir}/flake.lock" || (import "${dir}/flake.nix") ? inputs then say "" "error: 'nix flake ${sub}' of a flake with inputs is not supported by mlnix\n" 1
-    else if sub == "metadata" then
+    else if sub == "metadata" || sub == "info" then
+      (if sub == "info" then note "warning: 'nix flake info' is a deprecated alias for 'nix flake metadata'\n" else (x: x))
       (if elem "--json" q.flags then "${toJSON json}\n"
       else concatStringsSep "" [
         "${bold "Resolved URL:"}  path:${dir}\n" "${bold "Locked URL:"}    ${locked}\n"
         (if desc == null then "" else "${bold "Description:"}   ${desc}\n") "${bold "Path:"}          ${src.outPath}\n"
         "${bold "Last modified:"} ${stamp src.lastModified}\n" "${bold "Fingerprint:"}   ${fingerprint}\n" ])
     else if sub == "show" then note shown.err shown.out
-    else say "" "error: 'nix flake ${sub}' is not supported by mlnix\n" 1;
+    # prefetch: the source in the store, its locked reference without the NAR hash (lazyFetch's), on stderr or --json
+    else if sub == "prefetch" then
+      (if asJson then "${toJSON prefetched}\n"
+      else note (builtins.unsafeDiscardStringContext "Downloaded 'path:${dir}?lastModified=${toString src.lastModified}' to '${toString src.outPath}' (hash '${src.narHash}').\n") "")
+    # archive: the flake's source (already in the store) and its inputs' (none here); --json shows them
+    else if sub == "archive" then (if asJson && !(elem "--dry-run" q.flags) then "${toJSON { inputs = { }; path = builtins.unsafeDiscardStringContext (toString src.outPath); }}\n" else "")
+    else if sub == "lock" then "" # nothing to lock: no inputs, no lock file
+    else flakeCheck q dir;
+
+  # nix flake check, Nix 2.35.4's (src/nix/flake.cc's CmdFlakeCheck) for a flake without inputs: "evaluating flake", each
+  # output in the order Nix's symbols have (their first appearance in flake.nix, as its parser interns them), checked
+  # by its kind (derivations: their .drv; apps; overlays; NixOS modules; templates; Hydra jobs; known community
+  # outputs unchecked; anything else "unknown flake output"), systems other than this one omitted (--all-systems:
+  # every one); then, unless --no-build, the local system's checks not yet valid built ("running N flake checks").
+  # An error stops it as Nix's reportError does without --keep-going (its trace frames left out: no positions here).
+  flakeCheck = q: dir:
+    let
+      flake = builtins.getFlake dir;
+      out = flake.outputs;
+      text = readFile "${dir}/flake.nix";
+      sys = builtins.currentSystem;
+      allSystems = elem "--all-systems" q.flags;
+      build = !(elem "--no-build" q.flags);
+      ident = "[^A-Za-z0-9_'-]";
+      firstAt = n: let parts = split "(^|${ident})${replaceStrings [ "." "+" ] [ "\\." "\\+" ] n}(${ident}|$)" text; in
+        if length parts == 1 then 1000000000 else builtins.stringLength (head parts);
+      ordered = set: builtins.sort (a: b: let x = firstAt a; y = firstAt b; in if x == y then a < b else x < y) (attrNames set);
+      isDrv = x: builtins.isAttrs x && (x.type or null) == "derivation";
+      line = s: "${s}\n";
+      fail = msgs: e: { lines = msgs; error = e; };
+      # Nix's code frame (libutil's printCodeLines): "at FILE:L:C:", the line before, the line, a caret under the
+      # column, the line after; numbers right-aligned in 5, an empty line without the space after its bar
+      frame = what: pos:
+        let
+          ls = filter builtins.isString (split "\n" (readFile pos.file));
+          row = i: let t = elemAt ls (i - 1); n = toString i; in
+            "        ${substring 0 (5 - builtins.stringLength n) "     "}${n}|${if t == "" then "" else " ${t}"}\n";
+        in "       … ${what}\n" + (if isNull pos then "\n" else "         at ${real pos.file}:${toString pos.line}:${toString pos.column}:\n"
+          + (if pos.line > 1 then row (pos.line - 1) else "") + row pos.line
+          + "             |${concatStringsSep "" (genList (_: " ") pos.column)}^\n"
+          + (if pos.line < length ls then row (pos.line + 1) else "") + "\n");
+      # one entry: its lines, and a check derivation to build, or an error that stops the run
+      drv = path: v: let t = builtins.tryEval (isDrv v); in
+        if !t.success || !t.value then fail [ (line "checking derivation ${path}...") ] "flake attribute '${path}' is not a derivation" // { what = "while checking the derivation '${path}'"; }
+        else { lines = [ (line "checking derivation ${path}...") (line "derivation evaluated to ${builtins.unsafeDiscardStringContext v.drvPath}") ]; drvs = [ v.drvPath ]; };
+      app = path: v:
+        let has = n: builtins.isAttrs v && v ? ${n}; bad = filter (n: !(elem n [ "type" "program" "meta" ])) (attrNames v); in
+        if !(has "type") then fail [ (line "checking app '${path}'...") ] "app '${path}' lacks attribute 'type'"
+        else if !(has "program") then fail [ (line "checking app '${path}'...") ] "app '${path}' lacks attribute 'program'"
+        else if bad != [ ] then fail [ (line "checking app '${path}'...") ] "app '${path}' has unsupported attribute '${head bad}'"
+        else { lines = [ (line "checking app '${path}'...") ] ++ (if !(has "meta") then [ (line "warning: app '${path}' lacks attribute 'meta'") ]
+          else if !(v.meta ? description) then [ (line "warning: app '${path}' lacks attribute 'meta.description'") ] else [ ]); };
+      overlay = path: v:
+        let a = builtins.functionArgs v; in
+        if !(builtins.isFunction v) then fail [ (line "checking overlay '${path}'...") ] "overlay is not a function, but ${builtins.typeOf v} instead"
+        else if a != { } then fail [ (line "checking overlay '${path}'...") ] "overlay does not take an argument named 'final'"
+        else { lines = [ (line "checking overlay '${path}'...") ]; };
+      module = path: v: seq v { lines = [ (line "checking NixOS module '${path}'...") ]; };
+      template = path: v:
+        let bad = filter (n: !(elem n [ "path" "description" "welcomeText" ])) (attrNames v); in
+        if !(v ? path) then fail [ (line "checking template '${path}'...") ] "template '${path}' lacks attribute 'path'"
+        else if !(builtins.pathExists v.path) then fail [ (line "checking template '${path}'...") ] "template '${path}' refers to a non-existent path '${toString v.path}'"
+        else if !(v ? description) then fail [ (line "checking template '${path}'...") ] "template '${path}' lacks attribute 'description'"
+        else if bad != [ ] then fail [ (line "checking template '${path}'...") ] "template '${path}' has unsupported attribute '${head bad}'"
+        else { lines = [ (line "checking template '${path}'...") ]; };
+      # per system, the local one (or every one with --all-systems); a name without '-' is not a system
+      perSystem = name: set: f:
+        map (sy: if builtins.match ".*-.*" sy == null then fail [ ] "'${sy}' is not a valid system type"
+          else if allSystems || sy == sys then f sy set.${sy} else { lines = [ ]; omitted = [ sy ]; }) (ordered set);
+      # an entry's error positioned at its attribute (as Nix's attr2.pos)
+      at = set: n: e: if e ? error then e // { pos = builtins.unsafeGetAttrPos n set; } else e;
+      each2 = name: f: set: perSystem name set (sy: v: { sub = map (n: at v n (f "${name}.${sy}.${n}" v.${n})) (ordered v); });
+      each1 = name: f: set: perSystem name set (sy: v: at set sy (f "${name}.${sy}" v));
+      named = name: f: set: map (n: at set n (f "${name}.${n}" set.${n})) (ordered set);
+      deprecated = { defaultPackage = "packages.<system>.default"; defaultApp = "apps.<system>.default"; defaultTemplate = "templates.default";
+        defaultBundler = "bundlers.<system>.default"; overlay = "overlays.default"; devShell = "devShells.<system>.default"; nixosModule = "nixosModules.default"; };
+      known = [ "lib" "darwinConfigurations" "darwinModules" "flakeModule" "flakeModules" "herculesCI" "homeConfigurations" "homeModule" "homeModules" "nixopsConfigurations" ];
+      output = name: v:
+        let
+          warn = if deprecated ? ${name} then [ (line "warning: flake output attribute '${name}' is deprecated; use '${deprecated.${name}}' instead") ] else [ ];
+          parts =
+            if name == "checks" then each2 name (p: x: (drv p x) // { check = true; }) v
+            else if name == "packages" || name == "devShells" then each2 name drv v
+            else if name == "formatter" || name == "defaultPackage" || name == "devShell" then each1 name drv v
+            else if name == "apps" then each2 name app v
+            else if name == "defaultApp" then each1 name app v
+            else if name == "legacyPackages" then perSystem name v (sy: x: { lines = [ ]; })
+            else if name == "overlay" then [ (overlay name v) ]
+            else if name == "overlays" then named name overlay v
+            else if name == "nixosModule" then [ (module name v) ]
+            else if name == "nixosModules" then named name module v
+            else if name == "defaultTemplate" then [ (template name v) ]
+            else if name == "templates" then named name template v
+            else if elem name known then [ ]
+            else [ { lines = [ (line "warning: unknown flake output '${name}'") ]; } ];
+          flat = concatMap (x: if x ? sub then x.sub else [ x ]) parts;
+        in { inherit warn flat; };
+      # the run: outputs in order, each one's entries, until the first error (an entry's own lines before it)
+      run = builtins.foldl' (acc: o: if acc ? error then acc else
+          builtins.foldl' (a: e: if a ? error then a else
+            { lines = a.lines ++ (e.lines or [ ]); omitted = a.omitted ++ (e.omitted or [ ]); checks = a.checks ++ (if (e.check or false) && e ? drvs then e.drvs else [ ]); }
+            // (if e ? error then { error = frame "while checking flake output '${o.name}'" (builtins.unsafeGetAttrPos o.name out)
+                + (if e ? what then frame e.what (e.pos or null) else "") + "       error: ${e.error}"; } else { }))
+            (acc // { lines = acc.lines ++ [ (line "checking flake output '${o.name}'...") ] ++ o.warn; }) o.flat)
+        { lines = [ (line "evaluating flake...") ]; omitted = [ ]; checks = [ ]; }
+        (map (n: output n out.${n} // { name = n; }) (ordered out));
+      toBuild = filter (d: !(builtins.all (o: builtins.pathExists (real (builtins.unsafeDiscardStringContext o))) (outsOf d))) run.checks;
+      outsOf = d: let p = builtins.unsafeDiscardStringContext d; r = (fromJSON (builtins.storeDerivation p)).${p}; in map (n: r.outputs.${n}.path) (attrNames r.outputs);
+      built = if build && run.checks != [ ] then [ (line "running ${toString (length toBuild)} flake checks...") ] else [ ];
+      # built as Nix's buildPathsWithResults: none of nix-store -r's own lines (its stderr dropped)
+      buildIt = if build && toBuild != [ ] then procRun { prog = "sh"; args = [ "-c" "exec \"$0\" \"$@\" 2>/dev/null" self "store" ] ++ q.opts ++ [ "-r" ] ++ map builtins.unsafeDiscardStringContext toBuild; } else null;
+      omitted = uniq run.omitted;
+      tail' = if omitted == [ ] then "" else "warning: The check omitted these incompatible systems: ${concatStringsSep ", " omitted}\nUse '--all-systems' to check all.\n";
+    in
+    if run ? error then say "" "${concatStringsSep "" run.lines}error:\n${run.error}\n" 1
+    else seq (concatStringsSep "" built) (seq buildIt (note "${concatStringsSep "" (run.lines ++ built)}all checks passed!\n${tail'}" ""));
+
+  # nix flake init / new: Nix 2.35.4's CmdFlakeInitCommon.  The template (-t REF#NAME, by default `templates`:
+  # templates.NAME or NAME, without one templates.default or defaultTemplate) is its `path`, copied into the directory
+  # (init: here; new: DEST, made): each entry by name, a directory into one, a file or link written unless something
+  # is there ("skipping identical file", or "refusing to overwrite" and a conflict), "wrote: \"PATH\"" for each; files
+  # get git add -N where the directory is a git work tree; then the welcomeText as Nix renders Markdown to a terminal
+  # (here: headings, paragraphs, lists, emphasis, code and links); conflicts end it with an error.
+  renderMd = text:
+    let
+      ls = filter builtins.isString (split "\n" text);
+      inl = t: let
+          a = builtins.replaceStrings [ "**" "__" "`" ] [ "" "" "" ] t;
+          links = split "[[]([^]]*)[]][(]([^)]*)[)]" a;
+          b = concatStringsSep "" (map (x: if builtins.isList x then "${elemAt x 0} ${elemAt x 1}" else x) links);
+        in concatStringsSep "" (map (x: if builtins.isList x then "${toString (elemAt x 0)}${elemAt x 1}" else x) (split "(^|[^A-Za-z0-9])[*_]([^*_]+)[*_]" b));
+      kind = l: if match "#[^#].*" l != null then "h1" else if match "##+ .*" l != null then "h" else if match "[-*+] .*" l != null then "li" else if match "[[:space:]]*" l != null then "blank" else "p";
+      step = acc: l:
+        let k = kind l; cur = acc.cur; in
+        if k == "blank" then acc // { blocks = acc.blocks ++ (if cur == null then [ ] else [ cur ]); cur = null; }
+        else if k == "h1" then acc // { blocks = acc.blocks ++ (if cur == null then [ ] else [ cur ]) ++ [ (inl (head (match "#[[:space:]]*(.*)" l))) ]; cur = null; }
+        else if k == "h" then acc // { blocks = acc.blocks ++ (if cur == null then [ ] else [ cur ]) ++ [ l ]; cur = null; }
+        else if k == "li" then acc // { cur = (if cur != null && acc.list then "${cur}\n" else "") + "  · ${inl (substring 2 (builtins.stringLength l) l)} "; list = true;
+          blocks = acc.blocks ++ (if cur != null && !acc.list then [ cur ] else [ ]); }
+        else acc // { cur = if cur != null && !acc.list then "${cur} ${inl l}" else inl l; list = false;
+          blocks = acc.blocks ++ (if cur != null && acc.list then [ cur ] else [ ]); };
+      done = builtins.foldl' step { blocks = [ ]; cur = null; list = false; } ls;
+    in concatStringsSep "\n\n" (done.blocks ++ (if done.cur == null then [ ] else [ done.cur ])) + "\n";
+  flakeInit = sub: argv:
+    let
+      tIdx = filter (j: elem (elemAt argv j) [ "-t" "--template" ]) (genList (j: j) (length argv));
+      tUrl = if tIdx == [ ] then "templates" else elemAt argv (head tIdx + 1);
+      rest = filter (j: !(elem j (tIdx ++ map (x: x + 1) tIdx)) && j > 0 && !(hasPrefix "-" (elemAt argv j))) (genList (j: j) (length argv));
+      dest = if sub == "init" then "." else if rest == [ ] then usageError "more arguments are required" else elemAt argv (head rest);
+      destAbs = if dest == "." then toString cwd else if hasPrefix "/" dest then dest else "${toString cwd}/${dest}";
+      m = match "([^#]*)#?(.*)" tUrl;
+      r = refOf (head m); frag = elemAt m 1;
+      cands = if frag == "" then [ "templates.default" "defaultTemplate" ] else [ "templates.${frag}" frag ];
+      flake = builtins.getFlake r;
+      comps = a: filter builtins.isString (split "\\." a);
+      at = v: ps: if ps == [ ] then { value = v; } else if builtins.isAttrs v && v ? ${head ps} then at v.${head ps} (tail ps) else null;
+      found = filter (c: !isNull c.at) (map (c: { inherit c; at = at flake.outputs (comps c); }) cands);
+      tpl = (head found).at.value;
+      quoted = map (c: "'${c}'") cands;
+      tplDir = toString tpl.path;
+      # the walk: one result per entry, in name order, directories first made
+      copy = from: to: concatMap (n:
+        let
+          f = "${from}/${n}"; t = "${to}/${n}"; st = fsLstat (real f); there = fsLstat t;
+          conflict = { err = "refusing to overwrite existing file \"${t}\"\n please merge it manually with '${real f}'\n"; conflict = 1; };
+        in
+        if st.type == "directory" then seq (fsMkdir t) (copy f t)
+        else if st.type == "symlink" then
+          [ (if !isNull there then (if !isNull there.target && there.target == st.target then { err = "skipping identical file: ${real f}\n"; } else conflict)
+            else seq (fsSymlink { target = st.target; link = t; }) { err = "wrote: \"${t}\"\n"; wrote = t; }) ]
+        else [ (if !isNull there then (if readFile t == readFile (real f) then { err = "skipping identical file: ${real f}\n"; } else conflict)
+            else seq (fsWrite { path = t; text = readFile (real f); }) { err = "wrote: \"${t}\"\n"; wrote = t; }) ]) (attrNames (readDir (real from)));
+      results = seq (fsMkdir destAbs) (copy tplDir destAbs);
+      wrote = concatMap (x: if x ? wrote then [ x.wrote ] else [ ]) results;
+      git = if wrote != [ ] && pathExists "${destAbs}/.git" then procRun { prog = "git"; args = [ "-C" destAbs "add" "--intent-to-add" "--force" "--" ] ++ wrote; } else null;
+      conflicts = builtins.foldl' (a: x: a + (x.conflict or 0)) 0 results;
+      welcome = if tpl ? welcomeText then "\n\n${renderMd tpl.welcomeText}\n" else "";
+      log = concatStringsSep "" (map (x: x.err) results) + welcome;
+    in
+    if found == [ ] then say "" "error: flake '${if hasPrefix "/" r then "path:${r}" else r}' does not provide attribute ${if length quoted == 1 then head quoted else "${concatStringsSep ", " (init quoted)} or ${elemAt quoted (length quoted - 1)}"}\n" 1
+    else seq git (if conflicts > 0 then say "" "${log}error: encountered ${toString conflicts} conflicts - see above\n" 1 else note log "");
 
   # nix why-depends P D, as Nix's: P's closure; each path's distance to D (Dijkstra over the reversed references, by the
   # order the paths sort in); from P, the edges toward D, nearest first: one path (the first, nearest) unless --all.
