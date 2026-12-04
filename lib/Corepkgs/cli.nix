@@ -1316,6 +1316,78 @@ let
     in
     seq p (if out ? err then say out.s "error: ${out.err}\n" 1 else out.s);
 
+  # -- nix hash convert, nix hash to-base*: Nix 2.35.4's (src/nix/hash.cc: CmdHashConvert and CmdToBase) ------------
+  # A hash's type is its prefix (sha256:... or sha256-...) or --hash-algo/--type; its format SRI after a '-', else the
+  # encoding its length names (base16, nix32, base64): Nix's Hash::parseAnyReturningFormat, errors in its words.
+  hashSizes = { md5 = 16; sha1 = 20; sha256 = 32; sha512 = 64; };
+  hashAlgoOf = s: if s == "blake3" then say "" "error: experimental Nix feature 'blake3-hashes' is disabled; add '--extra-experimental-features blake3-hashes' to enable it\n" 1
+    else if elem s [ "md5" "sha1" "sha256" "sha512" ] then s
+    else usageError "unknown hash algorithm '${s}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'";
+  hashParsed = optAlgo: a:
+    let
+      colon = match "([^:]*):(.*)" a;
+      dash = if isNull colon then match "([^-]*)-(.*)" a else null;
+      isSRI = isNull colon && !isNull dash;
+      pre = if !isNull colon then head colon else if !isNull dash then head dash else null;
+      body = if !isNull colon then elemAt colon 1 else if !isNull dash then elemAt dash 1 else a;
+      parsed = if isNull pre then null else hashAlgoOf pre;
+      algo = if !isNull parsed then parsed else optAlgo;
+      n = hashSizes.${algo};
+      len = builtins.stringLength body;
+      fmt = if isSRI then "sri" else if len == 2 * n then "base16" else if len == (n * 8 + 4) / 5 then "nix32"
+        else if len == 4 * ((n + 2) / 3) then "base64" else null;
+    in
+    if isNull algo then { err = "hash '${a}' does not include a type, nor is the type otherwise known from context"; }
+    else if !isNull parsed && !isNull optAlgo && parsed != optAlgo then { err = "hash '${a}' should have type '${optAlgo}'"; }
+    else if isNull fmt then { err = "hash '${body}' has wrong length for hash algorithm '${algo}'"; }
+    else { inherit algo fmt; };
+  # the format a flag names; base32 is nix32 with Nix's deprecation warning, printed as the flag is read
+  hashFormatOf = s:
+    if s == "base16" || s == "nix32" || s == "base64" || s == "sri" then { f = s; w = ""; }
+    else if s == "base32" then { f = "nix32"; w = "warning: \"base32\" is a deprecated alias for hash format \"nix32\".\n"; }
+    else usageError "unknown hash format '${s}', expect 'base16', 'base32', 'base64', or 'sri'";
+  hashConvert = argv:
+    let
+      go = acc: xs:
+        if xs == [ ] then acc
+        else let a = head xs; r = tail xs; in
+          if a == "--from" || a == "--to" then
+            (if r == [ ] then usageError "flag '${a}' requires 1 argument(s), but only 0 were given"
+            else let f = hashFormatOf (head r); in seq (if f.w == "" then null else note f.w null)
+              (go (acc // { ${substring 2 9 a} = f.f; }) (tail r)))
+          else if a == "--hash-algo" then
+            (if r == [ ] then usageError "flag '--hash-algo' requires 1 argument(s), but only 0 were given"
+            else let t = hashAlgoOf (head r); in seq t (go (acc // { algo = t; }) (tail r)))
+          else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
+          else go (acc // { hashes = acc.hashes ++ [ a ]; }) r;
+      p = go { from = null; to = "sri"; algo = null; hashes = [ ]; } argv;
+      out = foldl' (acc: a: if acc ? err then acc else let x = hashParsed p.algo a; in
+        if x ? err then acc // { err = x.err; }
+        else if !isNull p.from && p.from != x.fmt then acc // { err = "input hash '${a}' has format '${x.fmt}', but '--from ${p.from}' was specified"; }
+        else acc // { s = acc.s + builtins.convertHash { hash = a; hashAlgo = x.algo; toHashFormat = p.to; } + "\n"; })
+        { s = ""; } p.hashes;
+    in
+    seq p (if out ? err then say out.s "error: ${out.err}\n" 1 else out.s);
+  hashToBase = sub: argv:
+    let
+      fmt = { to-base16 = "base16"; to-base32 = "nix32"; to-base64 = "base64"; to-sri = "sri"; }.${sub};
+      go = acc: xs:
+        if xs == [ ] then acc
+        else let a = head xs; r = tail xs; in
+          if a == "--type" then
+            (if r == [ ] then usageError "flag '--type' requires 1 argument(s), but only 0 were given"
+            else let t = hashAlgoOf (head r); in seq t (go (acc // { algo = t; }) (tail r)))
+          else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
+          else go (acc // { args = acc.args ++ [ a ]; }) r;
+      p = go { algo = null; args = [ ]; } argv;
+      out = foldl' (acc: a: if acc ? err then acc else let x = hashParsed p.algo a; in
+        if x ? err then acc // { err = x.err; }
+        else acc // { s = acc.s + builtins.convertHash { hash = a; hashAlgo = x.algo; toHashFormat = fmt; } + "\n"; })
+        { s = ""; } p.args;
+    in
+    seq p (seq (note "warning: The old format conversion subcommands of `nix hash` were deprecated in favor of `nix hash convert`.\n" null)
+      (if out ? err then say out.s "error: ${out.err}\n" 1 else out.s));
+
   # -- run, shell: a program from the store, its environment as Nix's MixEnvironment makes it --------------------------
   # Nix's setEnviron: the environment cleared but for -k's (with -i), -s's set, -u's unset; its two checks, which Nix
   # makes once the installables are built
@@ -1670,6 +1742,8 @@ let
     else if cmd == "hash" then
       (if rest == [ ] then usageError "nix hash requires a sub-command. Available sub-commands:\n\n         · convert\n         · file\n         · path\n         · to-base16\n         · to-base32\n         · to-base64\n         · to-sri"
        else if elem (head rest) [ "path" "file" ] then nixHash "nix" (head rest) (tail rest)
+       else if head rest == "convert" then hashConvert (tail rest)
+       else if elem (head rest) [ "to-base16" "to-base32" "to-base64" "to-sri" ] then hashToBase (head rest) (tail rest)
        else if hasPrefix "-" (head rest) then usageError "unrecognised flag '${head rest}'"
        else usageError "'${head rest}' is not a recognised command")
     else if cmd == "store" || cmd == "path-info" || cmd == "log" || cmd == "why-depends" then storeCommand (if cmd == "store" then rest else [ cmd ] ++ rest)
