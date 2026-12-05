@@ -1,5 +1,11 @@
 # Who reasons over SUMO: Nix, the MLIR layers, Vampire, Lean
 
+## SUMO attribution
+
+The corpus and test inputs come from the [Suggested Upper Merged Ontology](https://www.ontologyportal.org/) ([official repository](https://github.com/ontologyportal/sumo)). IEEE is the source and copyright owner of the upper ontology, `Merge.kif`. Credit Teknowledge and Articulate Software for MILO; the upstream notice credits Articulate Software (© 2004 onward) and Infosys (2017–2020). The upstream inputs and excerpts retain their terms; see the [pinned SUMO notices](https://github.com/jnorthrup/sumo-nix/blob/master/sumo.full/NOTICE.md). Cite Ian Niles and Adam Pease, “Towards a Standard Upper Ontology,” FOIS 2001.
+
+## Reasoning split
+
 The split under test:
 
 - Nix pins the corpora (sumo.full's 78 files, PINS) and builds what is derived from them.  It is not the reasoner: kif.nix
