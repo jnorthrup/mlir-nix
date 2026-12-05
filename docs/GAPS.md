@@ -130,6 +130,9 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B100 | `nix hash convert` and `nix hash to-base16|to-base32|to-base64|to-sri` as Nix 2.35.4's (CmdHashConvert: --from, --to, --hash-algo; CmdToBase's deprecation warning) | pass 97: Nix's own `nix hash` lists 7 sub-commands; mlnix answers "not a recognised command" to these 5 | hash-new.sh, extended | **closed** (pass 98): cli.nix's hashConvert and hashToBase, from Nix's CmdHashConvert, CmdToBase and Hash::parseAnyReturningFormat (the type from the prefix or the flag, SRI after '-', else the encoding the length names), with its errors, --from's format check and base32's warning; hash-new 61/61 (14/14 at 18f5f92) |
 | B101 | `nix hash path --mode flat|nar|git` as Nix 2.35.4's (CmdHashBase's --mode), and `--flat` only where Nix has it (the legacy nix-hash) | pass 98: mlnix accepted `--flat` under `nix hash path|file` (Nix: unrecognised flag) and answered `--mode` with "unrecognised flag" | hash-new.sh | **closed** (pass 99): flat and nar set the ingestion mode, git is the disabled experimental feature's error, an unknown method and a missing argument in Nix's words; --mode outside path and --flat outside nix-hash are "unrecognised flag"; hash-new 72/72 |
 | B102 | `nix repl` as Nix 2.35.4's piped REPL (the value printer of libexpr/print.cc, :?, :t, :p, :a, :l, :ll, :r, :te, :q, multi-line input, -f/--expr) | pass 99: `nix repl` was not a command (the next of Nix's src/nix commands a probe can measure offline) | repl-corpus.sh (97 piped sessions: stdout, stderr and exit code) against Nix 2.35.4 on Kali | **closed** (pass 100): 87/97; the 10 differences are recorded limits (2 error line numbers, :b :i :doc :log :e, 2 «repeated», 1 :ll order) |
+| B103 | `nix config show [NAME]` as Nix 2.35.4's (CmdConfigShow), reading Nix's config sources (the system nix.conf, the XDG/user files in Nix's order, NIX_CONFIG, `include`/`!include`, `extra-nix-path`) and the settings it shows reaching the command | pass 100: `nix config` was not a command, and mlnix read no nix.conf at all (only a few NIX_* variables, in C++) | config-forms.sh against Nix 2.35.4 on Kali (67 comparisons: every setting mlnix has, defaults and overrides, the file order and includes, the value errors, Nix's settings mlnix has nothing behind, the command-line flags, and five effects on a command) | **partly closed** (pass 101): 66/67; pure-eval differs (B104), and `--json`, `config check`, Nix's other settings (the full listing is 14 lines against 133) and the settings flags cli.nix does not parse (B105) are not there |
+| B104 | the `nix` command evaluates purely by default, as Nix's does (`--impure` turns it off) | Nix's `nix config show pure-eval` is true, mlnix's false (cli.nix passes `--pure-eval` only for -E expressions, exprArgs), and in pure eval `<foo>` differs: Nix "cannot look up '<foo>' in pure evaluation mode", mlnix "access to absolute path '...' is forbidden" | config-forms' pure-eval line; `nix eval --expr '<foo>'` against Nix 2.35.4 | open |
+| B105 | a setting as a global flag on every `nix` subcommand (`--max-call-depth`, `--cores`, `-j`, `--trace-verbose`, `--abort-on-warn`, `--restrict-eval`, `--lint-*`, `--pure-eval`, `--no-show-trace`, `-K`) | `nix --max-call-depth 5 eval -E 1` is "'5' is not a recognised command" (Nix takes 5 as the flag's value); `nix --cores 4 config show cores` shows 0 (cli.nix consumes and drops --cores and -j); the rest are "unrecognised flag" | the same forms against Nix 2.35.4 | open |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -2835,3 +2838,32 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
   corpus IDENTICAL.  C++ 22,124 -> 22,124 (the REPL is Nix).
 - Next: `nix config` (show is a table of settings; a byte comparison needs the reference's own values masked),
   then `nix bundle`, `nix help`.
+
+### Pass 101 (2026-12-04, from `c61bf90`, commit `141f74d`): nix config show (B103)
+- Gap analysis after pass 100: of Nix's src/nix commands, `config` is the next a probe can measure offline, and mlnix
+  read no nix.conf at all (only a few NIX_* variables, in C++), so a user's settings were ignored, not just unshown.
+- B103: `nix config show [NAME]` is cli.nix's (configCommand/configShow) over lib/Corepkgs/config.nix, a corepkg like
+  repl-print.nix: Nix's sources in its order (the system nix.conf, the XDG/user files reversed, NIX_CONFIG), its line
+  syntax (comments, `name = value`, `include`/`!include`, `extra-nix-path`), its value types (bool true/yes/1,
+  unsigned 32-bit, lint levels) and their errors, its unknown-setting warning (Nix 2.35.4's 133 names are known even
+  where mlnix has nothing behind them) and the `name = value` listing (sorted, one trailing blank line).
+- The settings reach the command: withSettings puts the overridden settings' flags after the sub-command's name
+  (tools/mlnix.cpp's parseCommon) at runSelf and the direct eval, build, derivation show and store calls, so a nix.conf
+  changes the evaluator's behavior: max-call-depth, show-trace, system, nix-path and cores were each compared through a
+  command's output.
+- Found and fixed while verifying: a trailing newline's empty token was a syntax error; split's separator entries
+  ([ ] for "a:b") were kept as paths; `~` is not expanded in an include path (Nix takes it as a directory name); Nix
+  settings mlnix has nothing behind (sandbox, substituters...) warned as unknown, which broke every probe set that
+  puts them in NIX_CONFIG.
+- Limits: pure-eval shows false (B104: Nix's nix CLI is pure by default); the full listing is 14 lines against Nix's
+  133; `--json` is refused and `config check` is not a command; the settings flags cli.nix's own parser drops or
+  rejects do not reach the settings (B105); Nix gates the command behind the nix-command experimental feature, mlnix
+  has all features always on.  A pitfall for the next worker: a statement whose parenthesized argument list breaks
+  across lines with a string on the next one can end the statement scanner elsewhere ("internal error: the scan ends
+  this statement elsewhere", cli.nix:2054 as first written); on one line it parses.
+- Measured on Kali against Nix 2.35.4: config-forms 66/67 (only pure-eval differs); the whole sweep at its recorded
+  scores (repl-corpus 87/97, hash-new 72/72, cli 72/72, ...), with copy 13/15, dev 24/25, edit 24/25, nstore 39/40 and
+  shell 55/56 the five the sweep environment gives pass 99's build too (pass 100's record).
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27, native-check
+  125/16/0, every archived probe set unchanged, the parse corpus IDENTICAL.  C++ 22,124 -> 22,124 (the work is Nix).
+- Next: B104 (the nix CLI's pure-eval default), B105 (settings as global flags), then `nix bundle`, `nix help`.
