@@ -8,7 +8,7 @@
 #
 #   scripts/sumo-trikeshed.sh SUMO_NIX BIN OUT [F.kif...]
 #
-# No files: SUMO_NIX/sumo.full/PINS's 78, in its order.  BIN holds mlnix, mlnix-kif and mlnix-opt; LLVM_BIN (default
+# No files: resolve SUMO_NIX/pins.nix's upstream corpus in pin order. BIN holds mlnix, mlnix-kif and mlnix-opt; LLVM_BIN (default
 # /usr/lib/llvm-22/bin) mlir-opt and mlir-translate; CC (clang-22, clang or LLVM_BIN's clang) links against LLVM_BIN/../lib's
 # libmlir_runner_utils.  CAP, when set, is put before each step (a memory cap: on Kali
 #   CAP="sudo -n systemd-run --scope -q -p MemoryMax=4G -p MemorySwapMax=0 sudo -n -u $USER --"
@@ -22,7 +22,9 @@ CC=${CC:-$(command -v clang-22 || command -v clang || echo "$L/clang")}
 CAP=${CAP:-}
 mkdir -p "$O"; : > "$O/times.txt"
 if [ $# -gt 0 ]; then files=("$@"); else
-  mapfile -t files < <(grep -v '^#' "$S/sumo.full/PINS" | awk -v d="$S/sumo.full" 'NF >= 2 { print d "/" $2 }')
+  paths=$("$B/mlnix" eval --read-write-mode --raw "$S/pins.nix" -A corpusPathsText) || exit 1
+  [ -n "$paths" ] || { echo "No SUMO corpus paths" >&2; exit 1; }
+  mapfile -t files <<< "$paths"
 fi
 # step LABEL CMD...: CMD under CAP, its wall time and its peak RSS appended to times.txt
 step() {
