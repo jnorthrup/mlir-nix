@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """sumo-subclass.py SUMO_NIX OUT.kif [ORACLE.json]
 
-SUMO's taxonomy as a theory for kif-chase: every top-level (subclass Child Parent) form of sumo.full (SUMO_NIX/sumo.full/PINS's
-files, in its order) whose two arguments are not lists, as sumo.nix reads its `parents`, and the rule that makes the
+SUMO's taxonomy as a theory for kif-chase: every top-level (subclass Child Parent) form of the upstream corpus selected by
+SUMO_NIX/pins.nix, in pin order, whose two arguments are not lists, as sumo.nix reads its `parents`, and the rule that makes the
 ancestors of sumo.nix (`ancestors`: the parents and theirs) out of them:
 
     (=> (and (subclass ?X ?Y) (subclass ?Y ?Z)) (subclass ?X ?Z))
 
 With ORACLE (test/kif/taxonomy-oracle.nix's output, through mlnix eval), the counts of this script's own closure of the
 edges are checked against sumo.nix's: classes with a parent, ancestor links, and each class's number of ancestors."""
-import json, re, sys
+import json, os, re, subprocess, sys
 from collections import defaultdict
 
 # bags-oracle.py's tokens: strings, parentheses, and the runs between them
@@ -36,8 +36,10 @@ def main(argv):
     if len(argv) < 3:
         raise SystemExit(__doc__)
     root, out = argv[1], argv[2]
-    pins = [l.split() for l in open(f"{root}/sumo.full/PINS") if l.strip() and not l.startswith("#")]
-    files = [f"{root}/sumo.full/{p[1]}" for p in pins if len(p) >= 2]
+    files = json.loads(subprocess.check_output([
+        os.environ.get("MLNIX", "mlnix"), "eval", "--read-write-mode", "--json",
+        f"{root}/pins.nix", "-A", "corpusPaths",
+    ], text=True))
     edges, seen, n = [], set(), 0
     for f in files:
         for form in forms(open(f, encoding="utf-8", errors="replace").read()):
