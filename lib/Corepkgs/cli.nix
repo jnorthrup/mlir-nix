@@ -136,8 +136,23 @@ let
   # the substituter: caches are used unless --no-substitute; ensure fetches what a cache holds of a derivation's closure
   substituter = noSubstitute: import <nix/substitute.nix> (if noSubstitute then { caches = [ ]; } else { });
 
+  # Nix reads its settings before it parses the command line (libstore/globals.cc loadConfFile): the
+  # files and NIX_CONFIG are lib/Corepkgs/config.nix, a bad setting stops every command, and an unknown
+  # one is warned about.  A mlnix sub-command gets the settings the files set after its name
+  # (tools/mlnix.cpp parseCommon), so nix.conf reaches the evaluator too.
+  configWith = over: import <nix/config.nix> { inherit over; };
+  conf = configWith [ ];
+  settingsArgs = conf.args;
+  withSettings = a: if a == [ ] then a else [ (head a) ] ++ settingsArgs ++ (tail a);
+  configuration =
+    if conf.err != null then
+      (if conf.err.kind == "usage" then usageError conf.err.msg
+      else say "" "error: ${conf.err.msg}\n" 1)
+    else if conf.warnings == "" then null
+    else note conf.warnings null;
+
   runSelf = a:
-    let r = procRun { prog = self; args = a; }; in
+    let r = procRun { prog = self; args = withSettings a; }; in
     if r.status == 0 then r.stdout else procExec { prog = self; args = [ "__say" (toString r.status) "" ]; };
   # fetch from the caches what they hold of installable i, before it is built
   fetched = p: i: (substituter p.noSubstitute).ensure (builtins.unsafeDiscardStringContext (drvOf i).drvPath);
@@ -438,7 +453,7 @@ let
       sub = if q0.paths == [ ] then null else head q0.paths;
       q = q0 // { paths = if q0.paths == [ ] then [ ] else tail q0.paths; };
       has = fs: builtins.any (f: elem f q.flags) fs;
-      nixStore = a: procExec { prog = self; args = [ "store" ] ++ q.opts ++ a; };
+      nixStore = a: procExec { prog = self; args = withSettings ([ "store" ] ++ q.opts ++ a); };
       info = builtins.storeInfo;
       closure = ps: lines (runSelf ([ "store" ] ++ q.opts ++ [ "-q" "-R" ] ++ ps));
       x = head q.paths;
@@ -528,7 +543,7 @@ let
       (let srcs = vals "-s" ++ vals "--substituter"; in
       if srcs == [ ] then usageError "you must specify at least one substituter using '-s'"
       else let
-        fromStore = s: p: let r = procRun { prog = self; args = [ "eval" "--json" "--store" s "--expr" "builtins.storeInfo ${quote p}" ]; }; in if r.status == 0 then fromJSON r.stdout else null;
+        fromStore = s: p: let r = procRun { prog = self; args = withSettings [ "eval" "--json" "--store" s "--expr" "builtins.storeInfo ${quote p}" ]; }; in if r.status == 0 then fromJSON r.stdout else null;
         added = foldl' (n: p: let i = info p; theirs = concatMap (s: let o = fromStore s p; in
             if isNull o || o.narHash != i.narHash || o.narSize != i.narSize || o.references != i.references then [ ] else o.signatures) srcs;
           new = filter (g: !(elem g i.signatures)) (uniq theirs); in
@@ -1048,7 +1063,7 @@ let
     else if sub == "pack" || sub == "dump-path" then
       let x = abs (head (args 1)); in
       seq (if sub == "dump-path" then note "warning: 'nix nar dump-path' is a deprecated alias for 'nix nar pack'\n" null else null)
-        (if isNull (fsLstat x) then say "" "error: opening file \"${x}\": No such file or directory\n" 1 else procExec { prog = self; args = [ "store" "--dump" x ]; })
+        (if isNull (fsLstat x) then say "" "error: opening file \"${x}\": No such file or directory\n" 1 else procExec { prog = self; args = withSettings [ "store" "--dump" x ]; })
     else if sub == "cat" then
       let a = args 2; in fromNar (head a) (root: let s = fsLstat (at root (elemAt a 1)); in
         if !isNull s && s.type == "regular" then { out = readFile (at root (elemAt a 1)); } else { err = "error: NAR does not contain regular file '${canon (elemAt a 1)}'\n"; })
@@ -1991,13 +2006,45 @@ let
       finish = seq done.err (seq done.out (procRun { prog = "bash"; args = [ "-c" "rm -f \"$1\"/.mlnix-repl-\"$2\"-*; rm -r \"$3\"" "mlnix-repl" (toString cwd) sid tmp ]; })); # the temp files are read first
     in seq finish (say (builtins.unsafeDiscardStringContext done.out) (builtins.unsafeDiscardStringContext done.err) status); # the strings may carry a store path's context: printing does not need it
 
+  # nix config show [NAME] (src/nix/config.cc CmdConfigShow): every setting as `name = value`, or one
+  # setting's value; --json is not Nix's here yet (a name with --json is Nix's usage error).  The
+  # command line's --option/--system/--store/--show-trace/--impure override the files, as Nix's flags do.
+  overridesOf = p:
+    let
+      k = p.kept;
+      step = acc: i:
+        let a = elemAt k i; in
+        if a == "--option" then acc ++ [ { name = elemAt k (i + 1); value = elemAt k (i + 2); } ]
+        else if a == "--system" then acc ++ [ { name = "system"; value = elemAt k (i + 1); } ]
+        else if a == "--store" then acc ++ [ { name = "store"; value = elemAt k (i + 1); } ]
+        else if a == "--show-trace" then acc ++ [ { name = "show-trace"; value = "true"; } ]
+        else acc;
+    in foldl' step (if p.impure then [ { name = "pure-eval"; value = "false"; } ] else [ ]) (genList (i: i) (length k));
+  configCommand = rest:
+    let p = parsed "config" rest; in
+    if p.positional == [ ] then multiUsage "config" [ "show" ]
+    else if head p.positional != "show" then usageError "'${head p.positional}' is not a recognised command"
+    else configShow p (tail p.positional);
+  configShow = p: names:
+    let
+      c = configWith (overridesOf p);
+      name = if names == [ ] then null else head names;
+      json = elem "--json" p.kept;
+    in
+    if length names > 1 then usageError "unexpected argument '${elemAt names 1}'"
+    else if json && !(isNull name) then usageError "'--json' is not supported when specifying a setting name"
+    else if json then say "" "error: '--json' is not supported yet\n" 1
+    else if isNull name then say c.keyValue "" 0
+    else if isNull (c.get name) then say "" "error: could not find setting '${name}'\n" 1
+    else say (c.showName name + "\n") "" 0;
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
     else if cmd == "build" then
-      let p = parsed cmd rest; is = installablesOf p; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then is else [ ])) (procExec { prog = self; args = [ "build" "--nix-cli" ] ++ p.kept ++ exprArgs p is; })
+      let p = parsed cmd rest; is = installablesOf p; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then is else [ ])) (procExec { prog = self; args = withSettings ([ "build" "--nix-cli" ] ++ p.kept ++ exprArgs p is); })
     else if cmd == "eval" then
-      let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = [ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p (installablesOf p); }
+      let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = withSettings ([ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p (installablesOf p)); }
     else if cmd == "run" then run rest
     else if cmd == "develop" || cmd == "print-dev-env" then devEnv cmd rest
     else if cmd == "shell" then shell rest
@@ -2009,8 +2056,7 @@ let
       else if head rest != "show" then usageError "'${head rest}' is not a recognised command"
       else
         let p = parsed "derivation show" (tail rest); list = xs: "[ ${concatStringsSep " " (map quote xs)} ]"; in
-        procExec { prog = self; args = [ "eval" "--raw" "--read-write-mode" ] ++ p.kept ++ [ "-E"
-          "(import <nix/derivation-show.nix>) { args = ${list (if p.positional == [ ] then [ "." ] else p.positional)}; recursive = ${if p.recursive then "true" else "false"}; storeArgs = ${list p.kept}; cwd = ${quote (toString cwd)}; }" ]; })
+        procExec { prog = self; args = withSettings ([ "eval" "--raw" "--read-write-mode" ] ++ p.kept ++ [ "-E" "(import <nix/derivation-show.nix>) { args = ${list (if p.positional == [ ] then [ "." ] else p.positional)}; recursive = ${if p.recursive then "true" else "false"}; storeArgs = ${list p.kept}; cwd = ${quote (toString cwd)}; }" ]); })
     else if cmd == "hash" then
       (if rest == [ ] then usageError "nix hash requires a sub-command. Available sub-commands:\n\n         · convert\n         · file\n         · path\n         · to-base16\n         · to-base32\n         · to-base64\n         · to-sri"
        else if elem (head rest) [ "path" "file" ] then nixHash "nix" (head rest) (tail rest)
@@ -2019,6 +2065,7 @@ let
        else if hasPrefix "-" (head rest) then usageError "unrecognised flag '${head rest}'"
        else usageError "'${head rest}' is not a recognised command")
     else if cmd == "repl" then repl rest null
+    else if cmd == "config" then configCommand rest
     else if cmd == "__repl-lines" then repl (tail rest) (head rest)
     else if cmd == "store" || cmd == "path-info" || cmd == "log" || cmd == "why-depends" then storeCommand (if cmd == "store" then rest else [ cmd ] ++ rest)
     else if cmd == "flake" then flakeCommand rest
@@ -2063,7 +2110,7 @@ let
     if elem "--help" argv || elem "--version" argv then procExec { prog = self; args = [ "__legacy" "nix-collect-garbage" (if elem "--help" argv then "--help" else "--version") ]; }
     else note (concatStringsSep "" (if removeOld then concatMap inDir dirs else [ ]))
       (if dryRun then "${toString (length (lines (runSelf ([ "store" "--gc" "--print-dead" ] ++ gcArgs))))} store paths would be deleted\n"
-      else procExec { prog = self; args = [ "store" "--gc" ] ++ gcArgs; }));
+      else procExec { prog = self; args = withSettings ([ "store" "--gc" ] ++ gcArgs); }));
 
   # nix-prefetch-url as Nix's (mlnix runs this file with "__prefetch-url" first when called by that name): URL [HASH].
   # The file downloaded into a fresh temporary directory (as "tmp"; with --unpack unpacked there: its one entry, else
@@ -2462,7 +2509,8 @@ let
       if c < n - 1 then s + concatStringsSep "" (genList (_: " ") (elemAt w c - builtins.stringLength s + 2)) else s) n) + "\n") rows);
 
 in
-if head args == "__collect-garbage" then collectGarbage (tail args)
+if configuration != null then configuration
+else if head args == "__collect-garbage" then collectGarbage (tail args)
 else if head args == "__env" then nixEnv (tail args)
 else if head args == "__shell" then nixShell (tail args)
 else if head args == "__hash" then nixHash "nix-hash" "" (tail args)
