@@ -1,6 +1,6 @@
-//===- SumoDialect.cpp - The SUMO dialect, sumo-to-kif, and sumo.relation's lowering below TrikeShed ------------------===//
+//===- KifRelations.cpp - kif's relation ops: kif-relations-to-facts, and kif.relation's lowering below TrikeShed ------===//
 
-#include "NixDialect/Sumo.h"
+#include "NixDialect/Kif.h"
 
 #include "Composite/CursorLowering.h"
 #include "Composite/TrikeShed.h"
@@ -15,12 +15,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "llvm/ADT/SmallString.h"
 
-#include "NixDialect/SumoDialect.cpp.inc"
-
-#define GET_OP_CLASSES
-#include "NixDialect/Sumo.cpp.inc"
-
-namespace mlir::sumo {
+namespace mlir::kif {
 
 namespace {
 using composite::isSeriesOf;
@@ -50,7 +45,7 @@ LogicalResult RelationOp::verify() {
 namespace {
 using composite::cIndex, composite::cInt, composite::load, composite::store; // CursorLowering.h's builder words
 
-/// sumo.relation: two passes over the facts, the first counting the rows a fact gives (one or none), the second writing
+/// kif.relation: two passes over the facts, the first counting the rows a fact gives (one or none), the second writing
 /// each kept fact's arguments into the columns.  A fact is kept when its term is a list (tag 2) of arity + 1 elements whose
 /// first is the relation and none of whose arguments is a list.
 struct RelationLowering : OpConversionPattern<RelationOp> {
@@ -130,7 +125,7 @@ struct RelationLowering : OpConversionPattern<RelationOp> {
   }
 };
 
-struct SumoCursorLowering : composite::CursorLoweringInterface {
+struct RelationCursorLowering : composite::CursorLoweringInterface {
   using CursorLoweringInterface::CursorLoweringInterface;
   void populateCursorLowering(const TypeConverter &types, RewritePatternSet &patterns, ConversionTarget &target) const override {
     patterns.add<RelationLowering>(types, patterns.getContext());
@@ -139,30 +134,23 @@ struct SumoCursorLowering : composite::CursorLoweringInterface {
 };
 } // namespace
 
-void SumoDialect::initialize() {
-  addOperations<
-#define GET_OP_LIST
-#include "NixDialect/Sumo.cpp.inc"
-      >();
-  addInterfaces<SumoCursorLowering>();
-}
+void addRelationInterfaces(KifDialect &dialect) { dialect.addInterfaces<RelationCursorLowering>(); }
 
 namespace {
 /// `(word word ..)` as a fact, just before op.
 void fact(Operation *op, ArrayRef<StringRef> words) {
   OpBuilder b(op);
-  auto term = b.getType<kif::TermType>();
+  auto term = b.getType<TermType>();
   SmallVector<Value> atoms;
   for (StringRef w : words)
-    atoms.push_back(kif::AtomOp::create(b, op->getLoc(), term, b.getStringAttr(w)));
-  kif::FactOp::create(b, op->getLoc(), kif::ListOp::create(b, op->getLoc(), term, atoms), IntegerAttr());
+    atoms.push_back(AtomOp::create(b, op->getLoc(), term, b.getStringAttr(w)));
+  FactOp::create(b, op->getLoc(), ListOp::create(b, op->getLoc(), term, atoms), IntegerAttr());
 }
 
-struct SumoToKifPass : PassWrapper<SumoToKifPass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SumoToKifPass)
-  StringRef getArgument() const override { return "sumo-to-kif"; }
-  StringRef getDescription() const override { return "Lower sumo relations to kif facts"; }
-  void getDependentDialects(DialectRegistry &registry) const override { registry.insert<kif::KifDialect>(); }
+struct RelationsToFactsPass : PassWrapper<RelationsToFactsPass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RelationsToFactsPass)
+  StringRef getArgument() const override { return "kif-relations-to-facts"; }
+  StringRef getDescription() const override { return "Lower kif relation ops (subclass, instance, domain, range, holds) to kif facts"; }
 
   void runOnOperation() override {
     SmallVector<Operation *> ops;
@@ -193,12 +181,6 @@ struct SumoToKifPass : PassWrapper<SumoToKifPass, OperationPass<ModuleOp>> {
 };
 } // namespace
 
-void registerSumoPasses() {
-  static const bool registered = [] {
-    PassRegistration<SumoToKifPass>();
-    return true;
-  }();
-  (void)registered;
-}
+void registerKifRelationsPass() { PassRegistration<RelationsToFactsPass>(); }
 
-} // namespace mlir::sumo
+} // namespace mlir::kif

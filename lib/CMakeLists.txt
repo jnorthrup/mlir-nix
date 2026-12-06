@@ -7,7 +7,7 @@ add_mlir_dialect_library(MLIRNix
   Dialect/KifChase.cpp
   Dialect/KifLean.cpp
   Dialect/KifTrikeShed.cpp
-  Dialect/SumoDialect.cpp
+  Dialect/KifRelations.cpp
   Dialect/SonDialect.cpp
   Dialect/ConfixDialect.cpp
   Dialect/KursiveDialect.cpp

@@ -1,4 +1,4 @@
-; The third file of sumo-masks.mlir's theory: disjointness (SumoClassifier's DISJOINT mask) over taxonomy-a's classes.
+; The third file of kif-masks.mlir's theory: disjointness (SumoClassifier's DISJOINT mask) over taxonomy-a's classes.
 (disjoint Animal Plant)
 (subclass Plant Organism)
 (subclass Tree Plant)

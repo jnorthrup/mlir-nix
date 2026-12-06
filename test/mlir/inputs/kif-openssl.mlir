@@ -1,21 +1,21 @@
 // The scenario of nix_sumo.md section 18, as a theory: an advisory on openssl reaches curl and nginx; nginx is a running
-// service. The facts are sumo ops; the four rules are kif terms. Lowered by sumo-to-kif and kif-to-nix, mlnix gives the
+// service. The facts are kif relation ops; the four rules are kif terms. Lowered by kif-relations-to-facts and kif-to-nix, mlnix gives the
 // facts and rules to the solver (sumo-nix/datalog.nix).
 kif.theory @openssl {
-  sumo.instance "hello" "NIXPackage"
-  sumo.instance "curl" "NIXPackage"
-  sumo.instance "nginx" "NIXPackage"
-  sumo.instance "nginx" "NIXService"
-  sumo.instance "glibc" "NIXPackage"
-  sumo.instance "openssl" "NIXPackage"
-  sumo.instance "app" "NIXPackage"
-  sumo.holds "dependsOn" ["curl", "openssl"]
-  sumo.holds "dependsOn" ["nginx", "openssl"]
-  sumo.holds "dependsOn" ["hello", "glibc"]
-  sumo.holds "dependsOn" ["app", "curl"]
-  sumo.holds "vulnerable" ["openssl", "CVE-2026-9999"]
-  sumo.holds "severity" ["CVE-2026-9999", "critical"]
-  sumo.holds "serviceState" ["nginx", "running"]
+  kif.instance "hello" "NIXPackage"
+  kif.instance "curl" "NIXPackage"
+  kif.instance "nginx" "NIXPackage"
+  kif.instance "nginx" "NIXService"
+  kif.instance "glibc" "NIXPackage"
+  kif.instance "openssl" "NIXPackage"
+  kif.instance "app" "NIXPackage"
+  kif.holds "dependsOn" ["curl", "openssl"]
+  kif.holds "dependsOn" ["nginx", "openssl"]
+  kif.holds "dependsOn" ["hello", "glibc"]
+  kif.holds "dependsOn" ["app", "curl"]
+  kif.holds "vulnerable" ["openssl", "CVE-2026-9999"]
+  kif.holds "severity" ["CVE-2026-9999", "critical"]
+  kif.holds "serviceState" ["nginx", "running"]
 
   %and = kif.atom "and"
   %dependsOn = kif.atom "dependsOn"

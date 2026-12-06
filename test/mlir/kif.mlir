@@ -1,20 +1,20 @@
-// The kif dialect (include/NixDialect/Kif.td) holds KIF terms as pure nodes of a graph region, and the sumo dialect
-// (Sumo.td) stands for facts. sumo-to-kif and kif-to-nix take a theory down to the nix dialect, which mlnix evaluates.
+// The kif dialect (include/NixDialect/Kif.td) holds KIF terms as pure nodes of a graph region, and its relation
+// ops (kif.subclass, kif.domain, kif.holds, ...) stand for facts. kif-relations-to-facts and kif-to-nix take a theory down to the nix dialect, which mlnix evaluates.
 // RUN: mlnix-opt %s | mlnix-opt | FileCheck %s
 // RUN: mlnix-opt %s --cse | FileCheck %s --check-prefix=CSE
-// RUN: mlnix-opt %s --sumo-to-kif | FileCheck %s --check-prefix=KIF
-// RUN: mlnix-opt %s --sumo-to-kif --kif-to-nix | FileCheck %s --check-prefix=NIX
-// RUN: t=$(mktemp -u).mlir; mlnix-opt %s --sumo-to-kif --kif-to-nix > $t && mlnix run-mlir $t --json | FileCheck %s --check-prefix=EVAL; rc=$?; rm -f $t; exit $rc
+// RUN: mlnix-opt %s --kif-relations-to-facts | FileCheck %s --check-prefix=KIF
+// RUN: mlnix-opt %s --kif-relations-to-facts --kif-to-nix | FileCheck %s --check-prefix=NIX
+// RUN: t=$(mktemp -u).mlir; mlnix-opt %s --kif-relations-to-facts --kif-to-nix > $t && mlnix run-mlir $t --json | FileCheck %s --check-prefix=EVAL; rc=$?; rm -f $t; exit $rc
 
 // CHECK-LABEL: kif.theory @t
-// CHECK: sumo.subclass "Human" "Hominid"
-// CHECK: sumo.domain "part" 1 "Object"
-// CHECK: sumo.holds "dependsOn" ["a", "b"]
+// CHECK: kif.subclass "Human" "Hominid"
+// CHECK: kif.domain "part" 1 "Object"
+// CHECK: kif.holds "dependsOn" ["a", "b"]
 // CHECK: kif.rule %{{.*}} implies %{{.*}}
 kif.theory @t {
-  sumo.subclass "Human" "Hominid"
-  sumo.domain "part" 1 "Object"
-  sumo.holds "dependsOn" ["a", "b"]
+  kif.subclass "Human" "Hominid"
+  kif.domain "part" 1 "Object"
+  kif.holds "dependsOn" ["a", "b"]
   %p = kif.atom "p"
   %p2 = kif.atom "p"
   %v = kif.var "?v"
@@ -33,12 +33,14 @@ kif.theory @t {
 // CSE: kif.fact %[[L]]
 // CSE: kif.fact %[[L]]
 
-// sumo-to-kif: a relation is a fact of a list of atoms.
+// kif-relations-to-facts: a relation is a fact of a list of atoms.
 // KIF: %{{.*}} = kif.atom "subclass"
 // KIF: %{{.*}} = kif.atom "Human"
 // KIF: %{{.*}} = kif.atom "domain"
 // KIF: %{{.*}} = kif.atom "1"
-// KIF-NOT: sumo.
+// KIF-NOT: kif.subclass
+// KIF-NOT: kif.domain
+// KIF-NOT: kif.holds
 
 // kif-to-nix: a nix.expr of { facts, rules } built from lists of strings.
 // NIX: nix.expr @t

@@ -2,15 +2,15 @@
 //
 // The layers of the solver, top to bottom (each lowers to the one below):
 //
-//   sumo      the SUMO relations as typed ops, and the solver's requests            (Sumo.td)
-//   kif       this file: KIF terms, facts and rules as ops                          sumo-to-kif ends here
+//   kif       this file: KIF terms, facts and rules as ops; the ontology's relations
+//             (subclass, instance, domain, range, holds) as typed ops    kif-relations-to-facts ends here
 //   nix       the language the solver runs in: a theory becomes `nix.list`s of `nix.str`  kif-to-nix ends here
 //   son       the sea of nodes: the schedule of when a node exists                  (not declared yet)
 //   trikeshed Join, Series, Cursor: the data the nodes are made of                  (TrikeShed.td)
 //
 // A KIF term is a node. `kif.atom`, `kif.var` and `kif.list` are pure and live in a graph region, so stock `cse` makes
 // equal terms ONE node: hash-consing, the way a sea of nodes shares them, and a fact that two rules mention is one
-// value both read. A `kif.theory` holds terms, the facts and rules that use them, and the sumo ops that stand for facts.
+// value both read. A `kif.theory` holds terms, the facts and rules that use them, and the relation ops that stand for facts.
 //
 // Mirrors sumo-nix/kif.nix (the reader: an atom is a string, a list is a list) and sumo-nix/datalog.nix (the solver
 // for the Horn rules: `(=> antecedent consequent)`), which are the oracle for what the lowering must give.
@@ -166,6 +166,82 @@ def Kif_AtomRowOp : Kif_Op<"atom_row", [Pure, DeclareOpInterfaceMethods<SymbolUs
   let arguments = (ins FlatSymbolRefAttr:$theory, StrAttr:$name);
   let results = (outs I32:$row);
   let assemblyFormat = "$theory $name attr-dict `:` type($row)";
+}
+
+// ---- the ontology's relations as typed ops
+//
+// A relation op stands for a KIF fact and lowers to one (`kif-relations-to-facts`); it lives in a `kif.theory`:
+//
+//   kif.subclass "Human" "Hominid"      ->  (subclass Human Hominid)
+//   kif.instance "nginx" "NIXService"   ->  (instance nginx NIXService)
+//   kif.domain "part" 1 "Object"        ->  (domain part 1 Object)
+//   kif.range  "part" 2 "Object"        ->  (range part 2 Object)
+//   kif.holds "dependsOn" ["curl", "openssl"]  ->  (dependsOn curl openssl)
+//
+// The solver is the layers below them: the facts and the rules of the theory, chained forward by sumo-nix/datalog.nix
+// on the nix dialect. Subclass reasoning (an instance of a subclass is an instance of the class) is the ontology's
+// (sumo-nix/sumo.nix), read from the pinned Merge.kif.
+
+class Kif_RelationFactOp<string mnemonic, list<Trait> traits = []>
+    : Kif_Op<mnemonic, !listconcat(traits, [HasParent<"TheoryOp">])>;
+
+def Kif_SubclassOp : Kif_RelationFactOp<"subclass"> {
+  let summary = "every instance of the child is an instance of the parent";
+  let arguments = (ins StrAttr:$child, StrAttr:$parent);
+  let assemblyFormat = "$child $parent attr-dict";
+}
+
+def Kif_InstanceOp : Kif_RelationFactOp<"instance"> {
+  let summary = "a thing belongs to a class";
+  let arguments = (ins StrAttr:$thing, StrAttr:$class_name);
+  let assemblyFormat = "$thing $class_name attr-dict";
+}
+
+def Kif_DomainOp : Kif_RelationFactOp<"domain"> {
+  let summary = "the class the argument at a position of a relation belongs to";
+  let arguments = (ins StrAttr:$relation, ConfinedAttr<I32Attr, [IntMinValue<1>]>:$position, StrAttr:$class_name);
+  let assemblyFormat = "$relation $position $class_name attr-dict";
+}
+
+def Kif_RangeOp : Kif_RelationFactOp<"range"> {
+  let summary = "the class the argument at a position of a relation belongs to, for the value it gives";
+  let arguments = (ins StrAttr:$relation, ConfinedAttr<I32Attr, [IntMinValue<1>]>:$position, StrAttr:$class_name);
+  let assemblyFormat = "$relation $position $class_name attr-dict";
+}
+
+def Kif_HoldsOp : Kif_RelationFactOp<"holds"> {
+  let summary = "a relation holds between things";
+  let arguments = (ins StrAttr:$relation, StrArrayAttr:$args);
+  let assemblyFormat = "$relation $args attr-dict";
+}
+
+// ---- a relation of a theory as a TrikeShed cursor (PRELOAD-DIALECTS step 6): lowered in trikeshed-lower-cursors
+
+// Not a Kif_RelationFactOp: a query over a theory's tables, used outside the theory.
+def Kif_RelationOp : Op<Kif_Dialect, "relation", [Pure]> {
+  let summary = "a relation's rows in a theory: the arguments of each top-level fact (relation a1 .. an), a cursor";
+  let description = [{
+    sumo-nix's sumo.nix reads a relation as `top name` kept to the forms of its arity whose arguments are strings (not
+    lists): `parents` from (subclass Child Parent), `classOf` from (instance Thing Class), `domains` from (domain Relation
+    Position Class).  TrikeShed's SumoClassifier.kt taxonomy keeps the same pairs as flat term-id pairs (`subclassEdges`,
+    `instanceEdges`, the domain slots).  This op is that projection over a theory's tables (kif.terms, kif.facts):
+
+      %sub = kif.relation %subclass of %facts in %terms, %kids
+           : i32, !trikeshed.cursor<"KifFact", [i32, i32]>, !trikeshed.cursor<"KifTerm", [i8, ...]>, !trikeshed.series<i32>
+             -> !trikeshed.cursor<"subclass", [i32, i32]>
+
+    `relation` is the row of the relation's atom (kif.atom_row); the result has one i32 column per argument, its width the
+    arity, and one row per fact (term rows; a fact asserted twice is two rows), in the facts' order.  A fact is kept when
+    its term is a list of arity + 1 elements, the first the relation, none of the others a list.  sumo.nix's strings are
+    the atoms, the variables and the string literals; SumoClassifier.kt also leaves out variables, string literals and a
+    domain position that is not an integer, so on such facts the two differ, and this op follows sumo.nix.
+  }];
+  let arguments = (ins I32:$relation, AnyType:$facts, AnyType:$terms, AnyType:$kids);
+  let results = (outs AnyType:$rows);
+  let assemblyFormat = [{
+    $relation `of` $facts `in` $terms `,` $kids attr-dict `:` type($facts) `,` type($terms) `,` type($kids) `->` type($rows)
+  }];
+  let hasVerifier = 1;
 }
 
 #endif // KIF_TD

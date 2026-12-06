@@ -24,6 +24,8 @@
 #include "NixDialect/Kif.h.inc"
 
 namespace mlir::kif {
+/// `kif-relations-to-facts`: each relation op (kif.subclass, kif.instance, kif.domain, kif.range, kif.holds) becomes the
+/// kif.fact it stands for (lib/Dialect/KifRelations.cpp).
 /// `kif-to-nix`: a theory becomes a `nix.expr` of { facts = [..]; rules = [..]; } built from `nix.list` and `nix.str`.
 /// `kif-chase`: every theory with rules gets a `kif.derived` for each fact its rules give (lib/Dialect/KifChase.cpp).
 /// `kif-to-trikeshed`: each `kif.terms`, `kif.facts` and `kif.rules` becomes the theory's tables as constant buffers seen as

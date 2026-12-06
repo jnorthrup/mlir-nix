@@ -4,7 +4,7 @@
 Both sides print every fact of the closure as `fact<TAB>rule<TAB>premise...` (an asserted fact: rule `-`), datalog.nix through
 its `why`, kif-chase through `mlnix-kif --chase --dump`; the lines must be equal, proofs included.
 
-  python3 scripts/kif-oracle.py --kb FACTS.kif RULES.kif [--ontology Merge.kif nix-domain.kif] [--sumo ~/work/sumo-nix]
+  python3 scripts/kif-oracle.py --kb FACTS.kif RULES.kif [--ontology Merge.kif nix-domain.kif] [--kif ~/work/sumo-nix]
 """
 import argparse, os, subprocess, sys, time
 
@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ap = argparse.ArgumentParser()
 ap.add_argument("--kb", nargs="+", required=True)
 ap.add_argument("--ontology", nargs="*", default=[])
-ap.add_argument("--sumo", default=os.path.expanduser("~/work/sumo-nix"))
+ap.add_argument("--kif", default=os.path.expanduser("~/work/sumo-nix"))
 ap.add_argument("--mlnix", default=os.path.join(ROOT, "build", "bin", "mlnix"))
 ap.add_argument("--engine", default=os.path.join(ROOT, "build", "bin", "mlnix-kif"),
                 help="the command that prints the closure: mlnix-kif, or nix-truffle's kif mode")
@@ -23,13 +23,13 @@ paths = lambda fs: "[ " + " ".join(os.path.abspath(f) for f in fs) + " ]"
 expr = f'''
 let
   inherit (builtins) concatMap concatStringsSep filter head isList length readFile map sort lessThan;
-  sumo = {os.path.abspath(a.sumo)};
-  kif = import (sumo + "/kif.nix");
+  kifNix = {os.path.abspath(a.kif)};
+  kif = import (kifNix + "/kif.nix");
   forms = concatMap (f: kif.parse (readFile f)) {paths(a.kb)};
   isRule = f: isList f && length f == 3 && head f == "=>";   # as mlnix-kif reads a top-level form
   onto = {paths(a.ontology)};
-  ontology = if onto == [ ] then null else import (sumo + "/sumo.nix") {{ forms = concatMap (f: kif.parse (readFile f)) onto; }};
-  e = import (sumo + "/datalog.nix") {{ inherit ontology; rules = filter isRule forms; facts = filter (f: !(isRule f)) forms; }};
+  ontology = if onto == [ ] then null else import (kifNix + "/sumo.nix") {{ forms = concatMap (f: kif.parse (readFile f)) onto; }};
+  e = import (kifNix + "/datalog.nix") {{ inherit ontology; rules = filter isRule forms; facts = filter (f: !(isRule f)) forms; }};
   line = f: let p = e.why f; in
     if p ? asserted then p.fact + "\\t-" else concatStringsSep "\\t" ([ p.fact p.rule ] ++ map (q: q.fact) p.from);
 in concatStringsSep "\\n" (map line e.facts) + "\\n"

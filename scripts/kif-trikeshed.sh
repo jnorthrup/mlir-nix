@@ -1,14 +1,14 @@
 #!/bin/bash
 # KIF files through two queries, test/mlir/kif-trikeshed.mlir (sumo-nix's sumo.nix tables in trikeshed ops over the theory)
-# and test/mlir/sumo-masks.mlir (SumoClassifier's instance-type and disjoint masks over lib/Dialect/SumoMasks.mlir).  Each
+# and test/mlir/kif-masks.mlir (SumoClassifier's instance-type and disjoint masks over lib/Dialect/KifMasks.mlir).  Each
 # query runs in its own mlnix-kif process, which reads the theory and lays it out (--query, --pass
 # kif-to-trikeshed,trikeshed-lower-cursors, --emit-bytecode): the theory is never printed as text and parsed again.  Each is
 # lowered to LLVM, compiled and run, and compared against sumo.nix's own evaluation of the same files (test/kif/
 # taxonomy-oracle.nix and test/kif/masks-oracle.nix through mlnix eval).  PRELOAD-DIALECTS step 6.
 #
-#   scripts/sumo-trikeshed.sh SUMO_NIX BIN OUT [F.kif...]
+#   scripts/kif-trikeshed.sh KIF_NIX BIN OUT [F.kif...]
 #
-# No files: SUMO_NIX/sumo.full/PINS's 78, in its order.  BIN holds mlnix, mlnix-kif and mlnix-opt; LLVM_BIN (default
+# No files: KIF_NIX/sumo.full/PINS's 78, in its order.  BIN holds mlnix, mlnix-kif and mlnix-opt; LLVM_BIN (default
 # /usr/lib/llvm-22/bin) mlir-opt and mlir-translate; CC (clang-22, clang or LLVM_BIN's clang) links against LLVM_BIN/../lib's
 # libmlir_runner_utils.  CAP, when set, is put before each step (a memory cap: on Kali
 #   CAP="sudo -n systemd-run --scope -q -p MemoryMax=4G -p MemorySwapMax=0 sudo -n -u $USER --"
@@ -49,10 +49,10 @@ query() {
 }
 echo "files: ${#files[@]}"
 nixfiles="[ ${files[*]} ]"
-step oracle "$B/mlnix" eval --strict --json --arg sumo "$S" --arg files "$nixfiles" "$R/test/kif/taxonomy-oracle.nix" > "$O/oracle.json"
-step masks-oracle "$B/mlnix" eval --strict --json --arg sumo "$S" --arg files "$nixfiles" "$R/test/kif/masks-oracle.nix" > "$O/masks.json"
+step oracle "$B/mlnix" eval --strict --json --arg kifNix "$S" --arg files "$nixfiles" "$R/test/kif/taxonomy-oracle.nix" > "$O/oracle.json"
+step masks-oracle "$B/mlnix" eval --strict --json --arg kifNix "$S" --arg files "$nixfiles" "$R/test/kif/masks-oracle.nix" > "$O/masks.json"
 query kif "$R/test/mlir/kif-trikeshed.mlir"
-query masks "$R/lib/Dialect/SumoMasks.mlir" "$R/test/mlir/sumo-masks.mlir"
+query masks "$R/lib/Dialect/KifMasks.mlir" "$R/test/mlir/kif-masks.mlir"
 cat "$O/times.txt"
 python3 - "$O" <<'EOF'
 import json, re, sys

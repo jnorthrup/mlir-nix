@@ -3,7 +3,7 @@
 #include "NixDialect/NixDialect.h"
 #include "NixDialect/Son.h"
 #include "NixDialect/Confix.h"
-#include "NixDialect/Sumo.h"
+#include "NixDialect/Kif.h"
 #include "NixDialect/Kursive.h"
 
 #include "mlir/IR/Builders.h"
@@ -668,7 +668,6 @@ void mlir::nix::registerNixPasses() {
     PassRegistration<NixMarkPass<false>>();
     PassRegistration<NixMarkPass<true>>();
     kif::registerKifPasses();
-    sumo::registerSumoPasses();
     son::registerSonPasses();
     confix::registerConfixPasses();
     kursive::registerKursivePasses();

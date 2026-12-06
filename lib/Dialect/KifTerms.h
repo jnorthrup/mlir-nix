@@ -9,7 +9,6 @@
 #define MLNIX_LIB_DIALECT_KIFTERMS_H
 
 #include "NixDialect/Kif.h"
-#include "NixDialect/Sumo.h"
 #include "Composite/Series.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallString.h"
@@ -145,7 +144,7 @@ inline uint32_t subst(Terms &T, const Bind &b, uint32_t s) {
   return T.list(es);
 }
 
-/// Each (child, parent) of an ontology theory: its sumo.subclass ops and its (subclass X Y) facts, in order (as
+/// Each (child, parent) of an ontology theory: its kif.subclass ops and its (subclass X Y) facts, in order (as
 /// datalog.nix reads them through sumo.nix: both sides strings, a variable a string too; a list is skipped).
 template <class F> void eachSubclass(TheoryOp onto, F &&edge);
 
@@ -166,7 +165,7 @@ template <class F> void eachSubclass(TheoryOp onto, F &&edge) {
     return StringRef();
   };
   for (Operation &op : onto.getBody().front()) {
-    if (auto s = dyn_cast<sumo::SubclassOp>(op)) { edge(s.getChild(), s.getParent()); continue; }
+    if (auto s = dyn_cast<SubclassOp>(op)) { edge(s.getChild(), s.getParent()); continue; }
     auto f = dyn_cast<FactOp>(op);
     auto l = f ? f.getTerm().getDefiningOp<ListOp>() : ListOp();
     if (!l || l.getElements().size() != 3) continue;

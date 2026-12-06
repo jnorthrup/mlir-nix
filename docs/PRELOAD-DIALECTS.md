@@ -15,7 +15,7 @@ sumo-to-kif and trikeshed-lower-clusters (which starts in trikeshed).
 | son (Son.td) | the demand schedule: pool, body, defer | the pool is its own region kind | a row of the pool is `trikeshed.append`, its first force `trikeshed.anchor` (named in 1547e4a as not built; the two ops lower since 27 November, over `!trikeshed.lane`, and the pool does not write them yet) |
 | confix (Confix.td) | TrikeShed's scanner over LLVM IR | lowers straight to LLVM; the index is a C struct (`confix.checked`'s is a `!trikeshed.lane` of rows (open, close, tag, up) since 27 November, its children by `trikeshed.adjacency`) | the index is PRELOAD's `JsElement = Join<Twin<Int>, Series<Int>>`: twin + series in, LLVM below trikeshed |
 | kif (Kif.td) | terms and theories | `kif.list` is its own list | `Series<Term>`; a theory's facts are a Cursor |
-| sumo (Sumo.td) | subclass, instance, domain, range, holds | lowers to kif, then to nix strings | each relation is a Cursor of rows (child, parent), (relation, position, class); kif-to-nix makes text the gate, not the carrier |
+| kif's relation ops (Kif.td; the sumo dialect until 6 December) | subclass, instance, domain, range, holds | `kif-relations-to-facts` makes them kif facts, then nix strings | each relation is a Cursor of rows (child, parent), (relation, position, class); kif-to-nix makes text the gate, not the carrier |
 | mlnix (MlnixControl.td) | the run's settings | in order: its one enum (eager / demand) decides the domain outcome PRELOAD allows | stays a control surface |
 
 ## Order
@@ -198,7 +198,7 @@ Steps:
      them into sorted, where, project, bisect and series before its conversion (test/mlir/cursor-joins.mlir).  mlnixci's
      columns.mlir is written in them: col_code is a groupBy ordered, mark a keyedJoin, etc_join a keyedJoin each way.
    - Not done: Depths, KeyToChild for a key known only at run time, YAML (its retry on Room), pivot.
-6. kif and sumo as series and cursors.
+6. kif, with its relation ops, as series and cursors.
    - KIF lowered out of the Nix reader (started): `mlnix-kif` reads KIF files into a `kif.theory` (lib/Dialect/KifImport.cpp,
      sumo-nix/kif.nix's tokens and forms; equal terms one node across all the files of a bag; `file` on each fact and rule).
      sumo.full whole (78 files, 201,007 forms: 193,050 facts, 7,957 rules; 139,796 atoms, 3,352 variables, 251,454 lists, the
@@ -218,15 +218,15 @@ Steps:
      theory as TrikeShed forms: the terms a cursor (tag, name, kids) in the shape of Confix's index, with the kid series and
      the names text; the facts (term, file); the rules (antecedent, consequent, file); `kif.atom_row` an atom's row.
      `kif-to-trikeshed` lays the tables out as constant buffers seen as those series and cursors (an atom's row a constant)
-     and removes the theory, so a query over it is trikeshed and sumo ops that `trikeshed-lower-cursors` takes to loops.
-     Each relation is a cursor of rows: `sumo.relation` is SumoClassifier.kt's taxonomy projection (`subclassEdges`,
+     and removes the theory, so a query over it is trikeshed and kif ops that `trikeshed-lower-cursors` takes to loops.
+     Each relation is a cursor of rows: `kif.relation` is SumoClassifier.kt's taxonomy projection (`subclassEdges`,
      `instanceEdges`, the domain slots) with sumo.nix's reading of an argument (anything but a list: SumoClassifier also
      drops variables, string literals and a position that is not an integer), lowered below TrikeShed through
      CursorLoweringInterface as confix's ops are.  `trikeshed.adjacency` is the counting sort of ClosureIndex.build and
      SumoClassifier.of (edges to each node's (first, count)), and `trikeshed.closure` ClosureIndex's ancestor sets in that
      DirectChildren shape.  test/mlir/kif-trikeshed.mlir is sumo.nix's `parents`, `ancestors`, `classOf` and `domains` in
      those ops, checked against sumo.nix's own evaluation of the same KIF (test/kif/taxonomy-oracle.nix through `mlnix
-     eval`); test/mlir/closure.mlir checks adjacency and closure on a cycle and a self edge.  `scripts/sumo-trikeshed.sh`
+     eval`); test/mlir/closure.mlir checks adjacency and closure on a cycle and a self edge.  `scripts/kif-trikeshed.sh`
      runs the query, compiled, on sumo.full's 78 files (Kali, each step in a 4 GB cgroup without swap, load 6-8 on 8
      cores): identical to sumo.nix in 201,007 forms, 9,045 classes, 9,040 with a parent, 90,404 ancestor links, 21,691
      things, 1,765 relations, Human's 17 ancestors, and the ancestor count of each of the 9,040 classes in name order.

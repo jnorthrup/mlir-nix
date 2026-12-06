@@ -9,11 +9,11 @@
 //                   D(p) -> D(c) down them: what U(c) reaches in D is every class disjoint from c or from one of its
 //                   ancestors, with their descendants (SumoClassifier's disjointMask), less n
 //
-// Both read the relations as sumo.relation gives them (sumo.nix's reading of an argument: anything but a list), and
+// Both read the relations as kif.relation gives them (sumo.nix's reading of an argument: anything but a list), and
 // return the DirectChildren shape trikeshed.closure does: per term row a (first, count) into the members.
 //
-// A query takes these functions in beside its own: `mlnix-kif F.kif.. --query lib/Dialect/SumoMasks.mlir --query Q.mlir`
-// (test/mlir/sumo-masks.mlir).
+// A query takes these functions in beside its own: `mlnix-kif F.kif.. --query lib/Dialect/KifMasks.mlir --query Q.mlir`
+// (test/mlir/kif-masks.mlir).
 
 !s8 = !trikeshed.series<i8>
 !s32 = !trikeshed.series<i32>
@@ -25,7 +25,7 @@
 !fk = !trikeshed.colkey<"KifFact">
 
 // xs with n added to each row: the same nodes in the layer above n
-func.func private @sumo_masks_shifted(%xs: !s32, %n: index) -> !s32 {
+func.func private @kif_masks_shifted(%xs: !s32, %n: index) -> !s32 {
   %n32 = arith.index_cast %n : index to i32
   %up = trikeshed.alpha %xs : !s32 -> !s32 {
   ^bb0(%x: i32):
@@ -37,8 +37,8 @@ func.func private @sumo_masks_shifted(%xs: !s32, %n: index) -> !s32 {
 
 // The instance types of every term row: for row x, (first, count) into the classes x is an instance of, its classes'
 // ancestors included, each once.  child/parent: the subclass rows; thing/class: the instance rows; n: the term rows.
-func.func private @sumo_instance_types(%child: !s32, %parent: !s32, %thing: !s32, %class: !s32, %n: index) -> (!sp, !s32) {
-  %tthing = func.call @sumo_masks_shifted(%thing, %n) : (!s32, index) -> !s32
+func.func private @kif_instance_types(%child: !s32, %parent: !s32, %thing: !s32, %class: !s32, %n: index) -> (!sp, !s32) {
+  %tthing = func.call @kif_masks_shifted(%thing, %n) : (!s32, index) -> !s32
   %from = trikeshed.combine %child, %tthing : !s32, !s32 -> !s32
   %to = trikeshed.combine %parent, %class : !s32, !s32 -> !s32
   %n2 = arith.addi %n, %n : index
@@ -49,7 +49,7 @@ func.func private @sumo_instance_types(%child: !s32, %parent: !s32, %thing: !s32
 }
 
 // The lower bound of x in the ascending distinct rows xs: how many are below x.
-func.func private @sumo_masks_below(%xs: !s32, %x: i32) -> i32 {
+func.func private @kif_masks_below(%xs: !s32, %x: i32) -> i32 {
   %r = trikeshed.bisect %xs, %x : !s32, i32 -> index
   %c0 = arith.constant 0 : index
   %found = arith.cmpi sge, %r, %c0 : index
@@ -64,10 +64,10 @@ func.func private @sumo_masks_below(%xs: !s32, %x: i32) -> i32 {
 // The disjoint mask of every term row: for row c, (first, count) into the classes disjoint from c or from an ancestor of
 // c, their descendants included, each once.  child/parent: the subclass rows; a/d: the declared disjointness, directed
 // (a pair (A, B) is given both ways); n: the term rows.
-func.func private @sumo_disjoint(%child: !s32, %parent: !s32, %a: !s32, %d: !s32, %n: index) -> (!sp, !s32) {
-  %dd = func.call @sumo_masks_shifted(%d, %n) : (!s32, index) -> !s32
-  %pd = func.call @sumo_masks_shifted(%parent, %n) : (!s32, index) -> !s32
-  %cd = func.call @sumo_masks_shifted(%child, %n) : (!s32, index) -> !s32
+func.func private @kif_disjoint(%child: !s32, %parent: !s32, %a: !s32, %d: !s32, %n: index) -> (!sp, !s32) {
+  %dd = func.call @kif_masks_shifted(%d, %n) : (!s32, index) -> !s32
+  %pd = func.call @kif_masks_shifted(%parent, %n) : (!s32, index) -> !s32
+  %cd = func.call @kif_masks_shifted(%child, %n) : (!s32, index) -> !s32
   %from = trikeshed.combine %child, %a, %pd : !s32, !s32, !s32 -> !s32
   %to = trikeshed.combine %parent, %dd, %cd : !s32, !s32, !s32 -> !s32
   %n2 = arith.addi %n, %n : index
@@ -91,15 +91,15 @@ func.func private @sumo_disjoint(%child: !s32, %parent: !s32, %a: !s32, %d: !s32
   %zero = arith.constant 0 : i32
   %minusN = arith.subi %zero, %n32 : i32
   %minusNi = arith.index_cast %minusN : i32 to index
-  %rows = func.call @sumo_masks_shifted(%shifted, %minusNi) : (!s32, index) -> !s32
+  %rows = func.call @kif_masks_shifted(%shifted, %minusNi) : (!s32, index) -> !s32
   %masks = trikeshed.series %n : !sp {
   ^bb0(%k: index):
     %fc = trikeshed.at %closed[%k] : !sp, index -> !tp
     %f = trikeshed.first %fc : !tp -> i32
     %c = trikeshed.second %fc : !tp -> i32
     %e = arith.addi %f, %c : i32
-    %lo = func.call @sumo_masks_below(%down, %f) : (!s32, i32) -> i32
-    %hi = func.call @sumo_masks_below(%down, %e) : (!s32, i32) -> i32
+    %lo = func.call @kif_masks_below(%down, %f) : (!s32, i32) -> i32
+    %hi = func.call @kif_masks_below(%down, %e) : (!s32, i32) -> i32
     %count = arith.subi %hi, %lo : i32
     %p = trikeshed.j %lo, %count : i32, i32 -> !tp
     trikeshed.yield %p : !tp
@@ -109,8 +109,8 @@ func.func private @sumo_disjoint(%child: !s32, %parent: !s32, %a: !s32, %d: !s32
 
 // The directed disjointness the parts of a relation like partition declare: for each top-level fact (rel W P1 .. Pm),
 // m >= 2, none of its arguments a list, every (Pi, Pj) with i != j by place (a part named twice is disjoint from itself, as
-// SumoClassifier pairs parts by place).  As two columns: the a and the d of @sumo_disjoint.
-func.func private @sumo_parts_disjoint(%rel: i32, %facts: !facts, %terms: !terms, %kid: !s32) -> (!s32, !s32) {
+// SumoClassifier pairs parts by place).  As two columns: the a and the d of @kif_disjoint.
+func.func private @kif_parts_disjoint(%rel: i32, %facts: !facts, %terms: !terms, %kid: !s32) -> (!s32, !s32) {
   %f0 = trikeshed.key 0 : !fk
   %forms = trikeshed.column %facts[%f0] : !facts, !fk -> !s32
   %t0 = trikeshed.key 0 : !tk
@@ -202,7 +202,7 @@ func.func private @sumo_parts_disjoint(%rel: i32, %facts: !facts, %terms: !terms
 }
 
 // The different rows of xs, ascending: sorted, then the places where a run starts.
-func.func private @sumo_distinct(%xs: !s32) -> !s32 {
+func.func private @kif_distinct(%xs: !s32) -> !s32 {
   %sorted = trikeshed.sorted %xs : !s32 -> !s32
   %n = trikeshed.size %sorted : !s32
   %places = trikeshed.series %n : !s32 {
@@ -232,7 +232,7 @@ func.func private @sumo_distinct(%xs: !s32) -> !s32 {
 }
 
 // The rows of xs in the order of their names: bytes unsigned, then the shorter first (Nix's attrNames order).
-func.func private @sumo_by_name(%xs: !s32, %names: !sp, %text: !s8) -> !s32 {
+func.func private @kif_by_name(%xs: !s32, %names: !sp, %text: !s8) -> !s32 {
   %sorted = trikeshed.sorted %xs : !s32 -> !s32 by {
   ^bb0(%a: i32, %b: i32):
     %pa = trikeshed.at %names[%a] : !sp, i32 -> !tp
@@ -254,7 +254,7 @@ func.func private @sumo_by_name(%xs: !s32, %names: !sp, %text: !s8) -> !s32 {
 }
 
 // The counts of a DirectChildren-shaped series at the rows xs: one i32 each.
-func.func private @sumo_counts(%sets: !sp, %xs: !s32) -> !s32 {
+func.func private @kif_counts(%sets: !sp, %xs: !s32) -> !s32 {
   %counts = trikeshed.alpha %xs : !s32 -> !s32 {
   ^bb0(%r: i32):
     %fc = trikeshed.at %sets[%r] : !sp, i32 -> !tp

@@ -195,7 +195,7 @@ and con-leche's and con-ron's 120 s.  This is the role the split gives Lean for 
   for every four lets; grouping the lets by the classes they rest on would make fewer.
 - Negation as failure (paperclip's second stratum): a `(not ..)` premise rests on the closed world of the stratum below, which
   a certificate would have to state; `--lean` refuses such a fact.
-- Vampire as the search behind the kif and sumo dialects for what is not Horn, its proofs re-checked in Lean from the
+- Vampire as the search behind the kif dialect for what is not Horn, its proofs re-checked in Lean from the
   axioms they used.
 - The link from a TPTP problem back to its KIF test, SigmaKEE's translation: section 2's statements are checked against
   the problem, and nothing checks the problem against the test.

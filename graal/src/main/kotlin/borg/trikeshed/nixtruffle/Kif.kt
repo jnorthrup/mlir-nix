@@ -222,7 +222,7 @@ object KifEngine {
                         sub.add(T.text[T.at(f, 1)]!! to T.text[T.at(f, 2)]!!)
                 }
                 "kif.rule" -> rules.add(of(o.ins[0]) to of(o.ins[1]))
-                "sumo.subclass" -> sub.add(o.str("child")!! to o.str("parent")!!)
+                "kif.subclass" -> sub.add(o.str("child")!! to o.str("parent")!!)
             }
             out.add(Theory(t.str("sym_name")!!, t.attrs["ontology"]?.let { (it as List<*>)[0] as String }, facts.toIntArray(), rules, sub))
         }
