@@ -8,13 +8,7 @@
 #
 #   scripts/kif-trikeshed.sh KIF_NIX BIN OUT [F.kif...]
 #
-<<<<<<< HEAD:scripts/sumo-trikeshed.sh
-# No files: resolve SUMO_NIX/pins.nix's upstream corpus in pin order. BIN holds mlnix, mlnix-kif and mlnix-opt; LLVM_BIN (default
-||||||| c2a409a:scripts/sumo-trikeshed.sh
-# No files: SUMO_NIX/sumo.full/PINS's 78, in its order.  BIN holds mlnix, mlnix-kif and mlnix-opt; LLVM_BIN (default
-=======
-# No files: KIF_NIX/sumo.full/PINS's 78, in its order.  BIN holds mlnix, mlnix-kif and mlnix-opt; LLVM_BIN (default
->>>>>>> 1bb7779b0654625afbf09d4cd083fa9a8e882dfe:scripts/kif-trikeshed.sh
+# No files: resolve KIF_NIX/pins.nix's upstream corpus in pin order. BIN holds mlnix, mlnix-kif and mlnix-opt; LLVM_BIN (default
 # /usr/lib/llvm-22/bin) mlir-opt and mlir-translate; CC (clang-22, clang or LLVM_BIN's clang) links against LLVM_BIN/../lib's
 # libmlir_runner_utils.  CAP, when set, is put before each step (a memory cap: on Kali
 #   CAP="sudo -n systemd-run --scope -q -p MemoryMax=4G -p MemorySwapMax=0 sudo -n -u $USER --"

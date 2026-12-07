@@ -173,14 +173,8 @@ struct HashSink {
 };
 
 Hash hashString(HashAlgo a, std::string_view s);
-<<<<<<< HEAD
 composite::Text base64Encode(std::string_view s);
 Hash hashFile(HashAlgo a, std::string_view path, bool rawWords = false); // rawWords: readChunks'
-||||||| e9dcb6a
-Hash hashFile(HashAlgo a, std::string_view path, bool rawWords = false); // rawWords: readChunks'
-=======
-Hash hashFile(HashAlgo a, std::string_view path);
->>>>>>> b6ad99612ff099d86326a59de27c21cf2c5fb1d9
 /// Parse a hash in any supported encoding; `algo` is required when the string
 /// carries no algorithm prefix.  Throws Error.
 Hash parseHash(std::string_view s, composite::Maybe<HashAlgo> algo);
@@ -471,16 +465,6 @@ struct Store {
   composite::Text logFile(std::string_view drvPath) const;
   SortedMap<composite::Text> realise(std::string_view drvPath,
                                              SortedSet &visiting);
-<<<<<<< HEAD
-||||||| e9dcb6a
-  void runBuilder(std::string_view drvPath, const Derivation &drv,
-                  const SortedMap<composite::Text> &outputs);
-  void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
-=======
-  void runBuilder(std::string_view drvPath, const Derivation &drv, const SortedSet &inputs,
-                  const SortedMap<composite::Text> &outputs);
-  void builtinFetchurl(const Derivation &drv, const SortedMap<composite::Text> &outputs);
->>>>>>> b6ad99612ff099d86326a59de27c21cf2c5fb1d9
 };
 
 /// (.attrs.json, .attrs.sh) contents for a structured-attrs derivation.
@@ -496,7 +480,7 @@ composite::Text rewritePlaceholders(std::string_view s, const SortedMap<composit
 /// Helpers.
 composite::Text readFile(std::string_view path);
 /// A file's bytes a buffer at a time (readFile's and hashFile's one reader), with Nix's words for a missing file.
-void readChunks(std::string_view path, Sink each);
+void readChunks(std::string_view path, Sink each, bool rawWords = false);
 void writeFile(std::string_view path, std::string_view data, mode_t mode = 0644);
 bool pathExists(std::string_view path);
 /// The names in a directory, without "." and "..", in readdir's order; `ok` false (when given) when it cannot be opened.

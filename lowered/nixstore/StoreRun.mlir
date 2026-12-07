@@ -72,6 +72,7 @@ func.func private @nixsb_say(!llvm.ptr, i64, i64, !llvm.ptr, i64, !llvm.ptr, i64
 func.func private @nixsb_put(!llvm.ptr, !llvm.ptr, i64)
 func.func private @nixsb_rewrite(!llvm.ptr, !llvm.ptr, i64, !llvm.ptr) -> !llvm.ptr
 func.func private @nixsb_placeholder(!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, i64)
+func.func private @nixsb_desugar(!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
 func.func private @nixsb_sattrs(!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, !llvm.ptr) -> i64
 func.func private @nixsb_write(!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, i64, i64) -> i64
 func.func private @nixsb_delete(!llvm.ptr, !llvm.ptr, i64) -> i64
@@ -1169,7 +1170,15 @@ func.func @nixsb_build(%c: !llvm.ptr, %drvp: !llvm.ptr, %drvn: i64, %drv: !llvm.
   } else {
     %top = trikeshed.at %hw[%z] : !s64, index -> i64
     %topp = llvm.inttoptr %top : i64 to !llvm.ptr
-    %n = func.call @sbr_env(%c, %h, %drv, %outputs, %topp, %tn) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64) -> i64
+    %envdrv = func.call @nixsb_desugar(%c, %drvp, %drvn, %drv, %outputs, %topp, %tn) : (!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+    %envaddr = llvm.ptrtoint %envdrv : !llvm.ptr to i64
+    %ready = arith.cmpi ne, %envaddr, %c0 : i64
+    %n = scf.if %ready -> (i64) {
+      %nr = func.call @sbr_env(%c, %h, %envdrv, %outputs, %topp, %tn) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64) -> i64
+      scf.yield %nr : i64
+    } else {
+      scf.yield %m1 : i64
+    }
     %noenv = arith.cmpi slt, %n, %c0 : i64
     %res1 = scf.if %noenv -> (i64) {
       scf.yield %c1 : i64

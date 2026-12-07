@@ -40,28 +40,21 @@ int64_t nixstore_fs_exists(const char *path);
 int64_t nixstore_fs_mkdirs(const char *path, int64_t n, composite::Text *err);
 int64_t nixstore_fs_delete(const char *path, int64_t n, composite::Text *err);
 }
-<<<<<<< HEAD
 composite::Text readFile(std::string_view path) { composite::Text s; if (nixstore_fs_read(nixsys::CStr(path), path.size(), &s)) throw Error(s); return s; }
 // Kept from master: the chunked reader hashFile uses, and the directory listing the store and GC read.
 void readChunks(std::string_view path, Sink each, bool rawWords) {
-||||||| e9dcb6a
-
-void readChunks(std::string_view path, Sink each, bool rawWords) {
-=======
-
-void readChunks(std::string_view path, Sink each) {
->>>>>>> b6ad99612ff099d86326a59de27c21cf2c5fb1d9
   nixsys::CStr file(path);
   nixprefetch::note('F', file);
   int fd = open(file, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) throw Error(errno == ENOENT ? composite::cat("path '", path, "' does not exist") // Nix's source accessor
+  if (fd < 0) throw Error(rawWords ? composite::cat("opening file \"", path, "\": ", strerror(errno)) // nix-hash --flat's readFile
+                          : errno == ENOENT ? composite::cat("path '", path, "' does not exist") // Nix's source accessor
                                           : composite::cat("opening file '", path, "': ", strerror(errno)));
   char buf[65536];
   for (ssize_t n; (n = read(fd, buf, sizeof buf)) != 0;) {
     if (n < 0) {
       int e = errno;
       close(fd);
-      throw Error(composite::cat("reading file '", path, "': ", strerror(e)));
+      throw Error(rawWords ? composite::cat("read of 65536 bytes: ", strerror(e)) : composite::cat("reading file '", path, "': ", strerror(e)));
     }
     each({buf, size_t(n)});
   }

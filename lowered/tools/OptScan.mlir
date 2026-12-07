@@ -16,14 +16,14 @@
 !m64 = memref<?xi64, strided<[1], offset: ?>>
 !d = !llvm.struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>
 
-memref.global "private" constant @os_lits : memref<997xi8> = dense<"0x2d492d2d696e636c7564652d2d6172672d2d6172677374722d412d2d617474722d452d2d657870722d2d73686f772d74726163652d2d6e6f2d73686f772d74726163652d2d74726163652d766572626f73652d2d61626f72742d6f6e2d7761726e2d2d707572652d6576616c2d2d696d707572652d2d72657374726963742d6576616c2d2d65787472612d6578706572696d656e74616c2d66656174757265732d2d6578706572696d656e74616c2d66656174757265732d2d6f7074696f6e2d2d6d61782d63616c6c2d64657074682d2d6c696e742d6162736f6c7574652d706174682d6c69746572616c732d2d6c696e742d73686f72742d706174682d6c69746572616c732d2d6c696e742d75726c2d6c69746572616c732d2d73797374656d2d2d73746f72652d6469722d2d73746f72652d2d726561646f6e6c792d6d6f64652d2d726561642d77726974652d6d6f64652d4b2d2d6b6565702d6661696c65642d6a2d2d6d61782d6a6f62732d2d636f7265732d2d6e6f2d6f70742d762d2d766572626f73652d512d2d6e6f2d6275696c642d6f75747075742d2d71756965742d2d6e6f2d737562737469747574652d2d66616c6c6261636b2d4c2d2d7072696e742d6275696c642d6c6f67732d2d6576616c2d2d6576616c2d6f6e6c792d2d70617273652d2d70617273652d6f6e6c792d2d656d69742d6d6c69722d2d7374726963742d2d6a736f6e2d2d786d6c2d2d7261772d2d6e6f2d6c6f636174696f6e2d2d66696e642d66696c652d2d6472792d72756e2d2d696e6469726563742d2d6e6f2d6f75742d6c696e6b2d2d6164642d2d6164642d66697865642d2d7265616c6973652d722d2d71756572792d712d2d64756d702d2d67632d2d64656c6574652d2d7665726966792d706174682d2d7072696e742d656e762d2d726573746f72652d2d726561642d6c6f672d2d64756d702d64622d2d7665726966792d2d7265666572656e6365732d2d726571756973697465732d522d2d7265666572726572732d2d646572697665722d642d2d6f7574707574732d2d686173682d2d73697a652d2d696e636c7564652d6f7574707574732d2d7072696e742d646561642d2d7072696e742d6c6976652d2d72656375727369766564756d6d793a2f2f6c6f63616c3f726f6f743d6175746f6c6f63616c6461656d6f6e706970652d6f70657261746f727370617273652d746f6d6c2d74696d657374616d70737761726e666174616c69676e6f72656d61782d63616c6c2d646570746873797374656d707572652d6576616c7472756565787472612d6578706572696d656e74616c2d66656174757265736578706572696d656e74616c2d66656174757265732d2d6170706c79">
-memref.global "private" constant @os_off : memref<90xi64> = dense<[0, 2, 0, 11, 16, 24, 26, 32, 34, 40, 52, 67, 82, 97, 108, 116, 131, 160, 183, 191, 207, 236, 262, 281, 289, 289, 300, 307, 322, 339, 341, 354, 356, 366, 373, 381, 383, 392, 394, 411, 418, 433, 443, 445, 463, 469, 480, 480, 487, 487, 499, 499, 510, 518, 524, 529, 534, 547, 558, 567, 577, 590, 595, 606, 615, 617, 624, 626, 632, 636, 644, 657, 668, 677, 687, 696, 704, 716, 728, 730, 741, 750, 752, 761, 767, 773, 790, 802, 814, 990]>
-memref.global "private" constant @os_len : memref<90xi64> = dense<[2, 9, 2, 5, 8, 2, 6, 2, 6, 12, 15, 15, 15, 11, 8, 15, 29, 23, 8, 16, 29, 26, 19, 8, 11, 11, 7, 15, 17, 2, 13, 2, 10, 7, 8, 2, 9, 2, 17, 7, 15, 10, 2, 18, 6, 11, 7, 7, 12, 12, 11, 11, 8, 6, 5, 5, 13, 11, 9, 10, 13, 5, 11, 9, 2, 7, 2, 6, 4, 8, 13, 11, 9, 10, 9, 8, 12, 12, 2, 11, 9, 2, 9, 6, 6, 17, 12, 12, 11, 7]>
-memref.global "private" constant @os_cmd : memref<90xi64> = dense<[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0]>
-memref.global "private" constant @os_kind : memref<90xi64> = dense<[4, 4, 16, 5, 5, 4, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 14, 14, 15, 8, 6, 6, 6, 2, 3, 1, 13, 1, 1, 1, 1, 0, 0, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 0, 2]>
-memref.global "private" constant @os_a : memref<90xi64> = dense<[2, 2, 0, 0, 1, 1, 1, 0, 0, 16, 16, 17, 18, 19, 19, 20, 0, 0, 0, 0, 0, 1, 2, 2, 3, 24, 0, 11, 10, 22, 22, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 3, 2, 3, 2, 14, 2, 4, 5, 6, 7, 8, 9, 12, 0, 13, 0, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 2, 4, 8, 8, 16, 32, 64, 128, 1, 2, 0, 5]>
-memref.global "private" constant @os_b : memref<90xi64> = dense<[0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]>
-memref.global "private" constant @os_nv : memref<90xi64> = dense<[1, 1, 0, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]>
+memref.global "private" constant @os_lits : memref<1053xi8> = dense<"0x2d492d2d696e636c7564652d2d6172672d2d6172677374722d412d2d617474722d452d2d657870722d2d73686f772d74726163652d2d6e6f2d73686f772d74726163652d2d74726163652d766572626f73652d2d61626f72742d6f6e2d7761726e2d2d707572652d6576616c2d2d696d707572652d2d72657374726963742d6576616c2d2d65787472612d6578706572696d656e74616c2d66656174757265732d2d6578706572696d656e74616c2d66656174757265732d2d6f7074696f6e2d2d6d61782d63616c6c2d64657074682d2d6c696e742d6162736f6c7574652d706174682d6c69746572616c732d2d6c696e742d73686f72742d706174682d6c69746572616c732d2d6c696e742d75726c2d6c69746572616c732d2d73797374656d2d2d73746f72652d6469722d2d73746f72652d2d726561646f6e6c792d6d6f64652d2d726561642d77726974652d6d6f64652d4b2d2d6b6565702d6661696c65642d6a2d2d6d61782d6a6f62732d2d636f7265732d2d6e6f2d6f70742d762d2d766572626f73652d512d2d6e6f2d6275696c642d6f75747075742d2d71756965742d2d6e6f2d737562737469747574652d2d66616c6c6261636b2d4c2d2d7072696e742d6275696c642d6c6f67732d2d6576616c2d2d6576616c2d6f6e6c792d2d70617273652d2d70617273652d6f6e6c792d2d656d69742d6d6c69722d2d7374726963742d2d6a736f6e2d2d786d6c2d2d7261772d2d6e6f2d6c6f636174696f6e2d2d66696e642d66696c652d2d6472792d72756e2d2d696e6469726563742d2d6e6f2d6f75742d6c696e6b2d2d6164642d2d6164642d66697865642d2d7265616c6973652d722d2d71756572792d712d2d64756d702d2d67632d2d64656c6574652d2d7665726966792d706174682d2d7072696e742d656e762d2d726573746f72652d2d726561642d6c6f672d2d64756d702d64622d2d7665726966792d2d7265666572656e6365732d2d726571756973697465732d522d2d7265666572726572732d2d646572697665722d642d2d6f7574707574732d2d686173682d2d73697a652d2d696e636c7564652d6f7574707574732d2d7072696e742d646561642d2d7072696e742d6c6976652d2d72656375727369766564756d6d793a2f2f6c6f63616c3f726f6f743d6175746f6c6f63616c6461656d6f6e706970652d6f70657261746f727370617273652d746f6d6c2d74696d657374616d70737761726e666174616c69676e6f72656d61782d63616c6c2d646570746873797374656d707572652d6576616c7472756565787472612d6578706572696d656e74616c2d66656174757265736578706572696d656e74616c2d66656174757265732d2d6170706c792d2d6e69782d7368656c6c2d2d6e69782d636c692d2d6e69782d656e762d2d7072696e742d6f75742d70617468732d2d6164642d726f6f74">
+memref.global "private" constant @os_off : memref<97xi64> = dense<[0, 2, 0, 11, 16, 24, 26, 32, 34, 40, 52, 67, 82, 97, 108, 116, 131, 160, 183, 191, 207, 236, 262, 281, 289, 289, 300, 307, 322, 339, 341, 354, 356, 366, 373, 381, 383, 392, 394, 411, 418, 433, 443, 445, 463, 469, 480, 480, 487, 487, 499, 499, 510, 518, 524, 529, 534, 547, 558, 567, 577, 590, 595, 606, 615, 617, 624, 626, 632, 636, 644, 657, 668, 677, 687, 696, 704, 716, 728, 730, 741, 750, 752, 761, 767, 773, 790, 802, 814, 990, 997, 1008, 1017, 567, 1026, 558, 1043]>
+memref.global "private" constant @os_len : memref<97xi64> = dense<[2, 9, 2, 5, 8, 2, 6, 2, 6, 12, 15, 15, 15, 11, 8, 15, 29, 23, 8, 16, 29, 26, 19, 8, 11, 11, 7, 15, 17, 2, 13, 2, 10, 7, 8, 2, 9, 2, 17, 7, 15, 10, 2, 18, 6, 11, 7, 7, 12, 12, 11, 11, 8, 6, 5, 5, 13, 11, 9, 10, 13, 5, 11, 9, 2, 7, 2, 6, 4, 8, 13, 11, 9, 10, 9, 8, 12, 12, 2, 11, 9, 2, 9, 6, 6, 17, 12, 12, 11, 7, 11, 9, 9, 10, 17, 9, 10]>
+memref.global "private" constant @os_cmd : memref<97xi64> = dense<[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 2, 0, 1, 2, 2]>
+memref.global "private" constant @os_kind : memref<97xi64> = dense<[4, 4, 16, 5, 5, 4, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 14, 14, 15, 8, 6, 6, 6, 2, 3, 1, 13, 1, 1, 1, 1, 0, 0, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 0, 2, 1, 1, 1, 0, 1, 1, 2]>
+memref.global "private" constant @os_a : memref<97xi64> = dense<[2, 2, 0, 0, 1, 1, 1, 0, 0, 16, 16, 17, 18, 19, 19, 20, 0, 0, 0, 0, 0, 1, 2, 2, 3, 24, 0, 11, 10, 22, 22, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 3, 2, 3, 2, 14, 2, 4, 5, 6, 7, 8, 9, 12, 0, 13, 0, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 2, 4, 8, 8, 16, 32, 64, 128, 1, 2, 0, 5, 27, 28, 29, 0, 30, 12, 1]>
+memref.global "private" constant @os_b : memref<97xi64> = dense<[0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 0]>
+memref.global "private" constant @os_nv : memref<97xi64> = dense<[1, 1, 0, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1]>
 func.func private @os_desc(%p: !llvm.ptr, %n: i64) -> !d {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
@@ -158,8 +158,8 @@ func.func private @os_store(%v: !llvm.ptr, %vn: i64, %recs: !llvm.ptr, %cells: i
   %sm = builtin.unrealized_conversion_cast %sd : !d to !m
   %s = builtin.unrealized_conversion_cast %sm : !m to !b
   %n = arith.index_cast %vn : i64 to index
-  %bg = memref.get_global @os_lits : memref<997xi8>
-  %blob = trikeshed.text %bg : memref<997xi8> -> !b
+  %bg = memref.get_global @os_lits : memref<1053xi8>
+  %blob = trikeshed.text %bg : memref<1053xi8> -> !b
   %isDummy = func.call @os_is(%s, %zi, %n, %blob, %oDummy, %lDummy) : (!b, index, index, !b, i64, i64) -> i1
   %isLocal = func.call @os_starts(%s, %n, %blob, %oLocal, %c11) : (!b, index, !b, i64, i64) -> i1
   %isAuto = func.call @os_is(%s, %zi, %n, %blob, %oAuto, %lAuto) : (!b, index, index, !b, i64, i64) -> i1
@@ -217,8 +217,8 @@ func.func private @os_expfeat(%v: !llvm.ptr, %vn: i64, %recs: !llvm.ptr, %cells:
   %sm = builtin.unrealized_conversion_cast %sd : !d to !m
   %s = builtin.unrealized_conversion_cast %sm : !m to !b
   %n = arith.index_cast %vn : i64 to index
-  %bg = memref.get_global @os_lits : memref<997xi8>
-  %blob = trikeshed.text %bg : memref<997xi8> -> !b
+  %bg = memref.get_global @os_lits : memref<1053xi8>
+  %blob = trikeshed.text %bg : memref<1053xi8> -> !b
   %res:3 = scf.while (%i = %zi, %pipe = %false, %toml = %false) : (index, i1, i1) -> (index, i1, i1) {
     %in = arith.cmpi ult, %i, %n : index
     scf.condition(%in) %i, %pipe, %toml : index, i1, i1
@@ -294,8 +294,8 @@ func.func private @os_option(%nm: !llvm.ptr, %nmlen: i64, %v: !llvm.ptr, %vlen: 
   %vm = builtin.unrealized_conversion_cast %vt : !d to !m
   %vs = builtin.unrealized_conversion_cast %vm : !m to !b
   %vn = arith.index_cast %vlen : i64 to index
-  %bg = memref.get_global @os_lits : memref<997xi8>
-  %blob = trikeshed.text %bg : memref<997xi8> -> !b
+  %bg = memref.get_global @os_lits : memref<1053xi8>
+  %blob = trikeshed.text %bg : memref<1053xi8> -> !b
   %zi = arith.constant 0 : index
   %vi = llvm.ptrtoint %v : !llvm.ptr to i64
   %oMax = arith.constant 909 : i64
@@ -403,8 +403,8 @@ func.func private @os_emit(%kd: i64, %a: i64, %b: i64, %v1: !llvm.ptr, %v1len: i
         %lm = builtin.unrealized_conversion_cast %lt : !d to !m
         %ls = builtin.unrealized_conversion_cast %lm : !m to !b
         %ln = arith.index_cast %v1len : i64 to index
-        %bg = memref.get_global @os_lits : memref<997xi8>
-        %blob = trikeshed.text %bg : memref<997xi8> -> !b
+        %bg = memref.get_global @os_lits : memref<1053xi8>
+        %blob = trikeshed.text %bg : memref<1053xi8> -> !b
         %oWarn = arith.constant 894 : i64
         %lWarn = arith.constant 4 : i64
         %oFatal = arith.constant 898 : i64
@@ -477,7 +477,7 @@ func.func private @os_emit(%kd: i64, %a: i64, %b: i64, %v1: !llvm.ptr, %v1len: i
 func.func @mlnix_ts_opt(%cmd: i64, %recs: !llvm.ptr, %cap: i64, %arg: !llvm.ptr, %alen: i64, %v1: !llvm.ptr, %v1len: i64, %v2: !llvm.ptr, %v2len: i64, %nvals: i64) -> i64 {
   %zi = arith.constant 0 : index
   %oi = arith.constant 1 : index
-  %k = arith.constant 90 : index
+  %k = arith.constant 97 : index
   %c0 = arith.constant 0 : i64
   %one = arith.constant 1 : i64
   %six = arith.constant 6 : i64
@@ -485,25 +485,25 @@ func.func @mlnix_ts_opt(%cmd: i64, %recs: !llvm.ptr, %cap: i64, %arg: !llvm.ptr,
   %sm = builtin.unrealized_conversion_cast %sd : !d to !m
   %s = builtin.unrealized_conversion_cast %sm : !m to !b
   %n = arith.index_cast %alen : i64 to index
-  %bg = memref.get_global @os_lits : memref<997xi8>
-  %blob = trikeshed.text %bg : memref<997xi8> -> !b
-  %toff = memref.get_global @os_off : memref<90xi64>
-  %tlen = memref.get_global @os_len : memref<90xi64>
-  %tcmd = memref.get_global @os_cmd : memref<90xi64>
-  %tkind = memref.get_global @os_kind : memref<90xi64>
-  %ta = memref.get_global @os_a : memref<90xi64>
-  %tb = memref.get_global @os_b : memref<90xi64>
-  %tnv = memref.get_global @os_nv : memref<90xi64>
+  %bg = memref.get_global @os_lits : memref<1053xi8>
+  %blob = trikeshed.text %bg : memref<1053xi8> -> !b
+  %toff = memref.get_global @os_off : memref<97xi64>
+  %tlen = memref.get_global @os_len : memref<97xi64>
+  %tcmd = memref.get_global @os_cmd : memref<97xi64>
+  %tkind = memref.get_global @os_kind : memref<97xi64>
+  %ta = memref.get_global @os_a : memref<97xi64>
+  %tb = memref.get_global @os_b : memref<97xi64>
+  %tnv = memref.get_global @os_nv : memref<97xi64>
   %need = scf.for %e = %zi to %k step %oi iter_args(%mx = %c0) -> i64 {
-    %ce = memref.load %tcmd[%e] : memref<90xi64>
-    %off = memref.load %toff[%e] : memref<90xi64>
-    %len = memref.load %tlen[%e] : memref<90xi64>
+    %ce = memref.load %tcmd[%e] : memref<97xi64>
+    %off = memref.load %toff[%e] : memref<97xi64>
+    %len = memref.load %tlen[%e] : memref<97xi64>
     %m = func.call @os_is(%s, %zi, %n, %blob, %off, %len) : (!b, index, index, !b, i64, i64) -> i1
     %is0 = arith.cmpi eq, %ce, %c0 : i64
     %isC = arith.cmpi eq, %ce, %cmd : i64
     %use = arith.ori %is0, %isC : i1
     %m2 = arith.andi %use, %m : i1
-    %nv = memref.load %tnv[%e] : memref<90xi64>
+    %nv = memref.load %tnv[%e] : memref<97xi64>
     %take = arith.select %m2, %nv, %c0 : i64
     %mx2 = arith.maxsi %mx, %take : i64
     scf.yield %mx2 : i64
@@ -513,18 +513,18 @@ func.func @mlnix_ts_opt(%cmd: i64, %recs: !llvm.ptr, %cap: i64, %arg: !llvm.ptr,
   %cells = arith.muli %cap, %six : i64
   %r = scf.if %enough -> i64 {
     %res:2 = scf.for %e = %zi to %k step %oi iter_args(%idx = %zi, %hit = %c0) -> (index, i64) {
-      %ce = memref.load %tcmd[%e] : memref<90xi64>
-      %off = memref.load %toff[%e] : memref<90xi64>
-      %len = memref.load %tlen[%e] : memref<90xi64>
+      %ce = memref.load %tcmd[%e] : memref<97xi64>
+      %off = memref.load %toff[%e] : memref<97xi64>
+      %len = memref.load %tlen[%e] : memref<97xi64>
       %m = func.call @os_is(%s, %zi, %n, %blob, %off, %len) : (!b, index, index, !b, i64, i64) -> i1
       %is0 = arith.cmpi eq, %ce, %c0 : i64
       %isC = arith.cmpi eq, %ce, %cmd : i64
       %use = arith.ori %is0, %isC : i1
       %m2 = arith.andi %use, %m : i1
       %idx2 = scf.if %m2 -> index {
-        %kd = memref.load %tkind[%e] : memref<90xi64>
-        %a = memref.load %ta[%e] : memref<90xi64>
-        %b = memref.load %tb[%e] : memref<90xi64>
+        %kd = memref.load %tkind[%e] : memref<97xi64>
+        %a = memref.load %ta[%e] : memref<97xi64>
+        %b = memref.load %tb[%e] : memref<97xi64>
         %ni = func.call @os_emit(%kd, %a, %b, %v1, %v1len, %v2, %v2len, %s, %n, %arg, %recs, %cells, %idx) : (i64, i64, i64, !llvm.ptr, i64, !llvm.ptr, i64, !b, index, !llvm.ptr, !llvm.ptr, i64, index) -> index
         scf.yield %ni : index
       } else {
