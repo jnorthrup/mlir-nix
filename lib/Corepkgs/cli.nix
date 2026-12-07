@@ -8,13 +8,14 @@
 let
   inherit (builtins)
     attrNames attrValues concatMap concatStringsSep deepSeq elem elemAt filter foldl' fromJSON genList getEnv
-    hasAttr head isNull length mapAttrs match pathExists readDir readFile removeAttrs replaceStrings seq split
+    hasAttr head isNull length map mapAttrs match pathExists readDir readFile removeAttrs replaceStrings seq split
     substring tail toJSON toString;
   inherit (builtins) fsLstat fsMkdir fsRename fsSymlink fsWrite procExec procRun procSelf storeReal;
 
   self = procSelf null;
   seqAll = xs: foldl' (acc: x: seq acc (seq x null)) null xs;
   hasPrefix = p: s: substring 0 (builtins.stringLength p) s == p;
+  hasSuffix = x: s: let n = builtins.stringLength s - builtins.stringLength x; in n >= 0 && substring n (builtins.stringLength x) s == x;
   mapAttrsToList = f: set: map (n: f n set.${n}) (attrNames set);
   quote = s: replaceStrings [ "\${" ] [ "\\\${" ] (toJSON s); # a Nix string literal: JSON, with ${ not left to interpolate
 
@@ -27,10 +28,10 @@ let
   kept0 = [ "--raw" "--json" "--strict" "--show-trace" "--print-out-paths" "--dry-run" ];
   kept1 = [ "-o" "--out-link" "-I" "--store" "--store-dir" "--system" "--apply" ];
   kept2 = [ "--arg" "--argstr" "--option" ];
-  envFlags = cmd: cmd == "run" || cmd == "shell"; # Nix's MixEnvironment: -i, -k NAME, -u NAME, -s NAME VALUE
+  envFlags = cmd: elem cmd [ "run" "shell" "develop" ]; # Nix's MixEnvironment: -i, -k NAME, -u NAME, -s NAME VALUE
   arity = cmd: a: if elem a (kept1 ++ ignored1 ++ [ "--expr" "--profile" "-f" "--file" "--priority" "--regex" "--to" "--from" "--older-than" ])
     || envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" "-u" "--unset-env-var" "--unset" ]
-    || cmd == "search" && elem a [ "-e" "--exclude" ] then 1
+    || cmd == "search" && elem a [ "-e" "--exclude" ] || cmd == "develop" && a == "--phase" then 1
     else if elem a kept2 || envFlags cmd && elem a [ "-s" "--set-env-var" ] then 2 else 0;
   # Nix's usage error: its words, then "Try 'nix --help'", status 1 (mlnix's __usage prints them)
   usageError = msg: procExec { prog = self; args = [ "__usage" msg ]; };
@@ -41,7 +42,7 @@ let
       let a = head xs; r = tail xs; n = arity cmd a; in
       if acc.dashes then parse cmd (acc // { after = acc.after ++ [ a ]; }) r
       else if a == "--" then parse cmd (acc // { dashes = true; }) r
-      else if cmd == "shell" && (a == "-c" || a == "--command") then (if r == [ ] then usageError "--command requires at least one argument" else acc // { command = r; })
+      else if elem cmd [ "shell" "develop" ] && (a == "-c" || a == "--command") then (if r == [ ] then usageError "--command requires at least one argument" else acc // { command = r; })
       else if n > length r then usageError "flag '${a}' requires ${toString n} argument(s), but only ${toString (length r)} were given"
       else if a == "--no-substitute" then parse cmd (acc // { noSubstitute = true; kept = acc.kept ++ [ a ]; }) r
       else if a == "--no-link" then parse cmd (acc // { kept = acc.kept ++ [ "--no-out-link" ]; }) r
@@ -57,6 +58,9 @@ let
       else if elem a [ "--profile" "--priority" "--to" "--from" "--older-than" ] then parse cmd (acc // { ${if a == "--older-than" then "olderThan" else substring 2 9 a} = head r; }) (tail r)
       else if a == "--regex" || cmd == "search" && elem a [ "-e" "--exclude" ] then parse cmd (acc // { regex = acc.regex ++ [ (head r) ]; }) (tail r)
       else if a == "--all" then parse cmd (acc // { all = true; }) r
+      else if cmd == "develop" && a == "--phase" then parse cmd (acc // { phase = head r; }) (tail r)
+      else if cmd == "develop" && elem a [ "--unpack" "--configure" "--build" "--check" "--install" "--installcheck" ] then
+        parse cmd (acc // { phase = if a == "--installcheck" then "installCheck" else substring 2 20 a; }) r
       else if a == "--no-recursive" then parse cmd (acc // { noRecursive = true; }) r
       else if envFlags cmd && elem a [ "-i" "--ignore-env" "--ignore-environment" ] then parse cmd (acc // { ignoreEnv = true; }) r
       else if envFlags cmd && elem a [ "-k" "--keep-env-var" "--keep" ] then parse cmd (acc // { keep = acc.keep ++ [ (head r) ]; }) (tail r)
@@ -69,7 +73,7 @@ let
         else parse cmd (acc // { set = acc.set // { ${head r} = elemAt r 1; }; }) (tail (tail r)))
       else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
       else parse cmd (acc // { positional = acc.positional ++ [ a ]; }) r;
-  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; from = null; noRecursive = false; olderThan = null; regex = [ ]; all = false; ignoreEnv = false; keep = [ ]; unset = [ ]; set = { }; command = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
+  parsed = cmd: xs: parse cmd { dashes = false; after = [ ]; kept = [ ]; expr = null; file = null; profile = null; priority = null; to = null; from = null; noRecursive = false; olderThan = null; regex = [ ]; all = false; ignoreEnv = false; keep = [ ]; unset = [ ]; set = { }; command = null; phase = null; noSubstitute = false; impure = false; recursive = false; positional = [ ]; } xs;
   # the command: the first argument that is neither an option nor an option's argument; the options before it go after it
   splitCommand = pre: xs:
     if xs == [ ] then usageError "no subcommand specified"
@@ -132,8 +136,23 @@ let
   # the substituter: caches are used unless --no-substitute; ensure fetches what a cache holds of a derivation's closure
   substituter = noSubstitute: import <nix/substitute.nix> (if noSubstitute then { caches = [ ]; } else { });
 
+  # Nix reads its settings before it parses the command line (libstore/globals.cc loadConfFile): the
+  # files and NIX_CONFIG are lib/Corepkgs/config.nix, a bad setting stops every command, and an unknown
+  # one is warned about.  A mlnix sub-command gets the settings the files set after its name
+  # (tools/mlnix.cpp parseCommon), so nix.conf reaches the evaluator too.
+  configWith = over: import <nix/config.nix> { inherit over; };
+  conf = configWith [ ];
+  settingsArgs = conf.args;
+  withSettings = a: if a == [ ] then a else [ (head a) ] ++ settingsArgs ++ (tail a);
+  configuration =
+    if conf.err != null then
+      (if conf.err.kind == "usage" then usageError conf.err.msg
+      else say "" "error: ${conf.err.msg}\n" 1)
+    else if conf.warnings == "" then null
+    else note conf.warnings null;
+
   runSelf = a:
-    let r = procRun { prog = self; args = a; }; in
+    let r = procRun { prog = self; args = withSettings a; }; in
     if r.status == 0 then r.stdout else procExec { prog = self; args = [ "__say" (toString r.status) "" ]; };
   # fetch from the caches what they hold of installable i, before it is built
   fetched = p: i: (substituter p.noSubstitute).ensure (builtins.unsafeDiscardStringContext (drvOf i).drvPath);
@@ -434,7 +453,7 @@ let
       sub = if q0.paths == [ ] then null else head q0.paths;
       q = q0 // { paths = if q0.paths == [ ] then [ ] else tail q0.paths; };
       has = fs: builtins.any (f: elem f q.flags) fs;
-      nixStore = a: procExec { prog = self; args = [ "store" ] ++ q.opts ++ a; };
+      nixStore = a: procExec { prog = self; args = withSettings ([ "store" ] ++ q.opts ++ a); };
       info = builtins.storeInfo;
       closure = ps: lines (runSelf ([ "store" ] ++ q.opts ++ [ "-q" "-R" ] ++ ps));
       x = head q.paths;
@@ -524,7 +543,7 @@ let
       (let srcs = vals "-s" ++ vals "--substituter"; in
       if srcs == [ ] then usageError "you must specify at least one substituter using '-s'"
       else let
-        fromStore = s: p: let r = procRun { prog = self; args = [ "eval" "--json" "--store" s "--expr" "builtins.storeInfo ${quote p}" ]; }; in if r.status == 0 then fromJSON r.stdout else null;
+        fromStore = s: p: let r = procRun { prog = self; args = withSettings [ "eval" "--json" "--store" s "--expr" "builtins.storeInfo ${quote p}" ]; }; in if r.status == 0 then fromJSON r.stdout else null;
         added = foldl' (n: p: let i = info p; theirs = concatMap (s: let o = fromStore s p; in
             if isNull o || o.narHash != i.narHash || o.narSize != i.narSize || o.references != i.references then [ ] else o.signatures) srcs;
           new = filter (g: !(elem g i.signatures)) (uniq theirs); in
@@ -1044,7 +1063,7 @@ let
     else if sub == "pack" || sub == "dump-path" then
       let x = abs (head (args 1)); in
       seq (if sub == "dump-path" then note "warning: 'nix nar dump-path' is a deprecated alias for 'nix nar pack'\n" null else null)
-        (if isNull (fsLstat x) then say "" "error: opening file \"${x}\": No such file or directory\n" 1 else procExec { prog = self; args = [ "store" "--dump" x ]; })
+        (if isNull (fsLstat x) then say "" "error: opening file \"${x}\": No such file or directory\n" 1 else procExec { prog = self; args = withSettings [ "store" "--dump" x ]; })
     else if sub == "cat" then
       let a = args 2; in fromNar (head a) (root: let s = fsLstat (at root (elemAt a 1)); in
         if !isNull s && s.type == "regular" then { out = readFile (at root (elemAt a 1)); } else { err = "error: NAR does not contain regular file '${canon (elemAt a 1)}'\n"; })
@@ -1056,6 +1075,341 @@ let
         else if has [ "--json" ] then { out = "${toJSON (listing (has [ "-R" "--recursive" ]) p (offsetOf root 24 c))}\n"; }
         else { out = concatStringsSep "" (map (l: "${l}\n") (textLines p (if s.type == "directory" then "." else if c == [ ] then "" else elemAt c (length c - 1)) (has [ "-d" "--directory" ]))); })
     else usageError "'${sub}' is not a recognised command";
+
+  # -- develop, print-dev-env: Nix 2.35.4's (src/nix/develop.cc, get-env.sh) ------------------------------------------
+  # A derivation's build environment as Nix's getDerivationEnvironment makes it: the derivation remade with get-env.sh
+  # (<nix/get-env.sh>, added as Nix adds it) its builder's one argument (storeEnvDerivation; a structured derivation's
+  # attributes without outputChecks), built, the first non-empty output read (BuildEnvironment's JSON).
+  # print-dev-env prints it (--json) or the shell code makeRcScript makes of it; develop runs bash on that code with
+  # -c's command or --phase's phase, else interactively.  The installable's defaults are devShells.SYSTEM.default and
+  # devShell.SYSTEM before a package's, its prefix devShells.SYSTEM. before packages'.
+  devEnv = cmd: rest:
+    let
+      p = parsed cmd rest;
+      i = head (installablesOf p);
+      json = elem "--json" p.kept;
+      d = (import <nix/installable.nix>) ({ inherit (i) ref; dev = true; } // (if i.attr == "" then { } else { inherit (i) attr; }));
+      drvPath = builtins.unsafeDiscardStringContext d.drvPath;
+      drv = (fromJSON (builtins.storeDerivation drvPath)).${drvPath};
+      sa = drv.env.__json or null;
+      script = builtins.unsafeDiscardStringContext (builtins.toFile "get-env.sh" (readFile <nix/get-env.sh>));
+      envDrv = builtins.storeEnvDerivation ({ drv = drvPath; inherit script; }
+        // (if isNull sa then { } else { json = toJSON (removeAttrs (fromJSON sa) [ "outputChecks" ]); }));
+      # built (from the caches what they hold of it first), each output in name order; the environment the first non-empty
+      outPaths = seq ((substituter p.noSubstitute).ensure envDrv) (lines (runSelf ([ "store" "--nix-cli" "--nix-env" ] ++ storeOpts p ++ [ "-r" envDrv ])));
+      outPath = let full = filter (o: (fsLstat (storeReal o)).size > 0) outPaths; in
+        if full == [ ] then say "" "error: get-env.sh failed to produce an environment\n" 1 else head full;
+      env = fromJSON (builtins.unsafeDiscardStringContext (readFile (storeReal outPath)));
+      vars = removeAttrs env.variables (filter (n: !(elem env.variables.${n}.type [ "var" "exported" "array" "associative" ])) (attrNames env.variables));
+      envJSON = { inherit (env) bashFunctions; variables = vars; } // (if env ? structuredAttrs then { structuredAttrs = { inherit (env.structuredAttrs) ".attrs.json" ".attrs.sh"; }; } else { });
+      # Nix's makeRcScript: PATH and XDG_DATA_DIRS kept after the environment's, its variables but those Nix ignores
+      # (escapeShellArgAlways), its functions, a temporary NIX_BUILD_TOP; the outputs' paths then OUT_DIR/NAME and, with
+      # structured attributes, the .attrs files TMP's, in each rewrite's turn (by the path rewritten)
+      esc = s: "'${replaceStrings [ "'" ] [ "'\\''" ] s}'";
+      ignored = [ "BASHOPTS" "HOME" "NIX_BUILD_TOP" "NIX_ENFORCE_PURITY" "NIX_LOG_FD" "NIX_REMOTE" "PPID" "SHELLOPTS" "SSL_CERT_FILE" "TEMP" "TEMPDIR" "TERM" "TMP" "TMPDIR" "TZ" "UID" ];
+      saved = [ "PATH" "XDG_DATA_DIRS" ];
+      rcScript = tmp:
+        let
+          bash = concatStringsSep "" (map (n: let v = vars.${n}; in
+              if elem n ignored then ""
+              else if v.type == "array" then "declare -a ${n}=(${concatStringsSep "" (map (s: "${esc s} ") v.value)})\n"
+              else if v.type == "associative" then "declare -A ${n}=(${concatStringsSep "" (map (k: "[${esc k}]=${esc v.value.${k}} ") (attrNames v.value))})\n"
+              else "${n}=${esc v.value}\n${if v.type == "exported" then "export ${n}\n" else ""}") (attrNames vars))
+            + concatStringsSep "" (map (n: "${n} ()\n{\n${env.bashFunctions.${n}}}\n") (attrNames env.bashFunctions));
+          text = "unset shellHook\n" + concatStringsSep "" (map (v: "${v}=\${${v}:-}\nnix_saved_${v}=\"\$${v}\"\n") saved) + bash
+            + concatStringsSep "" (map (v: "${v}=\"\$${v}\${nix_saved_${v}:+:$nix_saved_${v}}\"\n") saved)
+            + "export NIX_BUILD_TOP=\"$(mktemp -d -t nix-shell.XXXXXX)\"\n" + concatStringsSep "" (map (v: "export ${v}=\"$NIX_BUILD_TOP\"\n") [ "TMP" "TMPDIR" "TEMP" "TEMPDIR" ])
+            + "eval \"\${shellHook:-}\"\n";
+          outs = vars.outputs or (say "" "error: derivation does not have an 'outputs' attribute\n" 1);
+          names = if outs.type == "array" then outs.value else if outs.type == "associative" then attrNames outs.value
+            else filter (w: builtins.isString w && w != "") (split "[ \t\n\r]+" outs.value);
+          rewrites = builtins.listToAttrs (map (n: { name = if env ? structuredAttrs then outs.value.${n} else vars.${n}.value; value = "${toString cwd}/outputs/${n}"; }) names)
+            // (if env ? structuredAttrs then builtins.listToAttrs (map (x: { name = vars."NIX_ATTRS_${x}_FILE".value; value = "${tmp}/.attrs.${if x == "SH" then "sh" else "json"}"; }) [ "SH" "JSON" ]) else { });
+        in
+        seq (if env ? structuredAttrs then seqAll [ (fsWrite { path = "${tmp}/.attrs.sh"; text = env.structuredAttrs.".attrs.sh"; }) (fsWrite { path = "${tmp}/.attrs.json"; text = env.structuredAttrs.".attrs.json"; }) ] else null)
+          (foldl' (s: k: replaceStrings [ k ] [ rewrites.${k} ] s) text (attrNames rewrites));
+      tmpRoot = let t = getEnv "TMPDIR"; in if t == "" then "/tmp" else t;
+      mktemp = a: head (lines (procRun { prog = "mktemp"; args = a; }).stdout);
+      # --profile: the environment the profile's next version (Nix's updateProfile)
+      profiled = if isNull p.profile then null else
+        let path = absPath p.profile; in switchVersion (storeOpts p) ({ inherit path; dir = builtins.dirOf path; name = baseNameOf path; } // generationsOf (builtins.dirOf path) (baseNameOf path)) outPath;
+      printDevEnv = if json then "${toJSON envJSON}\n" else let tmp = mktemp [ "-d" "${tmpRoot}/nix-dev-env-XXXXXX" ]; s = rcScript tmp; in seq s (seq (builtins.fsUnlink tmp) "${s}\n");
+      # develop: the script's end as Nix's run makes it, then bash: nixpkgs#bashInteractive's when the flake's nixpkgs input
+      # (else the registries' nixpkgs) gives one, else `bash` by PATH; with a phase in the flake's directory
+      develop =
+        let
+          rc = mktemp [ "${tmpRoot}/nix-shell.XXXXXX" ];
+          base = rcScript (mktemp [ "-d" "${tmpRoot}/nix-develop-XXXXXX" ]) + "command rm -f '${rc}'\n";
+          src = let r = i.ref; m = match "(path:|git\\+file://)?(/[^?]*).*" r; in if isNull m then null else elemAt m 1;
+          body = if !isNull p.phase then
+              (if !isNull p.command then usageError "you cannot use both '--command' and '--phase'"
+              else base + "foundMakefile=1\nif declare -f runPhase >/dev/null; then\n  runPhase ${p.phase}Phase\nelse\n  runHook ${p.phase}Phase\nfi\n")
+            else if !isNull p.command then base + "exec ${concatStringsSep " " (map esc p.command)}\n"
+            else "[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;\nshopt -u expand_aliases\n" + base + "\nshopt -s expand_aliases\n";
+          flakeSrc = (builtins.getFlake i.ref).outPath;
+          lock = let f = "${flakeSrc}/flake.lock"; in if pathExists f then fromJSON (readFile f) else null;
+          lockedNixpkgs = let n = if isNull lock then null else lock.nodes.${lock.root}.inputs.nixpkgs or null; in
+            if builtins.isString n then builtins.flakeRefToString (removeAttrs lock.nodes.${n}.locked [ "__final" ]) else null;
+          registered = resolveRef (readRegistry userRegistry) (builtins.parseFlakeRef "flake:nixpkgs");
+          nixpkgs = if !isNull lockedNixpkgs then lockedNixpkgs else if registered.type == "indirect" then null else showRef registered;
+          built = if isNull nixpkgs then null else
+            let sys = builtins.currentSystem; r = procRun { prog = "sh"; args = [ "-c" "exec \"$0\" \"$@\" 2>/dev/null" self "build" "--nix-cli" "--no-out-link" "--print-out-paths" ] ++ storeOpts p ++ [ "-E"
+                "let f = builtins.getFlake ${quote nixpkgs}; in f.legacyPackages.${quote sys}.bashInteractive or f.bashInteractive" ]; }; in
+            if r.status != 0 then null else head (filter (o: pathExists (storeReal "${o}/bin/bash")) (lines r.stdout ++ [ null ]));
+          shell = if isNull built then "bash" else "${built}/bin/bash";
+          ignoredError = if isNull nixpkgs then "error (ignored): cannot find flake 'flake:nixpkgs' in the flake registries\n"
+            else if isNull built then "error (ignored): package 'nixpkgs#bashInteractive' does not provide a 'bin/bash'\n" else "";
+          text = (if !isNull p.phase && !isNull src then "cd ${esc src}\n" else "") + body + "SHELL=\"${shell}\"\n"
+            + (if isNull built then "" else "PATH=\"${builtins.dirOf shell}\${PATH:+:$PATH}\"\n");
+        in
+        seq body (seq (checkEnv p) (note ignoredError (seq (fsWrite { path = rc; inherit text; })
+          (procExec { prog = if isNull built then shell else storeReal shell; args = (if isNull p.phase && isNull p.command then [ "--rcfile" ] else [ ]) ++ [ rc ];
+            env = environ p // { NIX_GCROOT = outPath; SHELL = shell; }; }))));
+    in
+    if baseNameOf drv.builder != "bash" then say "" "error: 'nix develop' only works on derivations that use 'bash' as their builder\n" 1
+    else seq outPath (seq profiled (if cmd == "print-dev-env" then printDevEnv else develop));
+
+  # -- nix-shell: Nix 2.35.4's (src/nix/nix-build/nix-build.cc, its isNixShell half) --------------------------------------
+  # The derivation evaluated (nix-instantiate --nix-shell: inNixShell = true for a function asking for it; a directory's
+  # shell.nix, else default.nix), its inputs built but those --exclude matches, the shell found (NIX_BUILD_SHELL, else
+  # <nixpkgs>'s bashInteractive, else `bash` with Nix's ignored error), then bash run on Nix's rc script with the
+  # derivation's environment (passAsFile in .attr-N files, structured attributes as .attrs files), --pure keeping the
+  # variables Nix keeps.  A #! nix-shell script's lines give the arguments (-i the interpreter that runs the script).
+  nixShell = argv0:
+    let
+      usage = msg: procExec { prog = self; args = [ "__usage" msg "nix-shell" ]; };
+      fail = msg: say "" "error: ${msg}\n" 1;
+      # Nix's shellwords: a #! nix-shell line's words ('...', "...", \x as Perl's shellwords splits them)
+      shellwords = s:
+        let chars = filter builtins.isString (split "" s);
+            step = acc: c:
+              if acc.st == "'" then (if c == "'" then acc // { st = ""; } else acc // { cur = acc.cur + c; })
+              else if acc.esc then acc // { cur = acc.cur + c; esc = false; }
+              else if c == "\\" then acc // { esc = true; }
+              else if acc.st == "\"" then (if c == "\"" then acc // { st = ""; } else acc // { cur = acc.cur + c; })
+              else if c == "'" || c == "\"" then acc // { st = c; any = true; }
+              else if elem c [ " " "\t" "\n" ] then (if acc.cur != "" || acc.any then acc // { ws = acc.ws ++ [ acc.cur ]; cur = ""; any = false; } else acc)
+              else acc // { cur = acc.cur + c; };
+            r = foldl' step { st = ""; cur = ""; ws = [ ]; esc = false; any = false; } chars; in
+        if r.st != "" then fail "unterminated quote in shebang line" else r.ws ++ (if r.cur != "" || r.any then [ r.cur ] else [ ]);
+      script = if argv0 == [ ] then null else head argv0;
+      scriptLines = if isNull script then [ ] else let l = fsLstat (real (absPath script)); in
+        if isNull l || l.type != "regular" then [ ] else lines (readFile (absPath script));
+      inShebang = scriptLines != [ ] && hasPrefix "#!" (head scriptLines);
+      argv = if !inShebang then argv0
+        else concatMap (l: let m = match "#![[:space:]]*nix-shell[[:space:]]+(.*)" l; in if isNull m then [ ] else shellwords (head m)) (tail scriptLines);
+      scriptDir = builtins.dirOf (absPath script);
+      esc = s: "'${replaceStrings [ "'" ] [ "'\\''" ] s}'";
+      need = a: r: k: if r == [ ] then usage "'${a}' requires an argument" else k (head r) (tail r);
+      go = acc: xs:
+        if xs == [ ] then acc
+        else let a = head xs; r = tail xs; in
+          if elem a [ "--help" "--version" ] then procExec { prog = self; args = [ "__legacy" "nix-shell" a ]; }
+          else if elem a [ "--attr" "-A" ] then need a r (v: go (acc // { attrs = acc.attrs ++ [ v ]; }))
+          else if elem a [ "--run" "--command" ] then need a r (v: go (acc // { command = "${v}\nexit"; interactive = acc.interactive && a != "--run"; }))
+          else if a == "--exclude" then need a r (v: go (acc // { exclude = acc.exclude ++ [ v ]; }))
+          else if a == "--keep" then need a r (v: go (acc // { keep = acc.keep ++ [ v ]; }))
+          else if elem a [ "--expr" "-E" ] then go (acc // { fromArgs = true; }) r
+          else if elem a [ "--packages" "-p" ] then go (acc // { packages = true; }) r
+          else if a == "--pure" || a == "--impure" then go (acc // { pure = a == "--pure"; }) r
+          else if a == "--dry-run" then go (acc // { dryRun = true; }) r
+          else if inShebang && a == "-i" then need a r (v: go (acc // { interactive = false;
+            command = "exec ${if !isNull (match ".*perl.*" v) then "-a PERL" else ""} ${v} ${esc script} ${concatStringsSep "" (map (s: "${esc s} ") (tail argv0))}"; }))
+          else if elem a [ "--arg" "--argstr" ] then need a r (n: r2: need a r2 (v: go (acc // { evalArgs = acc.evalArgs ++ [ a n v ]; })))
+          else if elem a [ "-I" "--include" "--store" "--store-dir" "--option" ] then need a r (v: go (acc // { evalArgs = acc.evalArgs ++ [ a v ]; }))
+          else if elem a [ "--no-out-link" "--no-link" "--add-drv-link" "--indirect" "--run-env" ] then go acc r
+          else if elem a [ "--out-link" "-o" "--drv-link" ] then need a r (_: go acc)
+          else if a == "-" then go (acc // { stdin = true; }) r
+          else if hasPrefix "-" a && a != "" then usage "unrecognised flag '${a}'"
+          else go (acc // { rest = acc.rest ++ [ a ]; }) r;
+      p = go { attrs = [ ]; command = ""; interactive = builtins.procIsatty 0 && builtins.procIsatty 2; exclude = [ ]; keep = [ ]; fromArgs = false; packages = false; pure = false;
+        dryRun = false; evalArgs = [ ]; rest = [ ]; stdin = false; } argv;
+      inDir = d: f: pathExists "${d}/${f}";
+      # the expression nix-instantiate evaluates for each argument: -p's runCommand, -E's text, a file (a directory's
+      # shell.nix, else default.nix; a store derivation itself), relative to a #! script's directory
+      fileOf = a: let f = if inShebang && !hasPrefix "/" a && !hasPrefix "<" a then "${scriptDir}/${a}" else a;
+          path = if hasPrefix "<" f then f else absPath f; in
+        if hasPrefix "<" f then f
+        else if !isNull (fsLstat (real path)) && (fsLstat (real (resolveLink path))).type == "directory" then
+          (if inDir path "shell.nix" then "${path}/shell.nix" else if inDir path "default.nix" then "${path}/default.nix"
+           else fail "neither 'shell.nix' nor 'default.nix' found in '${path}'")
+        else path;
+      rest = if p.packages then [ "{...}@args: with import <nixpkgs> args; (pkgs.runCommandCC or pkgs.runCommand) \"shell\" { buildInputs = [ ${concatStringsSep "" (map (x: "(${x}) ") p.rest)}]; } \"\"" ]
+        else if p.rest != [ ] || p.fromArgs || p.stdin then p.rest
+        else if inDir (toString cwd) "shell.nix" || inDir (toString cwd) "default.nix" then [ "." ]
+        else fail "no argument specified and no 'shell.nix' or 'default.nix' file found in the working directory";
+      drvArgs = if p.packages || p.fromArgs then [ "-E" ] ++ rest else if p.stdin then [ "-" ] else map fileOf rest;
+      drvs = if p.packages && p.fromArgs then usage "'-p' and '-E' are mutually exclusive"
+        else if !p.fromArgs && !p.packages && length rest == 1 && hasSuffix ".drv" (head rest) && hasPrefix builtins.storeDir (absPath (head rest)) then [ (absPath (head rest)) ]
+        else lines (runSelf ([ "instantiate" "--nix-shell" ] ++ p.evalArgs ++ concatMap (a: [ "-A" a ]) p.attrs ++ drvArgs));
+      drvPath = if length drvs != 1 then usage "nix-shell requires a single derivation" else head drvs;
+      drv = (fromJSON (builtins.storeDerivation drvPath)).${drvPath};
+      excluded = d: builtins.any (x: !isNull (match ".*(${x}).*" d)) p.exclude;
+      # the shell: NIX_BUILD_SHELL, else <nixpkgs>'s bashInteractive (built with the inputs), else bash with Nix's error
+      shellEnv = getEnv "NIX_BUILD_SHELL";
+      bashDrv = if shellEnv != "" then null else
+        let r = procRun { prog = "sh"; args = [ "-c" "exec \"$0\" \"$@\" 2>&1" self "instantiate" "--nix-shell" ] ++ p.evalArgs ++ [ "-E" "(import <nixpkgs> {}).bashInteractive" ]; }; in
+        if r.status == 0 then { ok = head (filter (l: hasSuffix ".drv" l) (lines r.stdout)); } else { err = r.stdout; };
+      inputDrvs = filter (d: !excluded d) (attrNames drv.inputDrvs) ++ (if isNull bashDrv || !(bashDrv ? ok) then [ ] else [ bashDrv.ok ]);
+      built = runSelf ([ "store" "--realise" "--nix-shell" ] ++ (if p.dryRun then [ "--dry-run" ] else [ ]) ++ storeOpts { kept = p.evalArgs; } ++ inputDrvs ++ drv.inputSrcs);
+      shell = if shellEnv != "" then shellEnv else if bashDrv ? ok then "${(fromJSON (builtins.storeDerivation bashDrv.ok)).${bashDrv.ok}.outputs.out.path}/bin/bash" else "bash";
+      tmp = head (lines (procRun { prog = "mktemp"; args = [ "-d" "${let t = getEnv "TMPDIR"; in if t == "" then "/tmp" else t}/nix-shell-XXXXXX" ]; }).stdout);
+      keepVars = [ "HOME" "XDG_RUNTIME_DIR" "USER" "LOGNAME" "DISPLAY" "WAYLAND_DISPLAY" "WAYLAND_SOCKET" "PATH" "TERM" "IN_NIX_SHELL"
+        "NIX_SHELL_PRESERVE_PROMPT" "TZ" "PAGER" "NIX_BUILD_SHELL" "SHLVL" "http_proxy" "https_proxy" "ftp_proxy" "all_proxy" "no_proxy"
+        "HTTP_PROXY" "HTTPS_PROXY" "FTP_PROXY" "ALL_PROXY" "NO_PROXY" ] ++ p.keep;
+      base = (if p.pure then builtins.intersectAttrs (builtins.listToAttrs (map (k: { name = k; value = null; }) keepVars)) env0 // { __ETC_PROFILE_SOURCED = "1"; } else env0)
+        // { IN_NIX_SHELL = if p.pure then "pure" else "impure"; NIX_BUILD_TOP = tmp; TMPDIR = tmp; TEMPDIR = tmp; TMP = tmp; TEMP = tmp;
+             NIX_STORE = builtins.storeDir; NIX_BUILD_CORES = head (lines (procRun { prog = "getconf"; args = [ "_NPROCESSORS_ONLN" ]; }).stdout); };
+      sa = drv.env.__json or null;
+      asFile = if isNull sa then filter (n: elem n (filter builtins.isString (split "[ \t\n\r]+" (drv.env.passAsFile or "")))) (attrNames drv.env) else [ ]; # in the environment's order
+      fileVars = builtins.listToAttrs (builtins.genList (k: let n = elemAt asFile k; in { name = "${n}Path"; value = "${tmp}/.attr-${toString k}"; }) (length asFile));
+      drvEnv = removeAttrs drv.env (asFile ++ [ "__json" ]) // fileVars
+        // (if isNull sa then { } else { NIX_ATTRS_SH_FILE = "${tmp}/.attrs.sh"; NIX_ATTRS_JSON_FILE = "${tmp}/.attrs.json"; });
+      attrsFiles = builtins.storeAttrsFiles { json = sa; outputs = attrNames drv.outputs; };
+      rc = "_nix_shell_clean_tmpdir() { command rm -rf ${esc tmp}; };trap _nix_shell_clean_tmpdir EXIT; exitHooks+=(_nix_shell_clean_tmpdir); failureHooks+=(_nix_shell_clean_tmpdir); "
+        + (if p.pure then "" else "[ -n \"$PS1\" ] && [ -e ~/.bashrc ] && source ~/.bashrc;p=$PATH; ")
+        + "unset PATH;dontAddDisableDepTrack=1;\n" + (if isNull sa then "" else elemAt attrsFiles 1)
+        + "\n[ -e $stdenv/setup ] && source $stdenv/setup; " + (if p.pure then "" else "PATH=$PATH:$p; unset p; ")
+        + "PATH=${esc (if isNull (match ".*/.*" shell) then "" else builtins.dirOf shell)}:\"$PATH\"; SHELL=${esc shell}; BASH=${esc shell}; set +e; "
+        + "[ -n \"$PS1\" -a -z \"$NIX_SHELL_PRESERVE_PROMPT\" ] && PS1='\\n\\[\\033[1;32m\\][nix-shell:\\w]\\$\\[\\033[0m\\] '; "
+        + "if [ \"$(type -t runHook)\" = function ]; then runHook shellHook; fi; unset NIX_ENFORCE_PURITY; shopt -u nullglob; unset TZ; "
+        + (let tz = getEnv "TZ"; in if tz == "" then "" else "export TZ=${esc tz}; ") + "shopt -s execfail;" + p.command;
+      writes = seqAll ([ (fsWrite { path = "${tmp}/rc"; text = rc; }) ]
+        ++ builtins.genList (k: fsWrite { path = "${tmp}/.attr-${toString k}"; text = drv.env.${elemAt asFile k}; }) (length asFile)
+        ++ (if isNull sa then [ ] else [ (fsWrite { path = "${tmp}/.attrs.sh"; text = elemAt attrsFiles 1; }) (fsWrite { path = "${tmp}/.attrs.json"; text = elemAt attrsFiles 0; }) ]));
+    in
+    seq drvPath (seq (if bashDrv ? err then note "${bashDrv.err}uses bash from your environment\n" null else null) (seq built
+      (if p.dryRun then "" else seq writes
+        (procExec { prog = shell; args = (if p.interactive then [ "--rcfile" ] else [ ]) ++ [ "${tmp}/rc" ]; env = base // drvEnv; }))));
+
+  # -- nix-hash, nix hash path|file: Nix 2.35.4's (src/nix/hash.cc: CmdHashBase and the legacy nix-hash) ---------------
+  # Each path's NAR hash (--flat: the file's bytes, the path as given), md5 and base16 for nix-hash, sha256 and SRI for
+  # nix hash; --truncate XOR-folds a hash past 20 bytes into 20 (Nix's compressHash); --to-* converts each hash, its type
+  # from --type or its own prefix (Nix's parseAny: no type at all, another type and a wrong length refused in its words).
+  nixHash = prog: mode: argv:
+    let
+      usage = msg: procExec { prog = self; args = [ "__usage" msg ] ++ (if prog == "nix" then [ ] else [ prog ]); };
+      algoOf = s: if s == "blake3" then say "" "error: experimental Nix feature 'blake3-hashes' is disabled; add '--extra-experimental-features blake3-hashes' to enable it\n" 1
+        else if elem s [ "md5" "sha1" "sha256" "sha512" ] then s else usage "unknown hash algorithm '${s}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'";
+      go = acc: xs:
+        if xs == [ ] then acc
+        else let a = head xs; r = tail xs; f = match "--(to-)?(base16|base32|base64|sri)" a; in
+          if elem a [ "--help" "--version" ] then procExec { prog = self; args = [ "__legacy" "nix-hash" a ]; }
+          else if a == "--type" then (if r == [ ] then usage "'--type' requires an argument" else let t = algoOf (head r); in seq t (go (acc // { algo = t; }) (tail r)))
+          else if a == "--flat" then (if mode == "" then go (acc // { flat = true; }) r else usage "unrecognised flag '--flat'")
+          else if a == "--truncate" then go (acc // { truncate = true; }) r
+          else if a == "--mode" then
+            (if mode != "path" then usage "unrecognised flag '--mode'"
+            else if r == [ ] then usage "flag '--mode' requires 1 argument(s), but only 0 were given"
+            else if head r == "flat" then go (acc // { flat = true; }) (tail r)
+            else if head r == "nar" then go (acc // { flat = false; }) (tail r)
+            else if head r == "git" then say "" "error: experimental Nix feature 'git-hashing' is disabled; add '--extra-experimental-features git-hashing' to enable it\n" 1
+            else usage "Unknown file ingestion method '${head r}', expect `flat`, `nar`, or `git`")
+          else if !isNull f then go (acc // { fmt = { base16 = "base16"; base32 = "nix32"; base64 = "base64"; sri = "sri"; }.${elemAt f 1}; to = acc.to || !isNull (elemAt f 0); }) r
+          else if hasPrefix "-" a then usage "unrecognised flag '${a}'"
+          else go (acc // { args = acc.args ++ [ a ]; }) r;
+      p = go { algo = null; flat = mode == "file"; truncate = false; fmt = if mode == "" then "base16" else "sri"; to = false; args = [ ]; } argv;
+      algo = if !isNull p.algo then p.algo else if mode == "" && !p.to then "md5" else "sha256";
+      size = { md5 = 16; sha1 = 20; sha256 = 32; sha512 = 64; };
+      conv = h: a: f: builtins.convertHash { hash = h; hashAlgo = a; toHashFormat = f; };
+      hex = "0123456789abcdef";
+      # compressHash: byte i XORed into byte i mod 20, written as a 20-byte digest (sha1's size; SRI keeps the type's name)
+      truncated = h: let b16 = conv h algo "base16"; byte = i: let d = j: builtins.stringLength (head (builtins.split (substring (2 * i + j) 1 b16) hex)); in d 0 * 16 + d 1;
+          folded = genList (i: foldl' (acc: k: builtins.bitXor acc (byte k)) 0 (filter (k: k - k / 20 * 20 == i) (genList (k: k) size.${algo}))) 20;
+          h20 = concatStringsSep "" (map (x: substring (x / 16) 1 hex + substring (x - x / 16 * 16) 1 hex) folded); in
+        if p.fmt == "sri" then "${algo}-${conv h20 "sha1" "base64"}" else conv h20 "sha1" p.fmt;
+      lineOf = a:
+        if p.to then
+          let m = match "(md5|sha1|sha256|sha512)[:-](.*)" a; t = if isNull m then algo else head m; rest = if isNull m then a else elemAt m 1;
+              n = size.${t}; len = builtins.stringLength rest; in
+          if isNull p.algo && isNull (match ".*[:-].*" a) then { err = "hash '${a}' does not include a type, nor is the type otherwise known from context"; }
+          else if !isNull m && !isNull p.algo && t != p.algo then { err = "hash '${a}' should have type '${p.algo}'"; }
+          else if isNull (match ".*-.*" a) && !elem len [ (2 * n) ((n * 8 + 4) / 5) (4 * ((n + 2) / 3)) ] then { err = "hash '${rest}' has wrong length for hash algorithm '${t}'"; }
+          else conv a t p.fmt
+        else if p.flat then
+          let path = absPath a; s = fsLstat (real (resolveLink path)); in
+          if isNull s then { err = "opening file \"${a}\": No such file or directory"; }
+          else if s.type == "directory" then { err = "read of 65536 bytes: Is a directory"; }
+          else let h = builtins.hashFile algo path; in if p.truncate && size.${algo} > 20 then truncated h else conv h algo p.fmt
+        else
+          let path = absPath a; in
+          if isNull (fsLstat (real path)) then { err = "opening file \"${path}\": No such file or directory"; }
+          else let h = builtins.fsNarHash { inherit path algo; }; in if p.truncate && size.${algo} > 20 then truncated h else conv h algo p.fmt;
+      out = foldl' (acc: a: if acc ? err then acc else let l = lineOf a; in if builtins.isAttrs l then acc // l else acc // { s = acc.s + l + "\n"; }) { s = ""; } p.args;
+    in
+    seq p (if out ? err then say out.s "error: ${out.err}\n" 1 else out.s);
+
+  # -- nix hash convert, nix hash to-base*: Nix 2.35.4's (src/nix/hash.cc: CmdHashConvert and CmdToBase) ------------
+  # A hash's type is its prefix (sha256:... or sha256-...) or --hash-algo/--type; its format SRI after a '-', else the
+  # encoding its length names (base16, nix32, base64): Nix's Hash::parseAnyReturningFormat, errors in its words.
+  hashSizes = { md5 = 16; sha1 = 20; sha256 = 32; sha512 = 64; };
+  hashAlgoOf = s: if s == "blake3" then say "" "error: experimental Nix feature 'blake3-hashes' is disabled; add '--extra-experimental-features blake3-hashes' to enable it\n" 1
+    else if elem s [ "md5" "sha1" "sha256" "sha512" ] then s
+    else usageError "unknown hash algorithm '${s}', expect 'blake3', 'md5', 'sha1', 'sha256', or 'sha512'";
+  hashParsed = optAlgo: a:
+    let
+      colon = match "([^:]*):(.*)" a;
+      dash = if isNull colon then match "([^-]*)-(.*)" a else null;
+      isSRI = isNull colon && !isNull dash;
+      pre = if !isNull colon then head colon else if !isNull dash then head dash else null;
+      body = if !isNull colon then elemAt colon 1 else if !isNull dash then elemAt dash 1 else a;
+      parsed = if isNull pre then null else hashAlgoOf pre;
+      algo = if !isNull parsed then parsed else optAlgo;
+      n = hashSizes.${algo};
+      len = builtins.stringLength body;
+      fmt = if isSRI then "sri" else if len == 2 * n then "base16" else if len == (n * 8 + 4) / 5 then "nix32"
+        else if len == 4 * ((n + 2) / 3) then "base64" else null;
+    in
+    if isNull algo then { err = "hash '${a}' does not include a type, nor is the type otherwise known from context"; }
+    else if !isNull parsed && !isNull optAlgo && parsed != optAlgo then { err = "hash '${a}' should have type '${optAlgo}'"; }
+    else if isNull fmt then { err = "hash '${body}' has wrong length for hash algorithm '${algo}'"; }
+    else { inherit algo fmt; };
+  # the format a flag names; base32 is nix32 with Nix's deprecation warning, printed as the flag is read
+  hashFormatOf = s:
+    if s == "base16" || s == "nix32" || s == "base64" || s == "sri" then { f = s; w = ""; }
+    else if s == "base32" then { f = "nix32"; w = "warning: \"base32\" is a deprecated alias for hash format \"nix32\".\n"; }
+    else usageError "unknown hash format '${s}', expect 'base16', 'base32', 'base64', or 'sri'";
+  hashConvert = argv:
+    let
+      go = acc: xs:
+        if xs == [ ] then acc
+        else let a = head xs; r = tail xs; in
+          if a == "--from" || a == "--to" then
+            (if r == [ ] then usageError "flag '${a}' requires 1 argument(s), but only 0 were given"
+            else let f = hashFormatOf (head r); in seq (if f.w == "" then null else note f.w null)
+              (go (acc // { ${substring 2 9 a} = f.f; }) (tail r)))
+          else if a == "--hash-algo" then
+            (if r == [ ] then usageError "flag '--hash-algo' requires 1 argument(s), but only 0 were given"
+            else let t = hashAlgoOf (head r); in seq t (go (acc // { algo = t; }) (tail r)))
+          else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
+          else go (acc // { hashes = acc.hashes ++ [ a ]; }) r;
+      p = go { from = null; to = "sri"; algo = null; hashes = [ ]; } argv;
+      out = foldl' (acc: a: if acc ? err then acc else let x = hashParsed p.algo a; in
+        if x ? err then acc // { err = x.err; }
+        else if !isNull p.from && p.from != x.fmt then acc // { err = "input hash '${a}' has format '${x.fmt}', but '--from ${p.from}' was specified"; }
+        else acc // { s = acc.s + builtins.convertHash { hash = a; hashAlgo = x.algo; toHashFormat = p.to; } + "\n"; })
+        { s = ""; } p.hashes;
+    in
+    seq p (if out ? err then say out.s "error: ${out.err}\n" 1 else out.s);
+  hashToBase = sub: argv:
+    let
+      fmt = { to-base16 = "base16"; to-base32 = "nix32"; to-base64 = "base64"; to-sri = "sri"; }.${sub};
+      go = acc: xs:
+        if xs == [ ] then acc
+        else let a = head xs; r = tail xs; in
+          if a == "--type" then
+            (if r == [ ] then usageError "flag '--type' requires 1 argument(s), but only 0 were given"
+            else let t = hashAlgoOf (head r); in seq t (go (acc // { algo = t; }) (tail r)))
+          else if hasPrefix "-" a && a != "-" then usageError "unrecognised flag '${a}'"
+          else go (acc // { args = acc.args ++ [ a ]; }) r;
+      p = go { algo = null; args = [ ]; } argv;
+      out = foldl' (acc: a: if acc ? err then acc else let x = hashParsed p.algo a; in
+        if x ? err then acc // { err = x.err; }
+        else acc // { s = acc.s + builtins.convertHash { hash = a; hashAlgo = x.algo; toHashFormat = fmt; } + "\n"; })
+        { s = ""; } p.args;
+    in
+    seq p (seq (note "warning: The old format conversion subcommands of `nix hash` were deprecated in favor of `nix hash convert`.\n" null)
+      (if out ? err then say out.s "error: ${out.err}\n" 1 else out.s));
 
   # -- run, shell: a program from the store, its environment as Nix's MixEnvironment makes it --------------------------
   # Nix's setEnviron: the environment cleared but for -k's (with -i), -s's set, -u's unset; its two checks, which Nix
@@ -1388,14 +1742,311 @@ let
         if pk == "" then say "" "error: secret key is not valid\n" 1 else "${name}:${pk}")
     else usageError "'${sub}' is not a recognised command";
 
+  # -- nix repl (Nix's CmdRepl over libcmd/repl.cc) --------------------------------------------------------------
+  # stdin is read by a shell that replaces the process, as key does: `exec -a nix $0 __repl-lines "$(cat)" FLAGS`
+  # re-enters here with the lines as an argument.  A line is evaluated from a file holding exactly its text,
+  # builtins.scopedImport-ed against a scope file of the bound lines (so nothing is re-parsed but the line).  Nix's
+  # value printer (libexpr/print.cc) is lib/Corepkgs/repl-print.nix.  Values go to stdout and the header, notices
+  # and errors to stderr, as Nix splits them.
+  replP = import <nix/repl-print.nix> { };
+  ansi = replP.ansi;
+  replStr = replP.str;
+  replAttrName = replP.attrName;
+  replPrint = replP.print;
+  replText = v: # a value as Nix text (a function's printed form is not source: it stays a parenthesised print)
+    let t = builtins.typeOf v;
+    in if t == "int" || t == "float" || t == "bool" || t == "null" || t == "path" then toString v
+    else if t == "string" then replStr v
+    else if t == "list" then "[\n" + concatStringsSep "" (map (x: "  (${replText x})\n") v) + "]"
+    else if t == "set" then "{\n" + concatStringsSep "" (map (n: "  ${replAttrName n} = ${replText v.${n}};\n") (attrNames v)) + "}"
+    else "(" + replPrint 20 v + ")";
+  replChars = s: filter (x: !builtins.isList x) (split "" s); # split's match lists are not characters
+  replSplitTop = sep: s: # split at sep outside quotes and brackets
+    let chars = replChars s; n = length chars;
+      go = i: depth: inStr: acc: out:
+        if i >= n then if acc == "" then out else out ++ [ acc ]
+        else let c = elemAt chars i;
+          in if inStr && c == "\\" then go (i + 2) depth inStr (acc + c + elemAt chars (i + 1)) out
+          else if c == "\"" then go (i + 1) depth (!inStr) (acc + c) out
+          else if inStr then go (i + 1) depth inStr (acc + c) out
+          else if elem c [ "[" "{" "(" ] then go (i + 1) (depth + 1) inStr (acc + c) out
+          else if elem c [ "]" "}" ")" ] then go (i + 1) (depth - 1) inStr (acc + c) out
+          else if depth == 0 && c == sep then go (i + 1) depth inStr "" (out ++ [ acc ])
+          else go (i + 1) depth inStr (acc + c) out;
+    in go 0 0 false "" [ ];
+  replHelp = "The following commands are available:\n\n"
+    + "  <expr>                       Evaluate and print expression\n"
+    + "  <x> = <expr>                 Bind expression to variable\n"
+    + "  :a, :add <expr>              Add attributes from resulting set to scope\n"
+    + "  :b <expr>                    Build a derivation\n"
+    + "  :bl <expr>                   Build a derivation, creating GC roots in the\n"
+    + "                               working directory\n"
+    + "  :e, :edit <expr>             Open package or function in $EDITOR\n"
+    + "  :i <expr>                    Build derivation, then install result into\n"
+    + "                               current profile\n"
+    + "  :l, :load <path>             Load Nix expression and add it to scope\n"
+    + "  :lf, :load-flake <ref>       Load Nix flake and add it to scope\n"
+    + "  :ll, :last-loaded            Show most recently loaded variables added to scope\n"
+    + "  :p, :print <expr>            Evaluate and print expression recursively\n"
+    + "                               Strings are printed directly, without escaping.\n"
+    + "  :q, :quit                    Exit nix-repl\n"
+    + "  :r, :reload                  Reload all files\n"
+    + "  :sh <expr>                   Build dependencies of derivation, then start\n"
+    + "                               nix-shell\n"
+    + "  :t <expr>                    Describe result of evaluation\n"
+    + "  :u <expr>                    Build derivation, then start nix-shell\n"
+    + "  :doc <expr>                  Show documentation of a builtin function\n"
+    + "  :log <expr>                  Show logs for a derivation\n"
+    + "  :te, :trace-enable [bool]    Enable, disable or toggle showing traces for\n"
+    + "                               errors\n"
+    + "  :?, :help                    Brings up this help menu\n";
+  replType = v: let t = builtins.typeOf v;
+    in if t == "int" then "an integer" else if t == "string" then "a string" else if t == "list" then "a list"
+    else if t == "set" then "a set" else if t == "lambda" then "a function" else if t == "path" then "a path"
+    else if t == "bool" then "a Boolean" else if t == "float" then "a float" else if t == "null" then "null" else t;
+  repl = argv: input:
+    let
+      p = parsed "repl" argv;
+      header = "Nix 2.35.4\nType :? for help.\n";
+      removePrefix = p: s: if hasPrefix p s then substring (builtins.stringLength p) (builtins.stringLength s) s else s;
+      removeSuffix = x: s: let n = builtins.stringLength s - builtins.stringLength x; in if n >= 0 && hasSuffix x s then substring 0 n s else s;
+      trim = s: let stripL = c: t: if hasPrefix c t then stripL c (removePrefix c t) else t;
+                   stripR = c: t: if hasSuffix c t then stripR c (removeSuffix c t) else t;
+               in foldl' (t: c: stripL c (stripR c t)) s [ " " "\t" "\r" "\n" ];
+      addErr = st: m: st // { err = st.err + (if hasSuffix "\n" m then m else m + "\n"); };
+      # stdin is this process's: read by a shell that replaces it (as key does), the lines handed back as an argument.
+      # $(cat) alone drops trailing empty lines, so a sentinel line follows them and is dropped here.
+      inputText = if !isNull input then input else procExec { prog = "bash"; args = [ "-c" "exec -a nix \"$0\" __repl-lines \"$(cat; echo .)\" \"$@\"" self ] ++ argv; };
+      inputLines = let ls = filter (x: !builtins.isList x) (split "\n" inputText); # Nix's getline
+        in genList (i: elemAt ls i) (if ls == [ ] then 0 else length ls - 1);
+      firstLine = s: head (filter (x: !builtins.isList x) (split "\n" s));
+      tmp = firstLine (procRun { prog = "mktemp"; args = [ "-d" ]; }).stdout;
+      sid = builtins.baseNameOf tmp; # this session's prefix for the line files
+      # Nix parses a REPL line as «string» in the working directory, so a relative path in a line resolves there:
+      # the line files live in the working directory (in a temp dir only when it is not writable), and are removed
+      # at the end.  A temp file next to them would resolve ./x against the temp dir instead.
+      dir = if (procRun { prog = "test"; args = [ "-w" (toString cwd) ]; }).status == 0 then toString cwd else tmp;
+      runMlnix = as: (procRun { prog = "bash"; args = [ "-c" "exec \"$0\" \"$@\" 2>&1" self ] ++ as; }).stdout;
+      runStatus = as: # a child mlnix's merged output and whether it succeeded
+        let m = (procRun { prog = "bash"; args = [ "-c" "\"$0\" \"$@\" 2>&1; printf '\\nrc=%s' \"$?\"" self ] ++ as; }).stdout;
+        in { msg = head (split "\nrc=" m); ok = hasSuffix "\nrc=0" m; };
+      write = i: tag: text: let f = "${dir}/.mlnix-repl-${sid}-${toString i}-${tag}.nix"; in seq (fsWrite { path = f; text = text; }) f;
+      # the scope as a file: one layer per binding line, each a non-recursive set evaluated in the scope before
+      # it, then the names bound from it, so `y = x + 1` sees x while `x = x + 1` still sees the OLD x (Nix's
+      # addVarToScope semantics: a thunk reads the slots that existed when it was parsed).  The body re-exports
+      # every name once, the innermost binding winning.
+      distinct = xs: foldl' (acc: x: if elem x acc then acc else acc ++ [ x ]) [ ] xs;
+      pieceText = b: let t = trim b.piece; in if hasSuffix ";" t then t else t + ";";
+      scopeExpr = st: body: # the chain, then body as the innermost body
+        if st.binds == [ ] then body
+        else concatStringsSep "in\n" (genList (i: let b = elemAt st.binds i; nm = replAttrName;
+          in "let\n  __l${toString i} = {\n${pieceText b}\n};\n" + concatStringsSep "" (map (x: "in\nlet\n  ${nm x} = __l${toString i}.${nm x};\n") b.names)) (length st.binds))
+          + "in\n" + body;
+      scopeText = st:
+        let allNames = distinct (concatMap (b: b.names) st.binds);
+        in scopeExpr st ("{\n" + concatStringsSep "" (map (x: "  ${replAttrName x} = ${replAttrName x};\n") allNames) + "}\n");
+      scopeChain = st: scopeExpr st "";
+      scopeFile = st: write st.i "scope" (scopeText st);
+      # a binding line's key: a.b = 1 binds a (the REPL replaces the whole a); inherit lines stand alone
+      keyOf = piece:
+        let n = head (filter (x: !builtins.isList x) (builtins.split "[= ]" piece) ++ [ piece ]);
+        in if hasPrefix "inherit" piece then piece else head (filter (x: x != "") (split "[.]" n) ++ [ n ]);
+      # the names a binding piece binds: the attributes of `{ <piece> }` in the scope before it (k keeps each
+      # piece's probe file its own, since the reads are lazy)
+      namesOf = st: i: k: p:
+        let f = write i "piece-${toString k}" ("{\n" + removeSuffix ";" (trim p) + ";\n}");
+            v = builtins.tryEval (builtins.scopedImport (import (scopeFile st)) (builtins.toPath f));
+        in if v.success then attrNames v.value else [ (keyOf p) ];
+      evalIn = depth: st: i: tag: text:
+        let
+          f = write i tag text;
+          # the pre-parse must see the bound names (the parser resolves variables), so it parses the scope chain
+          # followed by the line
+          check = write i "check-${tag}" (scopeChain st + text);
+          parsed = runStatus [ "instantiate" "--parse" check ]; # a syntax error is not catchable in-process (tryEval takes eval errors only)
+          # Nix's REPL catches every error from a line, but mlnix's tryEval does not catch all of them (arithmetic
+          # type errors escape it in both Nix and mlnix), so a child first evaluates the line with the very printer
+          # the value would be shown by: an error then ends that child, not this session.
+          probe = if !parsed.ok then parsed else runStatus [ "eval" "--raw" (write i "show-${tag}" (scopeExpr st ("(import <nix/repl-print.nix> { }).print ${toString depth} (\n" + text + "\n)"))) ];
+          r = if !probe.ok then null else builtins.tryEval (builtins.scopedImport (import (scopeFile st)) (builtins.toPath f));
+          # the child's message for the line: the scope chain followed by the line, so the error is the one Nix
+          # reports (the file's path is shown as «string», as Nix's string-rooted parse shows it)
+          msgOf = replaceStrings [ check f ] [ "«string»" "«string»" ] (runMlnix [ "eval" "--read-write-mode" check ]);
+        in if isNull r then { ok = false; msg = msgOf; incomplete = builtins.match ".*unexpected end of file.*" probe.msg != null; file = f; }
+           else if r.success then { ok = true; value = r.value; file = f; }
+           else let msg = msgOf; in { ok = false; msg = msg; incomplete = false; file = f; };
+      # :t: a primop is a lambda to typeOf; the child's printed form says which builtin it is
+      typeOfVal = r:
+        if builtins.typeOf r.value != "lambda" then replType r.value
+        else let m = trim (runMlnix [ "eval" "--read-write-mode" r.file ]);
+                 nm = builtins.match "«primop ([^»]*)»" m;
+             in if nm == null then "a function" else "the built-in function '${head nm}'";
+      # a lambda's printed form carries its position, which only a child that parsed the file knows
+      showVal = maxD: r:
+        if builtins.typeOf r.value != "lambda" then replPrint maxD r.value
+        else let m = trim (runMlnix [ "eval" "--read-write-mode" r.file ]);
+             in if hasPrefix "«" m then ansi "34;1" (replaceStrings [ r.file ] [ "«string»" ] m) else ansi "34;1" "«lambda»";
+      # Nix's forceAttrs error: its context line, then the type and the value (plain, as errors print)
+      setErr = v: "error:\n       … while evaluating an attribute set to be merged in the global scope\n\n       error: expected a set but found ${replType v}: ${plainVal v}";
+      plainVal = v: let t = builtins.typeOf v;
+        in if t == "string" then replStr v else if t == "bool" then (if v then "true" else "false")
+        else if t == "null" then "null" else if t == "set" || t == "list" then replPrint 10 v else toString v;
+      addSet = st: v:
+        let names = attrNames v; shown = genList (i: replAttrName (elemAt names i)) (if length names > 20 then 20 else length names);
+        in st // {
+          binds = st.binds ++ map (n: { piece = replAttrName n + " = " + replText v.${n}; names = [ n ]; }) names;
+          err = st.err + "Added ${toString (length names)} variables.\n" + concatStringsSep ", " shown + "\n"
+            + (if length names > 20 then "... and ${toString (length names - 20)} more; view with :ll\n" else "");
+          last = v; };
+      doLine = st: text0:
+        let
+          text = trim text0;
+          bs = if hasSuffix ";" text then text else text + ";"; # Nix's parseReplBindings retries with the semicolon appended
+          # a binding line is only parsed and its names read: Nix adds it to the scope as a thunk, so
+          # `x = throw "t"` binds and fails when x is used, not at the binding
+          b = runStatus [ "instantiate" "--parse" (write st.i "bind" (scopeChain st + "{\n" + bs + "\n}")) ];
+          r = evalIn 1 st st.i "line" text;
+          after = st // { i = st.i + 1; };
+          pieces = filter (x: x != "") (replSplitTop ";" text);
+          layers = genList (k: let p = elemAt pieces k; in { piece = p; names = namesOf st st.i k p; }) (length pieces);
+        in
+        if st.pending == [ ] && substring 0 1 text == "#" && builtins.match ".*\n.*" text == null then st // { pending = [ text0 ]; } # a comment alone does not parse: Nix reads on
+        else if b.ok then after // { binds = st.binds ++ layers; }
+        else if !r.ok && r.incomplete then st // { pending = [ text0 ]; }
+        else if r.ok then after // { out = st.out + showVal 1 r + "\n"; }
+        else after // { err = st.err + r.msg; };
+      doCommand = st: text:
+        let
+          c = head (filter (x: x != "") (split "[ \t\n\r]+" text));
+          a = trim (removePrefix c text);
+          after = st // { i = st.i + 1; };
+          r = evalIn (if elem c [ ":p" ":print" ] then 1000000000 else 1) st st.i "line" a;
+          fail = st2: addErr st2 r.msg;
+          addOut = st2: o: st2 // { out = st2.out + o; };
+        in
+        if elem c [ ":q" ":quit" ] then st // { quit = true; }
+        else if elem c [ ":?" ":help" ] then addOut after replHelp
+        else if elem c [ ":p" ":print" ] then
+          (if !r.ok then fail after
+           else if builtins.typeOf r.value == "string" then addOut after (r.value + "\n")
+           else addOut after (showVal 1000000000 r + "\n"))
+        else if c == ":t" then
+          (if r.ok then addOut after (typeOfVal r + "\n")
+           else if a == "" && r.incomplete then st // { pending = [ text ]; } # keeps reading, as Nix does
+           else fail after)
+        else if c == ":te" || c == ":trace-enable" then
+          (if a == "false" || (a == "" && st.trace) then after // { trace = false; out = st.out + "not showing error traces\n"; }
+          else if a == "true" || (a == "" && !st.trace) then after // { trace = true; out = st.out + "showing error traces\n"; }
+          else addErr after "error: unexpected argument '${a}' to ${c}")
+        else if elem c [ ":a" ":add" ] then
+          (if !r.ok then fail after
+           else if builtins.typeOf r.value != "set" then addErr after (setErr r.value)
+           else addSet after r.value)
+        else if elem c [ ":l" ":load" ] then
+          (let norm = p: let go = q: if match ".*/\\./.*" q != null then go (replaceStrings [ "/./" ] [ "/" ] q) else q; in go p;
+               path = norm (if hasPrefix "/" a then a else "${toString cwd}/${a}");
+               pr = runStatus [ "instantiate" "--parse" path ]; # tryEval does not catch a parse error
+               ld = builtins.tryEval (import path);
+           in if !(pathExists path) then addErr after "error: path '${path}' does not exist"
+           else if !pr.ok then addErr after pr.msg
+           else if ld.success && builtins.typeOf ld.value == "set" then
+                (let st2 = addSet after ld.value; in st2 // { loaded = st.loaded ++ [ { typed = a; abs = path; } ]; })
+           else if ld.success then addErr after (setErr ld.value)
+           else addErr after (runMlnix [ "eval" "--read-write-mode" path ]))
+        else if elem c [ ":ll" ":last-loaded" ] then
+          (if isNull st.last then addErr after "error: nothing has been loaded yet"
+           else addOut after (concatStringsSep "" (map (n: n + "\n") (attrNames st.last))))
+        else if elem c [ ":r" ":reload" ] then
+          (let go = s: f:
+                 let ld = builtins.tryEval (import f.abs); pre = s // { err = s.err + "Loading \"${f.typed}\"...\n"; };
+                 in if ld.success && builtins.typeOf ld.value == "set" then addSet (pre // { loaded = s.loaded ++ [ f ]; }) ld.value
+                 else addErr (pre // { loaded = s.loaded ++ [ f ]; }) (runMlnix [ "eval" "--read-write-mode" f.abs ]);
+               st1 = foldl' go (after // { binds = [ ]; loaded = [ ]; }) st.loaded;
+           in st1)
+        else addErr after "error: unknown command '${c}'";
+      step = st: raw: # each processed line ends with Nix's mainLoop newline (std::cout << std::endl), but a quit
+        let go =
+          (let joined = concatStringsSep "\n" (st.pending ++ [ raw ]);
+               trimmed = trim joined;
+           in
+           if st.quit || st.failed then st # a failed start ends the session, as Nix's exit does
+           else if st.pending == [ ] && trimmed == "" then st // { i = st.i + 1; }
+           else if substring 0 1 trimmed == ":" then doCommand (st // { pending = [ ]; }) trimmed
+           else doLine (st // { pending = [ ]; }) trimmed);
+        in if go.quit || go.failed || go.pending != [ ] then go else go // { out = go.out + "\n"; }; # no newline for an incomplete line
+      start =
+        let base = { quit = false; i = 0; binds = [ ]; loaded = [ ]; pending = [ ]; out = ""; err = header; trace = false; last = null; failed = false; };
+            addFile = s: f:
+              let ld = builtins.tryEval (import f);
+              in if ld.success && builtins.typeOf ld.value == "set" then
+                   (let st2 = addSet s ld.value; in st2 // { loaded = s.loaded ++ [ f ]; })
+                 else addErr s (runMlnix [ "eval" "--read-write-mode" f ]);
+        in
+        if !isNull p.file then addFile (base // { err = base.err + "Loading installable ''...\n"; }) (if hasPrefix "/" p.file then p.file else "${toString cwd}/${p.file}")
+        else if !isNull p.expr then
+          (let pre = base // { err = base.err + "Loading installable ''...\n"; i = 1; };
+               r = evalIn 1 pre 0 "start" p.expr;
+               st2 = if r.ok && builtins.typeOf r.value == "set" then addSet pre r.value
+                     else if r.ok then addErr pre (setErr r.value)
+                     else addErr pre r.msg;
+           in st2)
+        else if p.positional != [ ] then
+          (let f = head p.positional; abs = if hasPrefix "/" f then f else "${toString cwd}/${f}"; st = fsLstat abs;
+           in if isNull st
+             then base // { err = base.err + "error: getting status of \"${abs}\": No such file or directory\n"; failed = true; }
+             else if st.type != "directory"
+             then base // { err = base.err + "error: path \"${abs}\" is not a flake (because it's not a directory)\n"; failed = true; }
+             else if !(pathExists "${abs}/flake.nix")
+             then base // { err = base.err + "error: path \"${abs}\" is not a flake (because it doesn't contain a 'flake.nix' file)\n"; failed = true; }
+             else base // { err = base.err + "error: loading a flake as an installable is not supported yet\n"; failed = true; })
+        else base;
+      end = foldl' step start inputLines;
+      done = if end.quit || end.failed then end else end // { out = end.out + "\n"; }; # Nix's getline at EOF prints a newline
+      status = if done.failed then 1 else 0;
+      finish = seq done.err (seq done.out (procRun { prog = "bash"; args = [ "-c" "rm -f \"$1\"/.mlnix-repl-\"$2\"-*; rm -r \"$3\"" "mlnix-repl" (toString cwd) sid tmp ]; })); # the temp files are read first
+    in seq finish (say (builtins.unsafeDiscardStringContext done.out) (builtins.unsafeDiscardStringContext done.err) status); # the strings may carry a store path's context: printing does not need it
+
+  # nix config show [NAME] (src/nix/config.cc CmdConfigShow): every setting as `name = value`, or one
+  # setting's value; --json is not Nix's here yet (a name with --json is Nix's usage error).  The
+  # command line's --option/--system/--store/--show-trace/--impure override the files, as Nix's flags do.
+  overridesOf = p:
+    let
+      k = p.kept;
+      step = acc: i:
+        let a = elemAt k i; in
+        if a == "--option" then acc ++ [ { name = elemAt k (i + 1); value = elemAt k (i + 2); } ]
+        else if a == "--system" then acc ++ [ { name = "system"; value = elemAt k (i + 1); } ]
+        else if a == "--store" then acc ++ [ { name = "store"; value = elemAt k (i + 1); } ]
+        else if a == "--show-trace" then acc ++ [ { name = "show-trace"; value = "true"; } ]
+        else acc;
+    in foldl' step (if p.impure then [ { name = "pure-eval"; value = "false"; } ] else [ ]) (genList (i: i) (length k));
+  configCommand = rest:
+    let p = parsed "config" rest; in
+    if p.positional == [ ] then multiUsage "config" [ "show" ]
+    else if head p.positional != "show" then usageError "'${head p.positional}' is not a recognised command"
+    else configShow p (tail p.positional);
+  configShow = p: names:
+    let
+      c = configWith (overridesOf p);
+      name = if names == [ ] then null else head names;
+      json = elem "--json" p.kept;
+    in
+    if length names > 1 then usageError "unexpected argument '${elemAt names 1}'"
+    else if json && !(isNull name) then usageError "'--json' is not supported when specifying a setting name"
+    else if json then say "" "error: '--json' is not supported yet\n" 1
+    else if isNull name then say c.keyValue "" 0
+    else if isNull (c.get name) then say "" "error: could not find setting '${name}'\n" 1
+    else say (c.showName name + "\n") "" 0;
+
   # -- the commands -----------------------------------------------------------------------------------------------
   command = cmd: rest:
     if cmd == "--version" then "nix (mlnix) 2.35.4\n"
     else if cmd == "build" then
-      let p = parsed cmd rest; is = installablesOf p; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then is else [ ])) (procExec { prog = self; args = [ "build" "--nix-cli" ] ++ p.kept ++ exprArgs p is; })
+      let p = parsed cmd rest; is = installablesOf p; in seq (builtins.all (fetched p) (if isNull p.expr && isNull p.file then is else [ ])) (procExec { prog = self; args = withSettings ([ "build" "--nix-cli" ] ++ p.kept ++ exprArgs p is); })
     else if cmd == "eval" then
-      let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = [ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p (installablesOf p); }
+      let p = oneInstallable (parsed cmd rest); in procExec { prog = self; args = withSettings ([ "eval" "--read-write-mode" ] ++ p.kept ++ exprArgs p (installablesOf p)); }
     else if cmd == "run" then run rest
+    else if cmd == "develop" || cmd == "print-dev-env" then devEnv cmd rest
     else if cmd == "shell" then shell rest
     else if cmd == "env" then (if rest == [ ] then multiUsage "env" [ "shell" ] else if head rest == "shell" then shell (tail rest) else usageError "'${head rest}' is not a recognised command")
     else if cmd == "profile" then
@@ -1405,9 +2056,17 @@ let
       else if head rest != "show" then usageError "'${head rest}' is not a recognised command"
       else
         let p = parsed "derivation show" (tail rest); list = xs: "[ ${concatStringsSep " " (map quote xs)} ]"; in
-        procExec { prog = self; args = [ "eval" "--raw" "--read-write-mode" ] ++ p.kept ++ [ "-E"
-          "(import <nix/derivation-show.nix>) { args = ${list (if p.positional == [ ] then [ "." ] else p.positional)}; recursive = ${if p.recursive then "true" else "false"}; storeArgs = ${list p.kept}; cwd = ${quote (toString cwd)}; }" ]; })
-    else if cmd == "hash" then procExec { prog = self; args = [ cmd ] ++ rest; }
+        procExec { prog = self; args = withSettings ([ "eval" "--raw" "--read-write-mode" ] ++ p.kept ++ [ "-E" "(import <nix/derivation-show.nix>) { args = ${list (if p.positional == [ ] then [ "." ] else p.positional)}; recursive = ${if p.recursive then "true" else "false"}; storeArgs = ${list p.kept}; cwd = ${quote (toString cwd)}; }" ]); })
+    else if cmd == "hash" then
+      (if rest == [ ] then usageError "nix hash requires a sub-command. Available sub-commands:\n\n         · convert\n         · file\n         · path\n         · to-base16\n         · to-base32\n         · to-base64\n         · to-sri"
+       else if elem (head rest) [ "path" "file" ] then nixHash "nix" (head rest) (tail rest)
+       else if head rest == "convert" then hashConvert (tail rest)
+       else if elem (head rest) [ "to-base16" "to-base32" "to-base64" "to-sri" ] then hashToBase (head rest) (tail rest)
+       else if hasPrefix "-" (head rest) then usageError "unrecognised flag '${head rest}'"
+       else usageError "'${head rest}' is not a recognised command")
+    else if cmd == "repl" then repl rest null
+    else if cmd == "config" then configCommand rest
+    else if cmd == "__repl-lines" then repl (tail rest) (head rest)
     else if cmd == "store" || cmd == "path-info" || cmd == "log" || cmd == "why-depends" then storeCommand (if cmd == "store" then rest else [ cmd ] ++ rest)
     else if cmd == "flake" then flakeCommand rest
     else if cmd == "nar" then narCommand rest
@@ -1451,7 +2110,7 @@ let
     if elem "--help" argv || elem "--version" argv then procExec { prog = self; args = [ "__legacy" "nix-collect-garbage" (if elem "--help" argv then "--help" else "--version") ]; }
     else note (concatStringsSep "" (if removeOld then concatMap inDir dirs else [ ]))
       (if dryRun then "${toString (length (lines (runSelf ([ "store" "--gc" "--print-dead" ] ++ gcArgs))))} store paths would be deleted\n"
-      else procExec { prog = self; args = [ "store" "--gc" ] ++ gcArgs; }));
+      else procExec { prog = self; args = withSettings ([ "store" "--gc" ] ++ gcArgs); }));
 
   # nix-prefetch-url as Nix's (mlnix runs this file with "__prefetch-url" first when called by that name): URL [HASH].
   # The file downloaded into a fresh temporary directory (as "tmp"; with --unpack unpacked there: its one entry, else
@@ -1850,8 +2509,11 @@ let
       if c < n - 1 then s + concatStringsSep "" (genList (_: " ") (elemAt w c - builtins.stringLength s + 2)) else s) n) + "\n") rows);
 
 in
-if head args == "__collect-garbage" then collectGarbage (tail args)
+if configuration != null then configuration
+else if head args == "__collect-garbage" then collectGarbage (tail args)
 else if head args == "__env" then nixEnv (tail args)
+else if head args == "__shell" then nixShell (tail args)
+else if head args == "__hash" then nixHash "nix-hash" "" (tail args)
 else if head args == "__buildenv" then buildEnv
 else if head args == "__prefetch-url" then prefetchUrl (tail args) else
 command line.cmd line.rest

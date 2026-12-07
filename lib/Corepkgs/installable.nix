@@ -5,7 +5,7 @@
 #
 # With no attribute the flake's default package is taken (packages.<system>.default, then defaultPackage.<system>);
 # with one, packages.<system>.ATTR, then legacyPackages.<system>.ATTR, then ATTR as written.
-{ ref, attr ? null, system ? builtins.currentSystem, withPath ? false, apps ? false }:
+{ ref, attr ? null, system ? builtins.currentSystem, withPath ? false, apps ? false, dev ? false }:
 let
   flake = builtins.getFlake ref;
 
@@ -28,12 +28,14 @@ let
     else builtins.isAttrs set && set ? ${builtins.head path} && has set.${builtins.head path} (builtins.tail path);
   get = set: path: if path == [ ] then set else get set.${builtins.head path} (builtins.tail path);
 
-  # nix run looks for an app first (Nix's CmdRun::getDefaultFlakeAttrPaths and its prefixes)
+  # nix run looks for an app first (Nix's CmdRun::getDefaultFlakeAttrPaths and its prefixes), nix develop for a dev shell
   candidates =
     if attr == null || attr == "" then
-      (if apps then [ [ "apps" system "default" ] [ "defaultApp" system ] ] else [ ]) ++ [ [ "packages" system "default" ] [ "defaultPackage" system ] ]
+      (if apps then [ [ "apps" system "default" ] [ "defaultApp" system ] ] else [ ])
+      ++ (if dev then [ [ "devShells" system "default" ] [ "devShell" system ] ] else [ ]) ++ [ [ "packages" system "default" ] [ "defaultPackage" system ] ]
     else
-      let p = components attr; in (if apps then [ ([ "apps" system ] ++ p) ] else [ ]) ++ [ ([ "packages" system ] ++ p) ([ "legacyPackages" system ] ++ p) p ];
+      let p = components attr; in (if apps then [ ([ "apps" system ] ++ p) ] else [ ]) ++ (if dev then [ ([ "devShells" system ] ++ p) ] else [ ])
+        ++ [ ([ "packages" system ] ++ p) ([ "legacyPackages" system ] ++ p) p ];
 
   found = builtins.filter (p: has flake p) candidates;
   # Nix's words: the reference as it resolved it (a path as path:...), each candidate quoted, the last after "or"

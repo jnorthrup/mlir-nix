@@ -122,6 +122,17 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | B93 | `nix registry pin`, `nix flake prefetch-inputs`, `nix flake clone` (a path flake), `nix fmt` / `nix formatter run` as Nix 2.35.4's; a builder's umask 0022 as Nix's | pass 90, Kali against Nix 2.35.4 (scratch gaps/p49/misc2-forms.sh: 14 forms, each in a fresh copy of the fixtures and a fresh HOME, the files left compared; a formatter built from a static busybox the flake carries): 0/14 at dd6decc | misc2-forms.sh | **closed** (pass 90): 14/14 |
 | B94 | store path signatures as Nix 2.35.4's: `nix store sign -k KEY [-r]`, `nix store verify` with --sigs-needed, --trusted-public-keys, --no-trust, --no-contents (an ultimate or content-addressed path trusted as Nix's), `nix store copy-sigs -s STORE`, `nix path-info --sigs` and --json's signatures and ultimate; signatures kept in a path's info (sig: lines; ultimate: 1 for a path built here) and carried by substitution (a narinfo's Sig: lines) and `nix copy` | pass 91, Kali against Nix 2.35.4 (scratch gaps/p49/sigs-forms.sh: 19 forms, each on fresh chroot stores holding two added files and two built derivations; keys made by Nix): 4/19 at 4ad9383 | sigs-forms.sh | **closed** (pass 91): 19/19 |
 | B95 | `nix-env`: the queries (-q/-qa with -f, -A, -P, selectors with Nix's "maybe you meant", --description, --system, --out-path, --drv-path, --no-name, -s, -c, --json, --meta, --xml, --system-filter, --arg/--argstr), --list-generations, --rollback, --switch-generation, --delete-generations (old, Nd, +N, numbers, --dry-run), --switch-profile and their usage errors, as Nix 2.35.4's, with its HOME effects (~/.nix-defexpr, ~/.nix-profile); installing, uninstalling, upgrading, --set-flag and --set (pass 93) | pass 92, Kali against Nix 2.35.4 (scratch gaps/p49/env-forms.sh: 51 forms, each on its own chroot store with a fresh HOME, the files left under HOME and the work directory compared; a fixture profile of three versions): 0/51 at 38d7aec (mlnix did not answer to the name) | env-forms.sh, env2-forms.sh | **closed** (pass 93): env-forms 51/51, env2-forms 25/25 (0/25 at 8ca1517: a user environment as Nix's buildenv.nix builds it, each version's links and manifest compared) |
+| B96 | `nix print-dev-env` (its shell code and --json) and `nix develop` (-c, --phase and the phase flags, the environment flags, interactive) as Nix 2.35.4's: the derivation's environment as getDerivationEnvironment makes it (get-env.sh, Nix's own, the builder's one argument; reference checks and outputChecks dropped; NAME-env with its outputs deferred), built, and makeRcScript's code made of it (the outputs at ./outputs, structured attributes' .attrs files in a temporary directory); devShells.SYSTEM before packages | pass 94, Kali against Nix 2.35.4 (scratch gaps/p49/dev-forms.sh: 25 forms, each side in its own namespace store at /nix and a clean environment; the fixture flake's builder a static bash) | dev-forms.sh | **closed** (pass 94): 25/25 (0/25 at 7892314) |
+| B97 | a builder's environment as Nix 2.35.4's DesugaredEnv makes it: passAsFile (each named variable in a file .attr-<nix32 SHA-256 of its name> in the build directory, NAMEPath its place, the variable itself gone) and exportReferencesGraph (each NAME a file in the build directory: the validity registration of the closure of its path, a derivation's outputs' closures with it; an odd token count, a bad file name and a path outside the input closure refused in Nix's words) | pass 95, Kali against Nix 2.35.4 (scratch gaps/p49/benv-forms.sh: 10 forms, each side in its own namespace store at /nix, a clean environment, a static bash and busybox as the builder) | benv-forms.sh | **partly closed** (pass 95): 9/10 (0/10 at 0ebd9e0); left: B97b |
+| B97b | with structured attributes, exportReferencesGraph's closures are in .attrs.json (each NAME an array of {closureSize, narHash, narSize, references, path, valid}, Nix's pathInfoToJSON) | pass 95 (benv-forms' `sa` form: .attrs.json lacks the arrays) | benv-forms.sh | **closed** (pass 97): the lowered writer's graph mode reads the member (a non-object warned and ignored, a value neither a string nor an array refused in Nix's words), and the bridge splices the arrays into the root object's text before the writer sorts and rewrites it; 15/16 forms.  The one left: Nix warns on every parse of the .drv (3 warnings for one nix-build) where mlnix warns once, at the build's parse; both warn and ignore the member |
+| B98 | the legacy `nix-shell` as Nix 2.35.4's (nix-build.cc's isNixShell half: shell.nix before default.nix, inNixShell, -p, --run/--command, --pure/--keep, the rc script, NIX_BUILD_SHELL or <nixpkgs>'s bashInteractive, passAsFile and structured attributes in the shell, the #! nix-shell interpreter) | pass 95's gap analysis: mlnix has no nix-shell at all (the program name falls through to the usage) | nixshell-forms.sh (28 forms, written; Nix's outputs taken with SHOW=1) | **closed** (pass 96): 28/28 (0/28 at ff61a12) |
+| B99 | `nix-hash` and `nix hash path|file` as Nix 2.35.4's, written in Nix (cli.nix's nixHash; the C++ cmdHash gone), and `nix hash`'s dispatch: no sub-command (Nix's sub-command list), an unknown word and an unknown flag answered in Nix's words, the usage hint naming the program invoked; `mlnix hash` is the nix CLI's | pass 97, Kali against Nix 2.35.4: hash-forms 52/53, hash-new 12/13 (`nix hash path --nix32`'s hint said nix-hash) | hash-forms.sh, hash-new.sh | **closed** (pass 97): hash-forms 57/58 (the one left: --version's "(mlnix)", by design), hash-new 14/14 |
+| B100 | `nix hash convert` and `nix hash to-base16|to-base32|to-base64|to-sri` as Nix 2.35.4's (CmdHashConvert: --from, --to, --hash-algo; CmdToBase's deprecation warning) | pass 97: Nix's own `nix hash` lists 7 sub-commands; mlnix answers "not a recognised command" to these 5 | hash-new.sh, extended | **closed** (pass 98): cli.nix's hashConvert and hashToBase, from Nix's CmdHashConvert, CmdToBase and Hash::parseAnyReturningFormat (the type from the prefix or the flag, SRI after '-', else the encoding the length names), with its errors, --from's format check and base32's warning; hash-new 61/61 (14/14 at 18f5f92) |
+| B101 | `nix hash path --mode flat|nar|git` as Nix 2.35.4's (CmdHashBase's --mode), and `--flat` only where Nix has it (the legacy nix-hash) | pass 98: mlnix accepted `--flat` under `nix hash path|file` (Nix: unrecognised flag) and answered `--mode` with "unrecognised flag" | hash-new.sh | **closed** (pass 99): flat and nar set the ingestion mode, git is the disabled experimental feature's error, an unknown method and a missing argument in Nix's words; --mode outside path and --flat outside nix-hash are "unrecognised flag"; hash-new 72/72 |
+| B102 | `nix repl` as Nix 2.35.4's piped REPL (the value printer of libexpr/print.cc, :?, :t, :p, :a, :l, :ll, :r, :te, :q, multi-line input, -f/--expr) | pass 99: `nix repl` was not a command (the next of Nix's src/nix commands a probe can measure offline) | repl-corpus.sh (97 piped sessions: stdout, stderr and exit code) against Nix 2.35.4 on Kali | **closed** (pass 100): 87/97; the 10 differences are recorded limits (2 error line numbers, :b :i :doc :log :e, 2 «repeated», 1 :ll order) |
+| B103 | `nix config show [NAME]` as Nix 2.35.4's (CmdConfigShow), reading Nix's config sources (the system nix.conf, the XDG/user files in Nix's order, NIX_CONFIG, `include`/`!include`, `extra-nix-path`) and the settings it shows reaching the command | pass 100: `nix config` was not a command, and mlnix read no nix.conf at all (only a few NIX_* variables, in C++) | config-forms.sh against Nix 2.35.4 on Kali (67 comparisons: every setting mlnix has, defaults and overrides, the file order and includes, the value errors, Nix's settings mlnix has nothing behind, the command-line flags, and five effects on a command) | **partly closed** (pass 101): 66/67; pure-eval differs (B104), and `--json`, `config check`, Nix's other settings (the full listing is 14 lines against 133) and the settings flags cli.nix does not parse (B105) are not there |
+| B104 | the `nix` command evaluates purely by default, as Nix's does (`--impure` turns it off) | Nix's `nix config show pure-eval` is true, mlnix's false (cli.nix passes `--pure-eval` only for -E expressions, exprArgs), and in pure eval `<foo>` differs: Nix "cannot look up '<foo>' in pure evaluation mode", mlnix "access to absolute path '...' is forbidden" | config-forms' pure-eval line; `nix eval --expr '<foo>'` against Nix 2.35.4 | open |
+| B105 | a setting as a global flag on every `nix` subcommand (`--max-call-depth`, `--cores`, `-j`, `--trace-verbose`, `--abort-on-warn`, `--restrict-eval`, `--lint-*`, `--pure-eval`, `--no-show-trace`, `-K`) | `nix --max-call-depth 5 eval -E 1` is "'5' is not a recognised command" (Nix takes 5 as the flag's value); `nix --cores 4 config show cores` shows 0 (cli.nix consumes and drops --cores and -j); the rest are "unrecognised flag" | the same forms against Nix 2.35.4 | open |
 | U0 | TRACKS.md: every path has an owner | `~/work/sumo-nix` and `~/work/mini-luci` are in no row; mlir-nix carries mini-luci as `utils/mlnixci`, and TrikeShed's `utils/sumo-nix/run.nix` pins sumo-nix `1e2fb138` | TRACKS.md's table | open: written to `~/work/TrikeShed-goals/UNOWNED.md` |
 | G1 | GAP-ANALYSIS: MutableSeries in the dialect | lane `lanes`; C++ +174 at 803609f, its payoff 6 growth callbacks of 15 lines | GAP-ANALYSIS | open: the maintainer's decision 1 |
 | G2 | fixed-width rows in a dialect form | `reify/take/splitSelect/row` used by no product module | GAP-ANALYSIS | open |
@@ -135,7 +146,7 @@ Nix 2.35.4 in the container `nixref`), `confix-corpus.py`; on Linux (OrbStack `m
 | U6 | whether mlnix's store shares Nix's GC roots (B16) | `<stateDir>/gcroots` is `nix/var/mlnix/gcroots`; Nix's are `nix/var/nix/gcroots` | the maintainer's word | **blocked** |
 | U7 | whether mlnix allows flakes without the `flakes` experimental feature, as now, or refuses them as a stock Nix 2.35.4 does ("experimental Nix feature 'flakes' is disabled; add '--extra-experimental-features flakes' to enable it") | pass 63, live on Kali: with no nix.conf, Nix refuses parseFlakeRef, flakeRefToString and the flake inputs of fetchTree (77 of probes-p40flake, 6 of p47enc, 2 of p40prim differ); with `experimental-features = nix-command flakes` (the nixos/nix image's, where every ref was made) all three sets are the same.  mlnix reads no nix.conf and takes only pipe-operators from --extra-experimental-features.  The Mac's `nix` is mlnix, with no nix.conf: refusing flakes by default would stop the user's own `nix eval .#x` | the maintainer's word (then: read experimental-features from nix.conf, NIX_CONFIG and the flags, and the flake builtins say Nix's words when it lacks flakes) | **blocked** |
 | U8 | whether the package keeps the stdenv's default hardening (nixpkgs' bindnow format fortify fortify3 libcxxhardeningfast pic relro stackclashprotection stackprotector strictflexarrays1 strictoverflow zerocallusedregs) or trades some for speed | pass 69, Kali, default.nix's package (ThinLTO) against itself with hardeningDisable: all flags off -6.10%/-5.37% instructions on nixos-toplevel/nixpkgs-73; zerocallusedregs alone (a register zeroing before every return) -3.92%/-3.47%; outputs identical, exact 488/488 both schedules each.  kali-gen.sh's build (no hardening flags) is the benchmark's | the maintainer's word: hardening is a security policy, not a performance knob to turn here | **blocked** |
-| U9 | gaps/loop's verified passes integrated into master (D3M, PRELOAD's integration rules) | 45 commits since the last integration (`b63d8ca`, D3M 2026-12-02), passes 49-85 (rows B67-B88), each gated on the Mac and on Kali; the card forbids this track to push or merge to master | `git log b63d8ca..gaps/loop`, the D3M's own gates | **blocked**: a D3M run by its owner (the loop goes on on gaps/loop meanwhile) |
+| U9 | gaps/loop's verified passes integrated into master (D3M, PRELOAD's integration rules) | 60 commits since the last integration (`b63d8ca`, D3M 2026-12-02), passes 49-97 (rows B67-B99), each gated on the Mac and on Kali; the card forbids this track to push or merge to master | `git log b63d8ca..gaps/loop` (60 at `18f5f92`), the D3M's own gates | **blocked**: a D3M run by its owner (the loop goes on on gaps/loop meanwhile) |
 
 ## Passes
 
@@ -2621,3 +2632,238 @@ Result (Mac): exact 488/488 both schedules, mlir 63/0, prims 121/121, fixbugs 27
 - Measured on Kali against Nix 2.35.4: env2-forms 25/25 (from 0/25), env-forms 51/51; every other probe set at its
   recorded score.  On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged,
   the parse corpus IDENTICAL.  C++ 22,139 -> 22,136.
+
+### Pass 94 (2026-12-03, from `7892314` and the D3M wip `e9dcb6a`): nix develop and print-dev-env (B96)
+- Next by the list: `nix develop` and `nix print-dev-env`.  Nix's rules from src/nix/develop.cc (getDerivationEnvironment,
+  BuildEnvironment's JSON and toBash, makeRcScript, CmdDevelop::run, CmdPrintDevEnv) and src/nix/get-env.sh.  A new
+  probe set, scratch gaps/p49/dev-forms.sh: 25 forms (print-dev-env of a dev shell, of one with two outputs, with
+  reference checks, with structured attributes, of a package, of a derivation without an `outputs` attribute, of a
+  non-bash builder, of a missing attribute and a missing flake, by devShell.SYSTEM; --json of each kind; develop -c
+  with quoting, -c env, -i -k, -s, --build, --configure, --phase build, --phase with -c, -c alone, interactive on
+  /dev/null).  Each side in its own user and mount namespace with its store at /nix (the env derivation's paths
+  must be the logical ones) under the user's uid, in a clean environment (`env -i`: no login variable reaches a
+  form's output); the fixture flake's builder is Debian's static bash (bash-static, installed on Kali for this).
+  0/25 at 7892314.
+- Done: Nix's get-env.sh embedded unedited as <nix/get-env.sh> (the corepkg table takes .sh files; builtins.readFile
+  reads a corepkg from the binary as import does).  storeEnvDerivation, a store primop: the derivation remade as
+  getDerivationEnvironment remakes it (get-env.sh its one argument and an input source; allowedReferences and the
+  rest dropped; structured attributes given back without outputChecks; NAME-env; input-addressed and fixed outputs
+  deferred and filled in again) and written.  In cli.nix: the env derivation built (`nix-store -r --nix-cli
+  --nix-env`), the first non-empty output read, print-dev-env's --json (BuildEnvironment's variables and functions)
+  or makeRcScript's code (PATH and XDG_DATA_DIRS kept, the variables Nix ignores left out, escapeShellArgAlways, the
+  outputs' paths rewritten to ./outputs/NAME, structured attributes' .attrs files written to a temporary directory),
+  develop's script (the phase run in the flake's directory, or -c's command, or the interactive prologue), the
+  shell nixpkgs#bashInteractive when the registries give a nixpkgs (else `bash`, with Nix's ignored error), and
+  -i/-k/-u/-s as `nix shell` takes them.  installable.nix takes `dev`: devShells.SYSTEM.default and devShell.SYSTEM
+  first, devShells.SYSTEM. before packages.
+- Two of Nix's builder rules found missing on the way: a structured-attributes derivation's environment is its
+  .attrs files alone (Nix's initEnv puts drv.env in the environment only without them; mlnix added both), and Nix
+  2.35 builds in /nix/var/nix/builds/nix-PID-N (its build-dir default) for a store at /nix/store, which the
+  environment's NIX_BUILD_TOP shows; mlnix does the same there, else a temporary directory.
+- Paid: SortedSet's and SortedMap's row moves (an insert's settle, an erase's rotate and pop) written once each
+  (settleRow, dropRow), which gives SortedMap its erase; CursorLowering's cloneBody was cloneWith with one
+  argument; addToStore and addTextToStore share makeNew (skip a valid path, clear, write, canonicalise, register).
+  The lowered modules' IR is byte-identical with the old CursorLowering.cpp (scratch gaps/p49/lowered-ab.sh).
+- Measured on Kali against Nix 2.35.4: dev-forms 25/25 (from 0/25); every other probe set at its recorded score.
+  On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged, the parse
+  corpus IDENTICAL.  C++ 22,136 -> 22,133.
+
+### Pass 95 (2026-12-03, from `0ebd9e0`): a builder's environment as Nix's (B97); nix-shell measured (B98)
+- Gap analysis after pass 94: of Nix 2.35.4's commands, the legacy `nix-shell` is missing entirely (B98), and it needs
+  a derivation's environment as Nix sets it up, which led to the builder's own: mlnix did not implement passAsFile or
+  exportReferencesGraph at all (a passAsFile attribute reached the builder as a plain variable).  Missed until now
+  because no probe set built a derivation with either attribute; benv-forms.sh does.
+- B97: the builder's environment made as Nix's DesugaredEnv makes it (libstore/build/derivation-env-desugar.cc):
+  passAsFile's variables in files .attr-<nix32 SHA-256 of the name> (NAMEPath), exportReferencesGraph's NAME PATH
+  pairs each a file of the validity registration of PATH's closure, a derivation's outputs' closures with it
+  (computeFSClosure with includeOutputs), the path required in the input closure (Nix's inputPaths, collected now in
+  realise's loop over the inputs).  Nix's three errors in Nix's words; the two that Nix raises while parsing the
+  derivation carry its "… while parsing derivation" frame.  benv-forms 9/10 (0/10 at 0ebd9e0).  Left: B97b, the
+  structured-attributes form, which belongs in the lowered .attrs.json writer.
+- B98: nix-shell probed, not done: scratch gaps/p49/nixshell-forms.sh (28 forms; a fake stdenv whose setup defines
+  runHook and puts the inputs on PATH, a fake <nixpkgs> with runCommand, hello and bashInteractive, a shebang script),
+  Nix's outputs recorded with SHOW=1.  mlnix has no nix-shell, so the set's score is 0 by construction until it exists.
+- Paid: the store flags nix-instantiate, nix-build and nix-store all parse (--dry-run, --add-root, --indirect,
+  --nix-cli) moved into parseCommon, the parser only they use; a string's words (wordsIn) shared by derivationStrict's
+  outputs and the builder's word lists; copyRecursive's unused parameter dropped; readFile's references in one
+  expression.
+- Measured on Kali against Nix 2.35.4: benv-forms 9/10 (from 0/10); every other probe set at its recorded score.  On
+  the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged, the parse corpus
+  IDENTICAL; the composite checks (rows, patricia, minmax, funnel; plain and ASan+UBSan) pass.  C++ 22,133 -> 22,129.
+
+### Pass 96 (2026-12-04, from `ff61a12`): nix-shell (B98)
+- B98 done in lib/Corepkgs/cli.nix (nixShell), dispatched as nix-env is (`__shell`), on Nix's nix-build.cc rules:
+  the arguments (a #! nix-shell script's lines split as Perl's shellwords, -i's interpreter running the script with its
+  arguments), the expression (-p's runCommand over <nixpkgs>, -E, a directory's shell.nix before default.nix, a store
+  derivation itself, a script's paths relative to it) evaluated by `mlnix instantiate --nix-shell`, which gives
+  inNixShell = true to a function whose formals name it (Nix's takesNixShellAttr: the root's for its attribute paths,
+  the value's for its derivations); the inputs built but those --exclude matches; the shell NIX_BUILD_SHELL, else
+  <nixpkgs>'s bashInteractive (built with the inputs), else `bash` with Nix's ignored error; Nix's rc script, the
+  derivation's environment (passAsFile's variables in .attr-N files, structured attributes' .attrs files and their
+  shell code from the builder's own writer), --pure keeping Nix's variables (and --keep's), --run/--command; bash
+  interactive only when stdin and stderr are terminals, as Nix decides.
+- Two primops for it: procIsatty (the interactive test) and storeAttrsFiles (the .attrs files with each output its
+  placeholder, as nix-shell writes them, by the lowered writer the builder uses).  `--nix-shell` is a flag of the
+  parser nix-instantiate and nix-store share: the inNixShell rule, and no --add-root warning (Nix's nix-shell prints
+  none).
+- Paid: nix-instantiate, nix-build, nix-store and nix-hash dispatched as `mlnix X` (one table, not two); the
+  experimental-features flag and the --option setting one handler (the setting's value now split into words, as the
+  flag's was: `--option experimental-features pipe-operators` is unchanged, a word containing it no longer counts);
+  finishOptions' store directory and store root defaults written once each.
+- Measured on Kali against Nix 2.35.4: nixshell-forms 28/28 (0/28 at ff61a12); every other probe set at its recorded
+  score.  On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, the gate's sets unchanged, the parse
+  corpus IDENTICAL, the composite checks pass (plain and ASan+UBSan).  C++ 22,129 -> 22,125.
+
+### Pass 97 (2026-12-04, from `1161848`, commit `39f211d`): exportReferencesGraph in .attrs.json (B97b); nix-hash and nix hash in Nix (B99)
+- Gap analysis after pass 96: the hash programs still had C++ behind them (tools/mlnix.cpp's cmdHash, and readChunks'
+  rawWords wordings), and `nix hash`'s dispatch was a guess: `nix hash` with no sub-command, an unknown word or an
+  unknown flag fell through to nix-hash's behaviour, and the usage hint said nix-hash under `nix hash`.  Nix 2.35.4's own
+  `nix hash` lists 7 sub-commands, of which mlnix has 2: the other 5 (convert, to-base16/32/64/sri) are B100, open.
+- B97b: the structured-attributes form of exportReferencesGraph (Nix's derivationOptionsFromStructuredAttrs and
+  pathInfoToJSON).  The lowered writer has a graph mode (nx_sa_graph) that reads the member: absent, nothing; not an
+  object, 3 (the bridge warns Nix's warning and ignores it); an object whose values are strings or nested arrays of them
+  (Nix's flatten), each (name, path) pair to the bridge; anything else, 4 (the bridge's error, in Nix's words, with the
+  "while parsing derivation" frame).  The bridge then makes each name's array of path infos ({ca}, closureSize,
+  narHash, narSize, path, references, valid) and splices it into the root object's text, so the writer sorts it and it
+  replaces a member of that name, as Nix's json[key] does.
+- B99: cmdHash gone.  nix-hash and `nix hash path|file` are cli.nix's nixHash (the prior session's work, finished
+  here); `nix hash`'s dispatch answers Nix's words for no sub-command (its list), an unknown word and an unknown flag;
+  the usage hint names the program invoked; `mlnix hash` is the nix CLI's hash (it was a C++ command, and would have
+  become "unknown command" silently).  readChunks' rawWords went with cmdHash, its wordings now coming from cli.nix.
+- Missed until now, and why: hash-new.sh tested only the forms that existed (`path`, `file`), not Nix's sub-command
+  list, so the 5 missing sub-commands and the bare dispatch were invisible; and it called Nix by store path, whose
+  usage hint prints that path, so the hint's program name could never compare equal (the skill's rule: call Nix by its
+  name on PATH).  It now does, and the set has the bare-word and flag forms (14/14).
+- Measured on Kali against Nix 2.35.4, all 29 probe scripts: benv-forms 15/16 (9/10 at 1161848; the one left is Nix's
+  warning count: it warns on every parse of the .drv, 3 times for one nix-build, mlnix once), hash-forms 57/58 (52/53;
+  --version's "(mlnix)", by design), hash-new 14/14 (12/13), and every other set at its recorded score: build 28/29,
+  cli 72/72, copy 14/15, dev 25/25, drvshow 8/8, edit 25/25, env 51/51, env2 25/25, flake 29/29, gc-ab2 3/3, gc-keep
+  4/4, import-drv 13/13, key 22/22, misc 38/39, misc2 14/14, nar 47/47, neweval 58/59, nixshell 28/28, nstore 40/40,
+  profile 33/33, registry 22/22, search 25/26, shell 56/56, sigs 19/19, store 37/37, version 10/10.
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27, native-check
+  125/16/0, every archived probe set unchanged, the parse corpus IDENTICAL.  C++ 22,125 -> 22,124.
+
+### Pass 98 (2026-12-04, from `d7cac6d`, commit `0903ac3`): nix hash convert and to-base* (B100)
+- Gap analysis after pass 97: B100 was the only open hash row.  The rest of Nix's command list is unchanged:
+  `nix repl`, `nix config`, `nix bundle`, `nix help`, `nix upgrade-nix` (and `nix daemon`, `nix-copy-closure`,
+  `nix-channel`) are still missing from cli.nix's dispatch.
+- B100: cli.nix's hashConvert and hashToBase, from Nix 2.35.4's src/nix/hash.cc (CmdHashConvert, CmdToBase) and
+  libutil/hash.cc (parseAnyHelper).  A hash's type is its prefix (`sha256:...` or `sha256-...`) or
+  --hash-algo/--type; its format SRI after a '-', else the encoding its length names (base16, nix32, base64); the
+  no-type, type-mismatch and wrong-length errors in Nix's words, --from's format check, base32's deprecation
+  warning as the flag is read, --to's default SRI, CmdToBase's warning.  The conversion is builtins.convertHash.
+- Also: __say wrote stderr before stdout, and stdout was flushed only at exit, so a command that printed some
+  hashes and then failed on a later one showed the error first in a merged stream; Nix prints each result as it
+  goes.  __say now writes stdout (flushed) before stderr; hash-new.sh's `to-base16 SRI HEX` form measures it.
+- Missed until now, and why: hash-new.sh tested only `path|file`, so the 5 sub-commands, their flags and their
+  errors were never exercised; and every form had at most one output, so a partial result's stream order could
+  not show.
+- Measured on Kali against Nix 2.35.4, all 30 probe scripts: hash-new 61/61 (14/14 at 18f5f92), and every other
+  set at its recorded score: benv 15/16, build 28/29, cli 72/72, copy 14/15, dev 25/25, drvshow 8/8, edit 25/25,
+  env 51/51, env2 25/25, flake 29/29, gc-ab2 3/3, gc-keep 4/4, hash 57/58, import-drv 13/13, key 22/22,
+  misc 38/39, misc2 14/14, nar 47/47, neweval 58/59, nixshell 28/28, nstore 40/40, profile 33/33, registry 22/22,
+  search 25/26, shell 56/56, sigs 19/19, store 37/37, version 10/10.
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27,
+  native-check 125/16/0, every archived probe set unchanged (p15 1, p38lex 2, p42ops 26, p43print 1-2), the parse
+  corpus IDENTICAL.  C++ 22,124 -> 22,124.
+- Next: `nix repl` (the first of the remaining commands).  `nix config show` cannot be compared byte for byte
+  (its values embed the reference Nix's own store paths, e.g. build-hook), and `nix upgrade-nix` needs the
+  network, so repl is the next gap; a probe with piped input measures it.
+
+### Pass 99 (2026-12-04, from `60bde0e`, commit `edf2525`): nix hash path --mode (B101)
+- Gap analysis after pass 98: Nix's CmdHashBase also carries `--mode` (flat, nar, git), and the new CLI has no
+  `--flat` (that is the legacy nix-hash's flag).  mlnix had them the wrong way round: `--flat` accepted under
+  `nix hash path|file`, `--mode` refused.
+- B101: on `nix hash path`, --mode flat sets the flat ingestion, nar clears it, git prints the disabled
+  experimental feature's error, an unknown method Nix's "Unknown file ingestion method ..." and a missing
+  argument the flag's; --mode anywhere else, and --flat outside nix-hash, are "unrecognised flag".
+- Missed until now, and why: the hash sets used only the output-format flags; --flat was exercised only through
+  hash-forms, the legacy program, where it is legal.
+- Measured on Kali against Nix 2.35.4, all 30 probe scripts: hash-new 72/72 (61 at 0903ac3), hash-forms 57/58,
+  and every other set at its recorded score: benv 15/16, build 28/29, cli 72/72, copy 14/15, dev 25/25,
+  drvshow 8/8, edit 25/25, env 51/51, env2 25/25, flake 29/29, gc-ab2 3/3, gc-keep 4/4, import-drv 13/13,
+  key 22/22, misc 38/39, misc2 14/14, nar 47/47, neweval 58/59, nixshell 28/28, nstore 40/40, profile 33/33,
+  registry 22/22, search 25/26, shell 56/56, sigs 19/19, store 37/37, version 10/10.
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27,
+  native-check 125/16/0, every archived probe set unchanged, the parse corpus IDENTICAL.  C++ 22,124 -> 22,124.
+
+### Pass 100 (2026-12-04, from `556d567`, commit `c762a6b`): nix repl (B102)
+- Gap analysis after pass 99: the `nix` command list against Nix's src/nix directory left `repl`, `config`, `bundle`,
+  `help`, `upgrade-nix` (and `daemon`); `nix repl` is the one a probe can measure offline.
+- B102: `nix repl` is cli.nix's (the C++ front end enters cli.nix only when argv[0] is `nix`, so a probe calls it
+  through a symlink named nix, as the store probes do).  Values print as Nix's libexpr/print.cc prints them (colours
+  always on, depth 1 at the prompt, full after :p, pretty-printed collections, «repeated»), on stdout; the header,
+  notices and errors go to stderr; each processed line ends with the mainLoop newline; :?, :t, :p, :a, :l, :ll, :r,
+  :te, :q are Nix's; a line that does not parse yet is read on; `-f FILE` and `--expr EXPR` load a starting scope.
+- The printer is a corepkg of its own, lib/Corepkgs/repl-print.nix (`<nix/repl-print.nix>`), because the child that
+  checks a line imports it too: mlnix's tryEval does not catch every error Nix's REPL catches (an arithmetic type
+  error escapes it in both Nix and mlnix), so a line is evaluated in a child with the very printer before it runs
+  in-process, and an error ends that child, not the session.
+- A bound line is a layer of the scope: `let __lN = { <piece> }; in let x = __lN.x; in ...`, so `y = x + 1` sees x
+  while `x = x + 1` still sees the old x (Nix's addVarToScope: a thunk reads the slots that existed when it was
+  parsed), and the innermost binding wins in the re-exported set.
+- Fixed while verifying the first cut (it scored 82/94 of the corpus, which is 87/97 now):
+  - trim removed one whitespace character per kind, so `  :q` was read as an expression: it strips repeatedly now.
+  - the line files sat under a mktemp directory, so `./foo` resolved against it and printed there: they are written
+    in the working directory (in the temp dir only when it is not writable) under a session-unique prefix, removed
+    at the end, so relative paths resolve as they do in Nix's «string» parse.
+  - `:l ./missing.nix` lost the header and exited 1, and `:l` of a file that does not parse killed the session
+    (mlnix's tryEval does not catch a parse error): the path is normalized (`/./` collapsed, as canonPath does), a
+    missing path is Nix's message, and a child `instantiate --parse` checks the file before the import.
+  - an error in a line that uses a bound name said "undefined variable": the message child now evaluates the scope
+    chain followed by the line, so `x + "a"` gives Nix's "cannot add a string to an integer".
+  - a binding line was evaluated eagerly (a printer pass forces one level), so `x = throw "t"` was rejected: a
+    binding is only parsed now, as Nix adds it as a thunk.
+- Limits, by design or not: value identity is not visible to Nix code, so «repeated» compares by equality (two
+  equal but distinct sets print as repeats where Nix prints both); :ll lists names sorted, while Nix prints its
+  symbol table's order (source order, for a loaded file); error positions count the scope chain's lines above the
+  line (Nix numbers from 1), and a bound value's error shows the chain's frames; :b, :bl, :i, :u, :sh, :doc, :log
+  and :e are not implemented ("unknown command"), while Nix reads a missing argument from the next line and then
+  builds, shells or edits; a flake installable is refused ("not supported yet"); an interactive tty session
+  (readline, the prompt) is not reproduced - piped input is; `nix repl --help` is "unrecognised flag", as
+  `nix eval --help` already was.
+- Measured on Kali against Nix 2.35.4:
+  - repl-corpus (gaps/p49/repl-corpus.sh, 97 piped sessions; each form's stdout, stderr and exit code compared in
+    the same fixture directory): 87/97.  The 10 differences are the limits above: 2 error line numbers, :b :i
+    :doc :log :e, 2 «repeated», 1 :ll order.
+  - the other probe sets at their recorded scores except copy 13/15, dev 24/25, edit 24/25, nstore 39/40 and shell
+    55/56 (hash-new 72/72, gc-keep 4/4): the pass-99 build p99a gives the same five numbers in this sweep
+    environment (Kali-side, one set at a time), so they are the environment's, not this pass's; the recorded
+    14/15, 25/25, 25/25, 40/40 and 56/56 were measured another way.  benv 15/16, build 28/29, cli 72/72,
+    drvshow 8/8, env 51/51, env2 25/25, flake 29/29, gc-ab2 3/3, hash 57/58, import-drv 13/13, key 22/22,
+    misc 38/39, misc2 14/14, nar 47/47, neweval 58/59, nixshell 28/28, profile 33/33, registry 22/22,
+    search 25/26, sigs 19/19, store 37/37, version 10/10.
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27,
+  native-check 125/16/0, every archived probe set unchanged (p15 1, p38lex 2, p42ops 26, p43print 1-2), the parse
+  corpus IDENTICAL.  C++ 22,124 -> 22,124 (the REPL is Nix).
+- Next: `nix config` (show is a table of settings; a byte comparison needs the reference's own values masked),
+  then `nix bundle`, `nix help`.
+
+### Pass 101 (2026-12-04, from `c61bf90`, commit `141f74d`): nix config show (B103)
+- Gap analysis after pass 100: of Nix's src/nix commands, `config` is the next a probe can measure offline, and mlnix
+  read no nix.conf at all (only a few NIX_* variables, in C++), so a user's settings were ignored, not just unshown.
+- B103: `nix config show [NAME]` is cli.nix's (configCommand/configShow) over lib/Corepkgs/config.nix, a corepkg like
+  repl-print.nix: Nix's sources in its order (the system nix.conf, the XDG/user files reversed, NIX_CONFIG), its line
+  syntax (comments, `name = value`, `include`/`!include`, `extra-nix-path`), its value types (bool true/yes/1,
+  unsigned 32-bit, lint levels) and their errors, its unknown-setting warning (Nix 2.35.4's 133 names are known even
+  where mlnix has nothing behind them) and the `name = value` listing (sorted, one trailing blank line).
+- The settings reach the command: withSettings puts the overridden settings' flags after the sub-command's name
+  (tools/mlnix.cpp's parseCommon) at runSelf and the direct eval, build, derivation show and store calls, so a nix.conf
+  changes the evaluator's behavior: max-call-depth, show-trace, system, nix-path and cores were each compared through a
+  command's output.
+- Found and fixed while verifying: a trailing newline's empty token was a syntax error; split's separator entries
+  ([ ] for "a:b") were kept as paths; `~` is not expanded in an include path (Nix takes it as a directory name); Nix
+  settings mlnix has nothing behind (sandbox, substituters...) warned as unknown, which broke every probe set that
+  puts them in NIX_CONFIG.
+- Limits: pure-eval shows false (B104: Nix's nix CLI is pure by default); the full listing is 14 lines against Nix's
+  133; `--json` is refused and `config check` is not a command; the settings flags cli.nix's own parser drops or
+  rejects do not reach the settings (B105); Nix gates the command behind the nix-command experimental feature, mlnix
+  has all features always on.  A pitfall for the next worker: a statement whose parenthesized argument list breaks
+  across lines with a string on the next one can end the statement scanner elsewhere ("internal error: the scan ends
+  this statement elsewhere", cli.nix:2054 as first written); on one line it parses.
+- Measured on Kali against Nix 2.35.4: config-forms 66/67 (only pure-eval differs); the whole sweep at its recorded
+  scores (repl-corpus 87/97, hash-new 72/72, cli 72/72, ...), with copy 13/15, dev 24/25, edit 24/25, nstore 39/40 and
+  shell 55/56 the five the sweep environment gives pass 99's build too (pass 100's record).
+- On the Mac: the language suite exact 488/488 both schedules, mlir 72/0, prims 131/131, fixbugs 27/27, native-check
+  125/16/0, every archived probe set unchanged, the parse corpus IDENTICAL.  C++ 22,124 -> 22,124 (the work is Nix).
+- Next: B104 (the nix CLI's pure-eval default), B105 (settings as global flags), then `nix bundle`, `nix help`.

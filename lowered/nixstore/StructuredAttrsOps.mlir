@@ -43,6 +43,8 @@
 // the n bytes of .attrs.json (0) or .attrs.sh (1)
 func.func private @nixsa_room(!llvm.ptr, i64) -> !llvm.ptr
 func.func private @nixsa_out(!llvm.ptr, i64, i64) -> !llvm.ptr
+// graph mode: each exportReferencesGraph (name, path) as two windows (ptr bits, length)
+func.func private @nixsa_graph(!llvm.ptr, i64, i64, i64, i64)
 // JsonRead.mlir: the bytes of the string whose quotes are at from and to, its escapes read
 func.func private @nixev_json_decode(!llvm.ptr, i64, i64, !llvm.ptr, i64) -> i64
 func.func private @strtod(!llvm.ptr, !llvm.ptr) -> f64
@@ -59,6 +61,7 @@ memref.global "private" constant @sa_shesc_len : memref<256xi8> = dense<"0x01010
 memref.global "private" constant @sa_cls : memref<256xi8> = dense<"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002020202020202020202000000000000000101010101010101010101010101010101010101010101010101000000000100010101010101010101010101010101010101010101010101010100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000">
 memref.global "private" constant @sa_minus : memref<1xi8> = dense<"0x2d">
 memref.global "private" constant @sa_outputs : memref<7xi8> = dense<"0x6f757470757473">
+memref.global "private" constant @sa_erg : memref<21xi8> = dense<"0x6578706f72745265666572656e6365734772617068">
 memref.global "private" constant @sa_pow10 : memref<11xi64> = dense<[1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000]>
 
 // the descriptor of n bytes at p (a struct, not a memref: returning it allocates nothing and clones nothing); any
@@ -1092,12 +1095,131 @@ func.func private @nx_sa_sh(%ctx: !llvm.ptr, %nkind: memref<?xi64>, %nptr: memre
 }
 
 // ---- the entry: 0 the two files written (through nixsa_out), 1 __json is not JSON, 2 it is not an object.
+// ---- exportReferencesGraph, structured (Nix's derivationOptionsFromStructuredAttrs): the root's member of that name,
+// an object whose every member is a string or an array of them, nested (Nix's flatten): each (name, path) to the
+// bridge's nixsa_graph.  0; 3 when the member is no object (Nix warns and ignores it); 4 when a value is neither (Nix's
+// error).  The values are walked with a stack of nodes (a tree: no node is pushed twice).
+func.func private @nx_sa_graph(%ctx: !llvm.ptr, %nodes: i64, %nkind: memref<?xi64>, %nptr: memref<?xi64>,
+                               %nlen: memref<?xi64>, %nfirst: memref<?xi64>, %ncnt: memref<?xi64>, %mkp: memref<?xi64>,
+                               %mkl: memref<?xi64>, %mval: memref<?xi64>) -> i32 {
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %c4 = arith.constant 4 : i64
+  %c5 = arith.constant 5 : i64
+  %c6 = arith.constant 6 : i64
+  %c21 = arith.constant 21 : i64
+  %cm1 = arith.constant -1 : i64
+  %ok = arith.constant 0 : i32
+  %notobj = arith.constant 3 : i32
+  %neither = arith.constant 4 : i32
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %eg = memref.get_global @sa_erg : memref<21xi8>
+  %ea = memref.extract_aligned_pointer_as_index %eg : memref<21xi8> -> index
+  %ew = arith.index_cast %ea : index to i64
+  %ep = llvm.inttoptr %ew : i64 to !llvm.ptr
+  %ed = func.call @nx_sa_desc8(%ep, %c21) : (!llvm.ptr, i64) -> !d
+  %em = builtin.unrealized_conversion_cast %ed : !d to !m8
+  %es = builtin.unrealized_conversion_cast %em : !m8 to !s8
+  %f0 = memref.load %nfirst[%z] : memref<?xi64>
+  %n0 = memref.load %ncnt[%z] : memref<?xi64>
+  %f0i = arith.index_cast %f0 : i64 to index
+  %e0 = arith.addi %f0, %n0 : i64
+  %e0i = arith.index_cast %e0 : i64 to index
+  // the member's value node, or -1
+  %g = scf.for %m = %f0i to %e0i step %one iter_args(%found = %cm1) -> (i64) {
+    %kp = memref.load %mkp[%m] : memref<?xi64>
+    %kl = memref.load %mkl[%m] : memref<?xi64>
+    %kpp = llvm.inttoptr %kp : i64 to !llvm.ptr
+    %kd = func.call @nx_sa_desc8(%kpp, %kl) : (!llvm.ptr, i64) -> !d
+    %km = builtin.unrealized_conversion_cast %kd : !d to !m8
+    %ks = builtin.unrealized_conversion_cast %km : !m8 to !s8
+    %cmp = trikeshed.compare %ks, %es unsigned : !s8, !s8
+    %hit = arith.cmpi eq, %cmp, %ok : i32
+    %v = memref.load %mval[%m] : memref<?xi64>
+    %f2 = arith.select %hit, %v, %found : i64
+    scf.yield %f2 : i64
+  }
+  %absent = arith.cmpi slt, %g, %c0 : i64
+  %r = scf.if %absent -> (i32) {
+    scf.yield %ok : i32
+  } else {
+    %gi = arith.index_cast %g : i64 to index
+    %gk = memref.load %nkind[%gi] : memref<?xi64>
+    %isobj = arith.cmpi eq, %gk, %c6 : i64
+    %r2 = scf.if %isobj -> (i32) {
+      %gf = memref.load %nfirst[%gi] : memref<?xi64>
+      %gn = memref.load %ncnt[%gi] : memref<?xi64>
+      %gfi = arith.index_cast %gf : i64 to index
+      %ge = arith.addi %gf, %gn : i64
+      %gei = arith.index_cast %ge : i64 to index
+      %ni = arith.index_cast %nodes : i64 to index
+      %stack = memref.alloc(%ni) : memref<?xi64>
+      %st = scf.for %m = %gfi to %gei step %one iter_args(%acc = %ok) -> (i32) {
+        %kp = memref.load %mkp[%m] : memref<?xi64>
+        %kl = memref.load %mkl[%m] : memref<?xi64>
+        %v = memref.load %mval[%m] : memref<?xi64>
+        memref.store %v, %stack[%z] : memref<?xi64>
+        // pop until empty: a string to the bridge, an array's elements pushed, anything else the error
+        %res:2 = scf.while (%sp = %c1, %bad = %acc) : (i64, i32) -> (i64, i32) {
+          %more = arith.cmpi sgt, %sp, %c0 : i64
+          %good = arith.cmpi eq, %bad, %ok : i32
+          %go = arith.andi %more, %good : i1
+          scf.condition(%go) %sp, %bad : i64, i32
+        } do {
+        ^bb0(%sp1: i64, %bad1: i32):
+          %top = arith.subi %sp1, %c1 : i64
+          %topi = arith.index_cast %top : i64 to index
+          %x = memref.load %stack[%topi] : memref<?xi64>
+          %xi = arith.index_cast %x : i64 to index
+          %xk = memref.load %nkind[%xi] : memref<?xi64>
+          %isstr = arith.cmpi eq, %xk, %c4 : i64
+          %isarr = arith.cmpi eq, %xk, %c5 : i64
+          %out:2 = scf.if %isstr -> (i64, i32) {
+            %xp = memref.load %nptr[%xi] : memref<?xi64>
+            %xl = memref.load %nlen[%xi] : memref<?xi64>
+            func.call @nixsa_graph(%ctx, %kp, %kl, %xp, %xl) : (!llvm.ptr, i64, i64, i64, i64) -> ()
+            scf.yield %top, %ok : i64, i32
+          } else {
+            %o2:2 = scf.if %isarr -> (i64, i32) {
+              %af = memref.load %nfirst[%xi] : memref<?xi64>
+              %an = memref.load %ncnt[%xi] : memref<?xi64>
+              %afi = arith.index_cast %af : i64 to index
+              %ani = arith.index_cast %an : i64 to index
+              %top2 = scf.for %k = %z to %ani step %one iter_args(%s = %top) -> (i64) {
+                %ka = arith.addi %afi, %k : index
+                %ev = memref.load %mval[%ka] : memref<?xi64>
+                %si = arith.index_cast %s : i64 to index
+                memref.store %ev, %stack[%si] : memref<?xi64>
+                %s2 = arith.addi %s, %c1 : i64
+                scf.yield %s2 : i64
+              }
+              scf.yield %top2, %ok : i64, i32
+            } else {
+              scf.yield %top, %neither : i64, i32
+            }
+            scf.yield %o2#0, %o2#1 : i64, i32
+          }
+          scf.yield %out#0, %out#1 : i64, i32
+        }
+        scf.yield %res#1 : i32
+      }
+      scf.yield %st : i32
+    } else {
+      scf.yield %notobj : i32
+    }
+    scf.yield %r2 : i32
+  }
+  return %r : i32
+}
+
 // rec is confix.checked's record (`end` set: the store's reading); outs the outputs' SortedMap rows (name, path),
 // rws the rewrites' (placeholder, path), both read in place (nx_sa_row).  The index is this function's lane: filled by
 // confix.checked, read here, gone when it returns.
 func.func @nixstore_ts_sattrs(%ctx: !llvm.ptr, %rec: !llvm.ptr, %outs: !llvm.ptr, %nout: i64, %rws: !llvm.ptr,
-                              %nrw: i64) -> i32 {
+                              %nrw: i64, %mode: i64) -> i32 {
   %index = trikeshed.lane : !rows
+  %c0m = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
   %c2 = arith.constant 2 : i64
   %c11 = arith.constant 11 : i64
@@ -1158,32 +1280,42 @@ func.func @nixstore_ts_sattrs(%ctx: !llvm.ptr, %rec: !llvm.ptr, %outs: !llvm.ptr
       func.call @nx_sa_members(%kids, %kid, %outs, %nout, %nkind, %nptr, %nlen, %nfirst, %ncnt, %mkp, %mkl, %mval)
         : (!pieces, !s32, !llvm.ptr, i64, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
            memref<?xi64>, memref<?xi64>, memref<?xi64>) -> ()
-      func.call @nx_sa_rewrite(%ctx, %rows, %rws, %nrw, %nkind, %nptr, %nlen)
-        : (!llvm.ptr, i64, !llvm.ptr, i64, memref<?xi64>, memref<?xi64>, memref<?xi64>) -> ()
-      func.call @nx_sa_numbers(%nodes, %nkind, %nptr, %nsimple, %dec, %declen)
-        : (i64, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi8>, memref<?xi64>) -> ()
-      %ne2 = arith.muli %nodes, %c2 : i64
-      %nei = arith.index_cast %ne2 : i64 to index
-      %evn = memref.alloc(%nei) : memref<?xi64>
-      %evm = memref.alloc(%nei) : memref<?xi64>
-      %evt = memref.alloc(%nei) : memref<?xi64>
-      %evc = memref.alloc(%nei) : memref<?xi64>
-      %ne = func.call @nx_sa_walk(%nodes, %nkind, %nfirst, %ncnt, %mval, %evn, %evm, %evt, %evc)
-        : (i64, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
-           memref<?xi64>, memref<?xi64>) -> i64
-      func.call @nx_sa_json(%ctx, %ne, %nkind, %nptr, %nlen, %mkp, %mkl, %evn, %evm, %evt, %evc)
-        : (!llvm.ptr, i64, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
-           memref<?xi64>, memref<?xi64>, memref<?xi64>) -> ()
-      %rc = memref.load %ncnt[%z] : memref<?xi64>
-      %rci = arith.index_cast %rc : i64 to index
-      %shk = memref.alloc(%rci) : memref<?xi64>
-      func.call @nx_sa_shkinds(%nkind, %nfirst, %ncnt, %mkp, %mkl, %mval, %nsimple, %shk)
-        : (memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
-           memref<?xi64>) -> ()
-      func.call @nx_sa_sh(%ctx, %nkind, %nptr, %nlen, %nfirst, %ncnt, %mkp, %mkl, %mval, %dec, %declen, %shk)
-        : (!llvm.ptr, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
-           memref<?xi64>, memref<?xi64>, memref<?xi8>, memref<?xi64>, memref<?xi64>) -> ()
-      scf.yield %ok : i32
+      // mode 1: exportReferencesGraph's (name, path) pairs to the bridge, nothing written
+      %graph = arith.cmpi ne, %mode, %c0m : i64
+      %r3 = scf.if %graph -> (i32) {
+        %gs = func.call @nx_sa_graph(%ctx, %nodes, %nkind, %nptr, %nlen, %nfirst, %ncnt, %mkp, %mkl, %mval)
+          : (!llvm.ptr, i64, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
+             memref<?xi64>, memref<?xi64>) -> i32
+        scf.yield %gs : i32
+      } else {
+        func.call @nx_sa_rewrite(%ctx, %rows, %rws, %nrw, %nkind, %nptr, %nlen)
+          : (!llvm.ptr, i64, !llvm.ptr, i64, memref<?xi64>, memref<?xi64>, memref<?xi64>) -> ()
+        func.call @nx_sa_numbers(%nodes, %nkind, %nptr, %nsimple, %dec, %declen)
+          : (i64, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi8>, memref<?xi64>) -> ()
+        %ne2 = arith.muli %nodes, %c2 : i64
+        %nei = arith.index_cast %ne2 : i64 to index
+        %evn = memref.alloc(%nei) : memref<?xi64>
+        %evm = memref.alloc(%nei) : memref<?xi64>
+        %evt = memref.alloc(%nei) : memref<?xi64>
+        %evc = memref.alloc(%nei) : memref<?xi64>
+        %ne = func.call @nx_sa_walk(%nodes, %nkind, %nfirst, %ncnt, %mval, %evn, %evm, %evt, %evc)
+          : (i64, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
+             memref<?xi64>, memref<?xi64>) -> i64
+        func.call @nx_sa_json(%ctx, %ne, %nkind, %nptr, %nlen, %mkp, %mkl, %evn, %evm, %evt, %evc)
+          : (!llvm.ptr, i64, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
+             memref<?xi64>, memref<?xi64>, memref<?xi64>) -> ()
+        %rc = memref.load %ncnt[%z] : memref<?xi64>
+        %rci = arith.index_cast %rc : i64 to index
+        %shk = memref.alloc(%rci) : memref<?xi64>
+        func.call @nx_sa_shkinds(%nkind, %nfirst, %ncnt, %mkp, %mkl, %mval, %nsimple, %shk)
+          : (memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
+             memref<?xi64>) -> ()
+        func.call @nx_sa_sh(%ctx, %nkind, %nptr, %nlen, %nfirst, %ncnt, %mkp, %mkl, %mval, %dec, %declen, %shk)
+          : (!llvm.ptr, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>, memref<?xi64>,
+             memref<?xi64>, memref<?xi64>, memref<?xi8>, memref<?xi64>, memref<?xi64>) -> ()
+        scf.yield %ok : i32
+      }
+      scf.yield %r3 : i32
     } else {
       scf.yield %notobj : i32
     }
