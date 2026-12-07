@@ -1,13 +1,12 @@
-# Benchmark: all of sumo-nix/sumo.full in memory: every file parsed by kif.nix, then sumo.nix's ontology over all the forms,
+# Benchmark: the pinned upstream SUMO selection in memory: parse with kif.nix, then build sumo.nix's ontology,
 # forced: every class's ancestors, every thing's classes, every relation's domains.
 { root ? /home/jim/work/sumo-nix, n ? null }:
 let
-  inherit (builtins) filter isString split substring elemAt length foldl' genList attrNames attrValues concatMap;
+  inherit (builtins) elemAt length foldl' genList attrNames attrValues concatMap;
   kif = import (root + "/kif.nix");
-  lines = filter (l: isString l && l != "" && substring 0 1 l != "#") (split "\n" (builtins.readFile (root + "/sumo.full/PINS")));
-  all = map (l: elemAt (filter isString (split " +" l)) 1) lines;
+  all = (import (root + "/pins.nix")).corpusPaths;
   files = if n == null then all else genList (elemAt all) n;
-  forms = concatMap (f: kif.parse (builtins.readFile (root + "/sumo.full/${f}"))) files;
+  forms = concatMap (f: kif.parse (builtins.readFile f)) files;
   o = import (root + "/sumo.nix") { inherit forms; };
   sum = foldl' (a: b: a + b) 0;
 in {
