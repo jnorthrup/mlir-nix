@@ -1,21 +1,5 @@
 {
   "nodes": {
-    "kif": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796509709,
-        "narHash": "sha256-tuSV1kE4jnAI1DHcxR6x1R6sa5Sti9BZkhFWcmn8TgY=",
-        "owner": "jnorthrup",
-        "repo": "sumo-nix",
-        "rev": "8abeeea7aa2e5caf955db742f3fefbd6a342445c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "jnorthrup",
-        "repo": "sumo-nix",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1792488032,
@@ -34,7 +18,6 @@
     },
     "root": {
       "inputs": {
-        "kif": "kif",
         "nixpkgs": "nixpkgs"
       }
     }

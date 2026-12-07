@@ -107,7 +107,7 @@ struct Options {
   bool fromArgs = false, readStdin = false, evalOnly = false, parseOnly = false, strict = false;
   bool json = false, xml = false, raw = false, location = true, findFile = false;
   bool readWrite = false, readOnly = false, dryRun = false, noOutLink = false, printOutPaths = false;
-  bool emitMLIR = false, noOpt = false, nixShell = false; // nixShell: nix-shell's evaluation (cli.nix's), as nix-build.cc's
+  bool emitMLIR = false, noOpt = false, nixShell = false, recursive = false; // nixShell: the legacy nix-shell evaluator
   composite::Text outLink = "result", addRoot, apply; // apply: --apply's function, called on the result (nix eval's)
   EvalSettings eval;
   nixstore::StoreSettings store;
@@ -154,7 +154,7 @@ void applyRecs(Options &o, CmdState &c, const int64_t *r, int n, std::string_vie
                          &o.noOpt, &o.eval.showTrace, &o.eval.traceVerbose, &o.eval.abortOnWarn, &o.eval.pureEval,
                          &o.eval.restrictEval, &o.eval.pipeOperators, &o.store.keepFailed, &o.store.dummy,
                          &o.storeDirSet, &o.storeRootSet, &nixev::tomlTimestamps,
-                         &o.nixShell, &o.store.quietBuilds, &o.store.quietMissing, &o.printOutPaths};
+                         &o.nixShell, &o.store.quietBuilds, &o.store.quietMissing, &o.printOutPaths, &o.recursive};
   composite::Text *const texts[] = {&o.outLink, &o.addRoot, &o.eval.currentSystem, &o.store.storeDir, &o.store.realRoot, &o.apply};
   nixfe::Lint *const lints[] = {&o.eval.lintAbsolutePaths, &o.eval.lintShortPaths, &o.eval.lintUrls};
   composite::MutableSeries<composite::Text> *const lists[] = {&o.files, &o.attrPaths, &o.includes};
@@ -177,7 +177,7 @@ void applyRecs(Options &o, CmdState &c, const int64_t *r, int n, std::string_vie
     case OS_MAXDEPTH: o.eval.maxCallDepth = toUnsigned(w(r, 2)); break;
     case OS_CORES: o.store.cores = toUnsigned(w(r, 2)); break;
     case OS_STOREOP: c.op = storeOps[r[1]]; break;
-    case OS_QFLAG: c.q |= uint64_t(r[1]); break;
+    case OS_QFLAG: c.q = r[1] == OQ_INCLOUT ? c.q | OQ_INCLOUT : (c.q & OQ_INCLOUT) | uint64_t(r[1]); break;
     case OS_GCPRINT: c.gcPrint = int(r[1]); break;
     }
   }
@@ -598,8 +598,11 @@ int cmdStore(int argc, char **argv, int start) {
       if (c.args.empty()) usage("--add-fixed requires an algorithm");
       auto algo = nixstore::parseHashAlgo(c.args[0]);
       if (!algo) usage(composite::cat("unknown hash algorithm '", c.args[0], "'"));
-      for (size_t i = 1; i < c.args.size(); i++)
-        lineToStdout(store.addToStore(nixstore::baseNameOf(absPath(c.args[i])), absPath(c.args[i]), nixstore::FileIngestionMethod::Flat, *algo));
+      auto method = o.recursive ? nixstore::FileIngestionMethod::NixArchive : nixstore::FileIngestionMethod::Flat;
+      for (size_t i = 1; i < c.args.size(); i++) {
+        auto src = absPath(c.args[i]);
+        lineToStdout(store.addToStore(nixstore::baseNameOf(src), src, method, *algo));
+      }
     } else if (c.op == "--realise") { // Nix's: what will be built, the builds, the warning, then each path's outputs
       composite::MutableSeries<composite::Text> paths, drvPaths;
       for (auto &a : c.args) paths.append(toStore(a));

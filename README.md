@@ -243,7 +243,7 @@ frames at their return. The research counters it carried until 18 November, with
     python3 scripts/native-check.py              # test/native through the LLVM arm (needs nix-truffle): the same as mlnix, or refused
     python3 scripts/fixbugs-check.py             # test/fixbugs: the 2026-11-25 fixes, each against Nix's answer (2.28.4)
     python3 scripts/kif-check.py --ref $(which nix) --nixpkgs PATH  # the kif unit: a pure-Nix KIF reasoner's 27 cases, mlnix against Nix
-    nix build .#checks.x86_64-linux.kif          # the same, in the sandbox, against the reasoner pinned in flake.lock
+    nix build .#checks.x86_64-linux.kif          # the same, in the sandbox, against the reasoner pinned in flake.nix
     python3 scripts/confix-corpus.py build/bin/mlnix-parse test/confix  # the Confix scan and the lexer agree on test/confix
     make -C utils/mlnixci check NIXPKGS_LIB=...  # mlnixci's compiled query against the counted one, then its end-to-end test
 

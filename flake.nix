@@ -3,16 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    # The kif unit: the eval suite of the KIF reasoner written in pure Nix, run by mlnix (checks.kif, scripts/kif-check.py).
-    # Its source only: the reasoner's own flake (packages, NixOS modules) is not evaluated here.
-    kif = {
-      url = "github:jnorthrup/sumo-nix";
-      flake = false;
-    };
   };
 
   # The package is default.nix's derivation, so `nix build` and `nix-build` make the same mlnix.
-  outputs = { self, nixpkgs, kif }: {
+  outputs = { self, nixpkgs }: {
     formatter = builtins.mapAttrs (system: pkgs: pkgs.nixfmt-tree) nixpkgs.legacyPackages;
 
     packages = builtins.mapAttrs (system: pkgs: {
@@ -23,8 +17,15 @@
     # nixpkgs' Nix in exit status, stdout and stderr (scripts/kif-check.py says how they are compared). The reasoner's
     # ontology directory is Git LFS, which the input's tarball holds as pointers, so the two files its pins.nix pins are
     # put in place by their SHA-256; with them there, nothing is fetched during the check.
+    # Fetch the reasoner only when building this check; ordinary package builds
+    # must not need access to its separate GitHub repository.
     checks = builtins.mapAttrs (system: pkgs:
       let
+        kif = pkgs.fetchzip {
+          url = "https://codeload.github.com/jnorthrup/sumo-nix/tar.gz/8abeeea7aa2e5caf955db742f3fefbd6a342445c";
+          extension = "tar.gz";
+          hash = "sha256-tuSV1kE4jnAI1DHcxR6x1R6sa5Sti9BZkhFWcmn8TgY=";
+        };
         pin = name: sha256: pkgs.fetchurl {
           url = "https://raw.githubusercontent.com/ontologyportal/sumo/25bb366fdffd8769e741d2e22f215c2785bddce1/${name}";
           inherit sha256;
