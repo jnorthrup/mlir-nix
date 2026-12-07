@@ -7,6 +7,8 @@ evaluates that IR on demand. It is meant to be a drop-in for `nix-instantiate`; 
 behaves as those. It is held to that: its output is compared with Nix 2.35.4 and Lix 2.91.3, and a faster answer that differs
 is not a result.
 
+The KIF/SUMO tools use the upstream [Suggested Upper Merged Ontology](https://www.ontologyportal.org/) ([official repository](https://github.com/ontologyportal/sumo)) for ontology benchmarks. See [SUMO attribution and terms](docs/REASONING-SPLIT.md#sumo-attribution).
+
 Everything here is to build to TrikeShed's `PRELOAD.md` as MLIR ([AGENTS.md](AGENTS.md)). TrikeShed's algebra (joins,
 series, cursors, Confix) is the data structure of the C++ (`include/Composite/`), and the `trikeshed` dialect is to be the
 form every other dialect lowers to. Today only confix, kif and sumo lower through it. Nix values carry trikeshed types in the
