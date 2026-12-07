@@ -20,6 +20,8 @@
 
 namespace mlir::kif {
 void registerKifChasePass(); // KifChase.cpp
+void registerKifRelationsPass(); // KifRelations.cpp
+void addRelationInterfaces(KifDialect &); // KifRelations.cpp: kif.relation's lowering below TrikeShed
 
 void KifDialect::initialize() {
   addTypes<
@@ -30,6 +32,7 @@ void KifDialect::initialize() {
 #define GET_OP_LIST
 #include "NixDialect/Kif.cpp.inc"
       >();
+  addRelationInterfaces(*this);
 }
 
 RegionKind TheoryOp::getRegionKind(unsigned) { return RegionKind::Graph; }
@@ -82,7 +85,7 @@ struct KifToNixPass : PassWrapper<KifToNixPass, OperationPass<ModuleOp>> {
     for (TheoryOp theory : theories) {
       for (Operation &op : theory.getBody().front())
         if (!isa<AtomOp, VarOp, ListOp, FactOp, RuleOp>(op)) {
-          op.emitOpError("is not KIF: lower it with sumo-to-kif first");
+          op.emitOpError("is not a KIF term, fact or rule: lower it with kif-relations-to-facts first");
           return signalPassFailure();
         }
       OpBuilder b(theory);
@@ -111,6 +114,7 @@ void registerKifPasses() {
   static const bool registered = [] {
     PassRegistration<KifToNixPass>();
     registerKifChasePass();
+    registerKifRelationsPass();
     registerKifToTrikeShedPass();
     return true;
   }();

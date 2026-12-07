@@ -12,7 +12,7 @@
 //   kif.rules  each kif.rule: (antecedent, consequent, file)
 //   kif.atom_row  the row of an atom, a constant (-1 when the theory has none)
 //
-// Not lowered: kif.derived (the chase's proofs), and sumo ops still in a theory (run sumo-to-kif first: an error).
+// Not lowered: kif.derived (the chase's proofs), and relation ops still in a theory (run kif-relations-to-facts first: an error).
 //
 //===-----------------------------------------------------------------------------------------------------------------===//
 
@@ -127,7 +127,7 @@ FailureOr<Tables> tablesOf(TheoryOp theory) {
     } else if (isa<DerivedOp>(op)) {
       // the chase's proofs: not lowered yet
     } else {
-      return theory.emitOpError("holds an op kif-to-trikeshed does not lower (run sumo-to-kif first): ")
+      return theory.emitOpError("holds an op kif-to-trikeshed does not lower (run kif-relations-to-facts first): ")
              << op.getName();
     }
   }

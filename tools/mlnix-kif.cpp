@@ -17,8 +17,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "NixDialect/Kif.h"
 #include "NixDialect/NixDialect.h"
-#include "NixDialect/Sumo.h"
 
 #include "Composite/TrikeShed.h"
 #include "Composite/Vocab.h"
@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
   if (piece && lean.empty()) { llvm::errs() << "mlnix-kif: --lean-piece divides what --lean writes: give --lean too\n"; return 2; }
   double t0 = seconds();
   DialectRegistry registry;
-  registry.insert<kif::KifDialect, sumo::SumoDialect, arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
+  registry.insert<kif::KifDialect, arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
                   scf::SCFDialect>();
   composite::registerTrikeShedDialect(registry);
   MLIRContext ctx(registry);

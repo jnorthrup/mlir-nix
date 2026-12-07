@@ -24,7 +24,7 @@
 #include "NixDialect/MlnixControl.h"
 #include "NixDialect/Son.h"
 #include "NixDialect/Confix.h"
-#include "NixDialect/Sumo.h"
+#include "NixDialect/Kif.h"
 #include "NixDialect/Kursive.h"
 
 #include "mlir/Dialect/IRDL/IR/IRDL.h"
@@ -266,7 +266,7 @@ static void defineContinents(MLIRContext *ctx, NixDialect *core) {
 
 void mlir::nix::registerNixDialects(DialectRegistry &registry) {
   registry.insert<NixDialect>();
-  registry.insert<mlir::mlnix::MlnixDialect, mlir::kif::KifDialect, mlir::sumo::SumoDialect, mlir::son::SonDialect, mlir::confix::ConfixDialect, mlir::kursive::KursiveDialect,
+  registry.insert<mlir::mlnix::MlnixDialect, mlir::kif::KifDialect, mlir::son::SonDialect, mlir::confix::ConfixDialect, mlir::kursive::KursiveDialect,
                   mlir::LLVM::LLVMDialect>();
   registry.addExtension(defineContinents);
 }

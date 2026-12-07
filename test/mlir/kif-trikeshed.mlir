@@ -1,5 +1,5 @@
 // PRELOAD-DIALECTS step 6: sumo-nix's sumo.nix over a KIF theory in dialect forms.  The theory as TrikeShed's series and
-// cursors (kif.terms, kif.facts), each relation a cursor of rows (sumo.relation: SumoClassifier's taxonomy projection),
+// cursors (kif.terms, kif.facts), each relation a cursor of rows (kif.relation: SumoClassifier's taxonomy projection),
 // `parents` grouped by child (trikeshed.adjacency) and closed (trikeshed.closure: ClosureIndex); lowered by
 // kif-to-trikeshed and trikeshed-lower-cursors and run.
 //
@@ -9,11 +9,11 @@
 // The theory is mlnix-kif's @kb of the two files: printed, its module's first and last lines cut so that it and this file
 // are one module, for mlnix-opt (TABLES); or read with this file as a --query, laid out and lowered in mlnix-kif and
 // written as bytecode, never printed (the run).  The numbers are sumo.nix's, from its own evaluation (test/kif/taxonomy-oracle.nix):
-//   mlnix eval --strict --json --arg sumo <sumo-nix> --arg files '[ ./test/kif/taxonomy-a.kif ./test/kif/taxonomy-b.kif ]' test/kif/taxonomy-oracle.nix
+//   mlnix eval --strict --json --arg kifNix <sumo-nix> --arg files '[ ./test/kif/taxonomy-a.kif ./test/kif/taxonomy-b.kif ]' test/kif/taxonomy-oracle.nix
 //   [[30,13,12,49,3,3,9],[5,0,2,5,2,6,6,9,4,1,5,1,3]]
 // forms, classes, withParent, ancestorLinks, things, relations, Human's ancestors; then each class, by name
 // (?C Agent Animal Canine CognitiveAgent Dog Hominid Human Mammal Organism Primate SentientAgent Vertebrate): its ancestors.
-// scripts/sumo-trikeshed.sh runs this query, compiled, on sumo.full's 78 files against the same oracle (PRELOAD-DIALECTS
+// scripts/kif-trikeshed.sh runs this query, compiled, on sumo.full's 78 files against the same oracle (PRELOAD-DIALECTS
 // step 6).
 
 // TABLES-NOT: kif.theory
@@ -23,7 +23,7 @@
 // TABLES-DAG: memref.global "private" constant @__kif_kb_rule_antecedent : memref<2xi32>
 // TABLES-DAG: memref.global "private" constant @__kif_kb_rule_consequent : memref<2xi32>
 // TABLES-DAG: trikeshed.closure
-// TABLES-DAG: sumo.relation
+// TABLES-DAG: kif.relation
 
 // CHECK: [30,  13,  12,  49,  3,  3,  9]
 // CHECK: [5,  0,  2,  5,  2,  6,  6,  9,  4,  1,  5,  1,  3]
@@ -116,9 +116,9 @@ func.func @main() -> i32 {
   %instance = kif.atom_row @kb "instance" : i32
   %domain = kif.atom_row @kb "domain" : i32
   %human = kif.atom_row @kb "Human" : i32
-  %sub = sumo.relation %subclass of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
-  %ins = sumo.relation %instance of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
-  %dom = sumo.relation %domain of %facts in %terms, %kids : !facts, !terms, !s32 -> !slots
+  %sub = kif.relation %subclass of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
+  %ins = kif.relation %instance of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
+  %dom = kif.relation %domain of %facts in %terms, %kids : !facts, !terms, !s32 -> !slots
   %p0 = trikeshed.key 0 : !pk
   %p1 = trikeshed.key 1 : !pk
   %s0 = trikeshed.key 0 : !sk

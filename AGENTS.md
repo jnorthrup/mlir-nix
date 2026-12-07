@@ -8,7 +8,7 @@ codec rules, and the std::string/stdlib removal (composite::Text owning,
 Chars/Views windows, no std::string or iostreams in the pure zone) are the
 implementation contract. No exceptions, no rug pull, no excluded compiles.
 
-In the IR: every MLIR dialect (nix, nix syntax, son, confix, kif, sumo, mlnix) is written in, or lowers to, the
+In the IR: every MLIR dialect (nix, nix syntax, son, confix, kif, mlnix) is written in, or lowers to, the
 `trikeshed` dialect (include/Composite/TrikeShed.td). docs/PRELOAD-DIALECTS.md maps each one and gives the order.
 
 ## C++ standards, not libstdc++

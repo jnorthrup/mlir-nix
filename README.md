@@ -11,7 +11,7 @@ The KIF/SUMO tools use the upstream [Suggested Upper Merged Ontology](https://ww
 
 Everything here is to build to TrikeShed's `PRELOAD.md` as MLIR ([AGENTS.md](AGENTS.md)). TrikeShed's algebra (joins,
 series, cursors, Confix) is the data structure of the C++ (`include/Composite/`), and the `trikeshed` dialect is to be the
-form every other dialect lowers to. Today only confix, kif and sumo lower through it. Nix values carry trikeshed types in the
+form every other dialect lowers to. Today only confix and kif lower through it. Nix values carry trikeshed types in the
 IR, but the evaluator runs the `nix` ops as C++ nodes, so the Nix path bypasses TrikeShed's ops, fill and drain included
 ([docs/PRELOAD-DIALECTS.md](docs/PRELOAD-DIALECTS.md), steps 2-4).
 
@@ -40,7 +40,8 @@ IR, but the evaluator runs the `nix` ops as C++ nodes, so the Nix path bypasses 
   ([docs/SEA-OF-NODES.md](docs/SEA-OF-NODES.md)).
 - `trikeshed` and `confix` are series, cursors and joins as ops, and Confix's index of a JSON text. `trikeshed-lower-cursors`
   lowers them to `scf`, `arith` and `memref` ([docs/PRELOAD-DIALECTS.md](docs/PRELOAD-DIALECTS.md)).
-- `kif` and `sumo` are KIF theories and SUMO's taxonomy. `kif-to-trikeshed` lays a theory out as cursors
+- `kif` is KIF theories, with the ontology's relations (subclass, instance, domain, range, holds) as typed ops.
+  `kif-to-trikeshed` lays a theory out as cursors
   ([docs/REASONING-SPLIT.md](docs/REASONING-SPLIT.md): who reasons over SUMO, with the numbers).
 
 ## How the evaluator works
@@ -241,6 +242,8 @@ frames at their return. The research counters it carried until 18 November, with
     python3 scripts/truffle-release-check.py .   # the Graal arm with son.release on and off: the same outputs, nothing kept outside it
     python3 scripts/native-check.py              # test/native through the LLVM arm (needs nix-truffle): the same as mlnix, or refused
     python3 scripts/fixbugs-check.py             # test/fixbugs: the 2026-11-25 fixes, each against Nix's answer (2.28.4)
+    python3 scripts/kif-check.py --ref $(which nix) --nixpkgs PATH  # the kif unit: a pure-Nix KIF reasoner's 27 cases, mlnix against Nix
+    nix build .#checks.x86_64-linux.kif          # the same, in the sandbox, against the reasoner pinned in flake.lock
     python3 scripts/confix-corpus.py build/bin/mlnix-parse test/confix  # the Confix scan and the lexer agree on test/confix
     make -C utils/mlnixci check NIXPKGS_LIB=...  # mlnixci's compiled query against the counted one, then its end-to-end test
 

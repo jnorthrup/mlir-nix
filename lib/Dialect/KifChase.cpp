@@ -231,7 +231,7 @@ LogicalResult chaseTheory(TheoryOp theory) {
   // atoms the rules test by name, interned after the theory's terms: a theory without `and` has no and-premise
   c.aAnd = T.lookupAtom("and"), c.aExists = T.lookupAtom("exists"), c.aNot = T.lookupAtom("not");
   c.aEqual = T.lookupAtom("equal"), c.aInstance = T.lookupAtom("instance");
-  c.hasOntology = bool(theory.getOntologyAttr()); // its `(subclass Child Parent)` facts of two atoms, its sumo.subclass ops
+  c.hasOntology = bool(theory.getOntologyAttr()); // its `(subclass Child Parent)` facts of two atoms, its kif.subclass ops
   if (failed(eachOntologyEdge(theory, [&](StringRef child, StringRef parent) { c.parents[child].push_back(parent); }))) return failure();
   for (uint32_t f : facts)
     if (!c.idx.count(f)) {

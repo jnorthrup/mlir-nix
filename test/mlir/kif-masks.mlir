@@ -1,11 +1,11 @@
 // PRELOAD-DIALECTS step 6: SumoClassifier's INSTANCES and DISJOINT masks over a KIF theory, as the trikeshed compositions of
-// lib/Dialect/SumoMasks.mlir over sumo.relation's rows; the theory read by mlnix-kif and laid out by kif-to-trikeshed in the
+// lib/Dialect/KifMasks.mlir over kif.relation's rows; the theory read by mlnix-kif and laid out by kif-to-trikeshed in the
 // same process (never printed as kif IR and parsed again), lowered and run.
 //
-// RUN: d=%S/../kif; mlnix-kif $d/taxonomy-a.kif $d/taxonomy-b.kif $d/taxonomy-c.kif --query %S/../../lib/Dialect/SumoMasks.mlir --query %s --pass kif-to-trikeshed,trikeshed-lower-cursors | mlir-opt --ownership-based-buffer-deallocation --canonicalize --buffer-deallocation-simplification --bufferization-lower-deallocations --convert-scf-to-cf --expand-strided-metadata --lower-affine --finalize-memref-to-llvm --convert-arith-to-llvm --convert-index-to-llvm --convert-cf-to-llvm --convert-func-to-llvm --reconcile-unrealized-casts | mlir-runner -e main -entry-point-result=i32 -shared-libs=$(ls $(dirname $(which mlir-runner))/../lib/libmlir_runner_utils.* | head -1) | FileCheck %s
+// RUN: d=%S/../kif; mlnix-kif $d/taxonomy-a.kif $d/taxonomy-b.kif $d/taxonomy-c.kif --query %S/../../lib/Dialect/KifMasks.mlir --query %s --pass kif-to-trikeshed,trikeshed-lower-cursors | mlir-opt --ownership-based-buffer-deallocation --canonicalize --buffer-deallocation-simplification --bufferization-lower-deallocations --convert-scf-to-cf --expand-strided-metadata --lower-affine --finalize-memref-to-llvm --convert-arith-to-llvm --convert-index-to-llvm --convert-cf-to-llvm --convert-func-to-llvm --reconcile-unrealized-casts | mlir-runner -e main -entry-point-result=i32 -shared-libs=$(ls $(dirname $(which mlir-runner))/../lib/libmlir_runner_utils.* | head -1) | FileCheck %s
 //
 // The numbers are sumo.nix's, from its own evaluation (test/kif/masks-oracle.nix):
-//   mlnix eval --strict --json --arg sumo <sumo-nix> --arg files '[ ./test/kif/taxonomy-a.kif ./test/kif/taxonomy-b.kif ./test/kif/taxonomy-c.kif ]' test/kif/masks-oracle.nix
+//   mlnix eval --strict --json --arg kifNix <sumo-nix> --arg files '[ ./test/kif/taxonomy-a.kif ./test/kif/taxonomy-b.kif ./test/kif/taxonomy-c.kif ]' test/kif/masks-oracle.nix
 // things, instance-type links, classes, disjoint links; then each thing by name, its number of classes (closed upward);
 // then each class by name (sumo.nix's `classes`), the number of classes disjoint from it.
 
@@ -61,9 +61,9 @@ func.func @main() -> i32 {
   %disjoint = kif.atom_row @kb "disjoint" : i32
   %partition = kif.atom_row @kb "partition" : i32
   %decomposition = kif.atom_row @kb "disjointDecomposition" : i32
-  %sub = sumo.relation %subclass of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
-  %ins = sumo.relation %instance of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
-  %dis = sumo.relation %disjoint of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
+  %sub = kif.relation %subclass of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
+  %ins = kif.relation %instance of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
+  %dis = kif.relation %disjoint of %facts in %terms, %kids : !facts, !terms, !s32 -> !pairs
   %p0 = trikeshed.key 0 : !pk
   %p1 = trikeshed.key 1 : !pk
   %child = trikeshed.column %sub[%p0] : !pairs, !pk -> !s32
@@ -73,21 +73,21 @@ func.func @main() -> i32 {
   %da = trikeshed.column %dis[%p0] : !pairs, !pk -> !s32
   %db = trikeshed.column %dis[%p1] : !pairs, !pk -> !s32
 
-  %types, %typeRows = func.call @sumo_instance_types(%child, %parent, %thing, %class, %n)
+  %types, %typeRows = func.call @kif_instance_types(%child, %parent, %thing, %class, %n)
     : (!s32, !s32, !s32, !s32, index) -> (!sp, !s32)
-  %pa, %pd = func.call @sumo_parts_disjoint(%partition, %facts, %terms, %kids) : (i32, !facts, !terms, !s32) -> (!s32, !s32)
-  %qa, %qd = func.call @sumo_parts_disjoint(%decomposition, %facts, %terms, %kids) : (i32, !facts, !terms, !s32) -> (!s32, !s32)
+  %pa, %pd = func.call @kif_parts_disjoint(%partition, %facts, %terms, %kids) : (i32, !facts, !terms, !s32) -> (!s32, !s32)
+  %qa, %qd = func.call @kif_parts_disjoint(%decomposition, %facts, %terms, %kids) : (i32, !facts, !terms, !s32) -> (!s32, !s32)
   %a = trikeshed.combine %da, %db, %pa, %qa : !s32, !s32, !s32, !s32 -> !s32
   %d = trikeshed.combine %db, %da, %pd, %qd : !s32, !s32, !s32, !s32 -> !s32
-  %masks, %maskRows = func.call @sumo_disjoint(%child, %parent, %a, %d, %n) : (!s32, !s32, !s32, !s32, index) -> (!sp, !s32)
+  %masks, %maskRows = func.call @kif_disjoint(%child, %parent, %a, %d, %n) : (!s32, !s32, !s32, !s32, index) -> (!sp, !s32)
 
-  %thingRows = func.call @sumo_distinct(%thing) : (!s32) -> !s32
-  %things = func.call @sumo_by_name(%thingRows, %names, %text) : (!s32, !sp, !s8) -> !s32
+  %thingRows = func.call @kif_distinct(%thing) : (!s32) -> !s32
+  %things = func.call @kif_by_name(%thingRows, %names, %text) : (!s32, !sp, !s8) -> !s32
   %both = trikeshed.combine %child, %parent : !s32, !s32 -> !s32
-  %classRows = func.call @sumo_distinct(%both) : (!s32) -> !s32
-  %classes = func.call @sumo_by_name(%classRows, %names, %text) : (!s32, !sp, !s8) -> !s32
-  %perThing = func.call @sumo_counts(%types, %things) : (!sp, !s32) -> !s32
-  %perClass = func.call @sumo_counts(%masks, %classes) : (!sp, !s32) -> !s32
+  %classRows = func.call @kif_distinct(%both) : (!s32) -> !s32
+  %classes = func.call @kif_by_name(%classRows, %names, %text) : (!s32, !sp, !s8) -> !s32
+  %perThing = func.call @kif_counts(%types, %things) : (!sp, !s32) -> !s32
+  %perClass = func.call @kif_counts(%masks, %classes) : (!sp, !s32) -> !s32
 
   %nt = trikeshed.size %things : !s32
   %nc = trikeshed.size %classes : !s32

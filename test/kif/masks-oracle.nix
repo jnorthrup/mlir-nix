@@ -1,17 +1,17 @@
-# sumo-masks.mlir's oracle: SumoClassifier's INSTANCES and DISJOINT masks over sumo-nix's sumo.nix, with sumo.nix's reading of
+# kif-masks.mlir's oracle: SumoClassifier's INSTANCES and DISJOINT masks over sumo-nix's sumo.nix, with sumo.nix's reading of
 # an argument (anything but a list).
-#   mlnix eval --strict --json --arg sumo <sumo-nix> --arg files '[ ./a.kif ./b.kif ]' test/kif/masks-oracle.nix
+#   mlnix eval --strict --json --arg kifNix <sumo-nix> --arg files '[ ./a.kif ./b.kif ]' test/kif/masks-oracle.nix
 # instance types: a thing's classes (classOf) and their ancestors, each once (sumo.nix's isInstance x c holds for exactly
 # these c).  disjoint: a class's mask is every class declared disjoint from it or from one of its ancestors ((disjoint A B),
 # and the parts of a (partition W P1 .. Pn) or (disjointDecomposition W P1 .. Pn), n >= 2, pairwise), with their
 # descendants, each once.
-{ sumo, files }:
+{ kifNix, files }:
 let
   inherit (builtins) all attrNames attrValues concatLists concatMap elemAt filter foldl' genList genericClosure head isList isString
     length listToAttrs tail zipAttrsWith;
-  kif = import (sumo + "/kif.nix");
+  kif = import (kifNix + "/kif.nix");
   forms = concatMap (f: kif.parse (builtins.readFile f)) files;
-  o = import (sumo + "/sumo.nix") { inherit forms; };
+  o = import (kifNix + "/sumo.nix") { inherit forms; };
   sum = foldl' (a: b: a + b) 0;
   unique = xs: attrNames (listToAttrs (map (name: { inherit name; value = null; }) xs));
   top = name: filter (f: isList f && f != [ ] && head f == name) forms;
