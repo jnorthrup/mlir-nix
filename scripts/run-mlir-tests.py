@@ -28,12 +28,16 @@ def probe_features(env):
     4.36 toolchain bin), so a certificate can be checked, not only decoded.
 
     vampire: Vampire is on PATH, so a TPTP problem mlnix-kif writes can be proved, not only read.
+
+    sumo: SUMO_DIR names a checkout of github.com/ontologyportal/sumo (its Merge.kif is there), so the hierarchical-enum test
+    (test/hienum) runs over all of SUMO, not only its fixture.
     """
     probe = os.path.join(ROOT, "test", "mlir", "inputs", "probe-cse.mlir")
     p = subprocess.run(["bash", "-c", f"mlnix-opt {probe} -cse"], env=env, cwd=ROOT, capture_output=True, text=True)
     return {"cse-dynamic-ops": p.returncode == 0 and p.stdout.count("nixnum.add") == 1,
             "lean-checkers": all(shutil.which(x, path=env["PATH"]) for x in ("nanoda_bin", "con-leche", "con-ron")),
-            "vampire": shutil.which("vampire", path=env["PATH"]) is not None}
+            "vampire": shutil.which("vampire", path=env["PATH"]) is not None,
+            "sumo": os.path.isfile(os.path.join(env.get("SUMO_DIR", ""), "Merge.kif"))}
 
 
 def main():
