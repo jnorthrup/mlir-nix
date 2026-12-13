@@ -15,6 +15,8 @@
 //   son.defer   the lambda as a node that holds no body, only the row it is minted from and the values it captures.
 //   nix-defer   nix.lambda -> son.defer + son.body   (the demand schedule, as a rewrite)
 //   son-mint    son.defer -> nix.lambda               (the eager schedule; the inverse: a round trip is the identity)
+//   kir-defer   kir.lambda -> son.defer + son.body   (the identity schedule of kir, Kotlin's and TypeScript's IR: every body a
+//               row; son-mint restores the kir.lambda, as `origin` names it)
 //   son.release what a call's frame may keep when it returns: the Graal arm's frame (graal/, BodyRoot.release),
 //               made by son-release from the schedule's must-force set (what is forced on every path that returns)
 //
@@ -67,10 +69,13 @@ def Son_BodyOp : Son_Op<"body", [Symbol, HasParent<"PoolOp">, SingleBlock, Isola
     first demand. The proof follows just the first strict edge, before any other operand or operation can run.
     It can be absent even when `arg_forced` is true. The Graal arm may compute the named argument before a call;
     it can follow captures through directly returned defers, but not through an effect, check or branch it does not know.
+
+    `origin` names the lambda op the body came from when it is not `nix.lambda`: a `kir.lambda` row (kir-defer) takes its
+    captures and then the lambda's parameters, of their own types, and `lambda` holds its `function_type`.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, ConfinedAttr<I32Attr, [IntMinValue<0>]>:$captures, AnyAttr:$lambda,
                        UnitAttr:$arg_forced, OptionalAttr<DenseI32ArrayAttr>:$forced_captures,
-                       OptionalAttr<ConfinedAttr<I32Attr, [IntMinValue<0>]>>:$first_demand);
+                       OptionalAttr<ConfinedAttr<I32Attr, [IntMinValue<0>]>>:$first_demand, OptionalAttr<StrAttr>:$origin);
   let regions = (region SizedRegion<1>:$body);
   let assemblyFormat = "$sym_name `captures` $captures `lambda` $lambda (`arg_forced` $arg_forced^)? "
                        "(`forced_captures` $forced_captures^)? (`first_demand` $first_demand^)? attr-dict-with-keyword $body";
@@ -83,9 +88,10 @@ def Son_DeferOp : Son_Op<"defer", [DeclareOpInterfaceMethods<SymbolUserOpInterfa
     Evaluating a call of the value mints the row's body with the captures bound to the operands. The value has an
     identity of its own (two defers of one row are two functions), so the result is a fresh value.
   }];
-  let arguments = (ins SymbolRefAttr:$row, Variadic<NixAny>:$captures);
-  let results = (outs NixFreshFn:$result); // the lambda it stands for
-  let assemblyFormat = "$row `(` custom<NixValues>($captures, type($captures)) `)` attr-dict";
+  let arguments = (ins SymbolRefAttr:$row, Variadic<AnyType>:$captures);
+  // the lambda it stands for: a Nix function, or (a kir row) the kir.lambda's own type, written after `->`
+  let results = (outs Res<AnyType, "a fresh closure with observable identity", [MemAlloc]>:$result);
+  let assemblyFormat = "$row `(` custom<NixValues>($captures, type($captures)) `)` custom<SonResult>(type($result)) attr-dict";
 }
 
 def Son_ReleaseOp : Son_Op<"release", [ParentOneOf<["BodyOp", "::mlir::nix::ExprOp"]>]> {
@@ -108,6 +114,18 @@ def Son_ReleaseOp : Son_Op<"release", [ParentOneOf<["BodyOp", "::mlir::nix::Expr
   let arguments = (ins Variadic<NixAny>:$kept);
   let assemblyFormat = "`(` custom<NixValues>($kept, type($kept)) `)` attr-dict";
   let hasVerifier = 1;
+}
+
+def Son_LiveOp : Son_Op<"live"> {
+  let summary = "the values a suspension point keeps: those live when the coroutine resumes after the call that follows";
+  let description = [{
+    Placed by `kir-suspend-live` (stage 1 of kir's ladder, lifecycle and async) before each `kir.call` marked `suspend`.  A
+    value is live there when a use of it follows the call, or when a loop holding the call (but not the definition) uses it:
+    its next iteration reads it after the resume.  The JVM backend keeps these in the coroutine's frame across the call and
+    no others; without the op it keeps every value in scope (stage 0).  `son-mint` drops it (it is derived).
+  }];
+  let arguments = (ins Variadic<AnyType>:$values);
+  let assemblyFormat = "`(` ($values^ `:` type($values))? `)` attr-dict";
 }
 
 #endif // SON_TD

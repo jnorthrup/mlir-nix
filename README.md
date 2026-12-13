@@ -221,7 +221,7 @@ on x86_64 OpenSSL's libcrypto is linked instead when it is found (`-DMLNIX_SHA25
     cmake --build build --target mlnix mlnix-opt mlnix-kif TrikeShedRuntime
 
 The Graal arm: `cd graal && ./gradlew installDist` (JDK 25 GraalVM; TrikeShed-jvm from mavenLocal). mlnixci: `make -C utils/mlnixci`
-(it reads `build/bin` and `lib/Confix/confix.ll` from this checkout).
+(it reads `build/bin` and `lowered/confix/ConfixCore.mlir` from this checkout).
 
 ## Use
 

@@ -1,5 +1,5 @@
 // Makes the golden data for the Confix scanner's test (confix-golden.ll): TrikeShed's own scanners, Syntax.scan0, Syntax.scanCbor0, Syntax.scanYaml0
-// and buildTree, run on texts, and what they give written as LLVM IR data for confix-check.ll.  Build it with Kotlin/Native against TrikeShed's klib:
+// and buildTree, run on texts, and what they give written as LLVM IR data for confix-check.mlir.  Build it with Kotlin/Native against TrikeShed's klib:
 //   kotlinc-native confix-golden.kt -l <TrikeShed klib> -l <its dependencies> -o gen
 //   gen run <seed> <start> <count>    one line per case, start until start + count (a case that never comes back is left out: run in
 //                                     batches, and bisect a batch that does not end)

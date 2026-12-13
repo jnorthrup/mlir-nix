@@ -22,7 +22,7 @@
 // which the caller frees (confix_unescape's is the first cells of one).  Lowered by mlnix-opt --trikeshed-lower-cursors
 // --confix-to-llvm (the scan's ops), then the buffer pipeline with the helpers inlined (--inline --symbol-dce).  Whoever
 // links a module that lowered one of the ops links this: lib/CMakeLists.txt puts it in TrikeShedRuntime with the scanner
-// (lib/Confix/confix.ll) for the tests that run a lowered module; utils/mlnixci's Makefile links its LLVM IR into the
+// (lowered/confix/ConfixCore.mlir) for the tests that run a lowered module; utils/mlnixci's Makefile links its LLVM IR into the
 // modules that call it, and there inlines confix_unescape, which opt_text calls twice a row in each of two passes: the
 // pass that only measures must make no cells.  The rows are numbered in 32 bits and read unsigned, as the scanner writes
 // them.

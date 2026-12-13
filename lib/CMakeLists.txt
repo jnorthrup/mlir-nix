@@ -9,28 +9,15 @@ add_mlir_dialect_library(MLIRNix
   Dialect/KifTrikeShed.cpp
   Dialect/KifRelations.cpp
   Dialect/SonDialect.cpp
+  Dialect/KirDialect.cpp
+  Dialect/KirToStd.cpp
   Dialect/ConfixDialect.cpp
   Dialect/KursiveDialect.cpp
   PARTIAL_SOURCES_INTENDED
   DEPENDS MLIRNixOpsIncGen TrikeShedIncGen
-  LINK_LIBS PUBLIC MLIRTrikeShed MLIRIR MLIRPass MLIRTransforms MLIRTransformUtils MLIRRewrite MLIRSideEffectInterfaces MLIRIRDL MLIRParser MLIRLLVMDialect)
+  LINK_LIBS PUBLIC MLIRTrikeShed MLIRIR MLIRPass MLIRTransforms MLIRTransformUtils MLIRRewrite MLIRSideEffectInterfaces MLIRIRDL MLIRParser MLIRLLVMDialect
+                   MLIRArithDialect MLIRControlFlowDialect MLIRFuncDialect MLIRMemRefDialect)
 
-# The Confix scanner is LLVM IR (Confix/confix.ll, freestanding: it calls nothing).  opt and llc make its object, which MLIRNix carries, so that
-# whatever links the library can call confix_scan_json and confix_scan_cbor, which the confix-to-llvm pass lowers to.
-find_program(MLNIX_OPT opt HINTS ${LLVM_TOOLS_BINARY_DIR})
-find_program(MLNIX_LLC llc HINTS ${LLVM_TOOLS_BINARY_DIR})
-if(NOT MLNIX_OPT OR NOT MLNIX_LLC)
-  message(FATAL_ERROR "opt and llc are needed to build lib/Confix/confix.ll")
-endif()
-set(CONFIX_LL ${CMAKE_CURRENT_SOURCE_DIR}/Confix/confix.ll)
-set(CONFIX_OBJ ${CMAKE_CURRENT_BINARY_DIR}/confix.o)
-add_custom_command(OUTPUT ${CONFIX_OBJ}
-  COMMAND ${MLNIX_OPT} -O3 ${CONFIX_LL} -o ${CMAKE_CURRENT_BINARY_DIR}/confix.bc
-  COMMAND ${MLNIX_LLC} -O3 -filetype=obj -relocation-model=pic ${CMAKE_CURRENT_BINARY_DIR}/confix.bc -o ${CONFIX_OBJ}
-  DEPENDS ${CONFIX_LL}
-  COMMENT "Confix scanner (LLVM IR)")
-set_source_files_properties(${CONFIX_OBJ} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-target_sources(MLIRNix PRIVATE ${CONFIX_OBJ})
 
 # TrikeShed's kernel as a dialect: Join, MetaSeries, Series, Series2, split, Cursor, α, ↺ and the combinators of
 # borg.trikeshed.lib, generated from include/Composite/TrikeShed.td.
@@ -398,14 +385,31 @@ target_sources(TrikeShedRuntime PRIVATE ${MLNIX_LOWERED_DIR}/ClusterOps.pic.o)
 # calls of these): the index a series a column over the scan's record (confix.scan, confix.row and confix.kid, which
 # --confix-to-llvm lowers), the Columns facet's table one pass over the objects' members with the names as data, a
 # string's value the runs between its escapes drained into cells sized for the text.  TrikeShedRuntime carries them,
-# position independent, with the scanner they call (confix.ll's), for whatever runs a module that lowered these ops
+# position independent, with the scanner they call (ConfixCore's), for whatever runs a module that lowered these ops
 # (test/mlir); mini-luci's Makefile lowers the same file for its server.
 set(MLNIX_LOWER_OPT_ARGS --confix-to-llvm)
 set(MLNIX_LOWER_CLANG_ARGS -fPIC)
 mlnix_lower_trikeshed(TrikeShedRuntime lowered/confix/ConfixIndex.mlir ConfixIndex --inline --symbol-dce)
 unset(MLNIX_LOWER_OPT_ARGS)
 unset(MLNIX_LOWER_CLANG_ARGS)
-target_sources(TrikeShedRuntime PRIVATE ${CONFIX_OBJ})
+
+# The Confix scanner (confix_scan_json, confix_scan_cbor, confix_scan_yaml and their helpers), which the confix-to-llvm
+# pass lowers to: lowered/confix/ConfixCore.mlir, chopped piece by piece out of the raw LLVM IR it was.  It needs no
+# trikeshed op, so it lowers with the stock mlir-opt pipeline and mlir-translate - never mlnix-opt, which links MLIRNix (the
+# cycle above).  One position-independent object: MLIRNix carries it, and TrikeShedRuntime for modules that lowered the ops.
+set(CONFIX_CORE_LOW ${MLNIX_LOWERED_DIR}/ConfixCore.lowered.mlir)
+set(CONFIX_CORE_LL ${MLNIX_LOWERED_DIR}/ConfixCore.ll)
+add_custom_command(OUTPUT ${CONFIX_CORE_LOW}
+  COMMAND ${MLNIX_MLIR_OPT} ${PROJECT_SOURCE_DIR}/lowered/confix/ConfixCore.mlir --lift-cf-to-scf --convert-ub-to-llvm ${MLNIX_TRIKESHED_PIPELINE} -o ${CONFIX_CORE_LOW}
+  DEPENDS ${PROJECT_SOURCE_DIR}/lowered/confix/ConfixCore.mlir
+  COMMENT "lowering ConfixCore to llvm")
+add_custom_command(OUTPUT ${CONFIX_CORE_LL}
+  COMMAND ${MLNIX_MLIR_TRANSLATE} --mlir-to-llvmir ${CONFIX_CORE_LOW} -o ${CONFIX_CORE_LL}
+  DEPENDS ${CONFIX_CORE_LOW}
+  COMMENT "translating ConfixCore to LLVM IR")
+mlnix_lowered_object(MLIRNix ${CONFIX_CORE_LL} ConfixCore -fPIC)
+add_dependencies(TrikeShedRuntime mlnix_lowered_ConfixCore)
+target_sources(TrikeShedRuntime PRIVATE ${MLNIX_LOWERED_DIR}/ConfixCore.o)
 
 add_library(NixFrontend STATIC Frontend/Parser.cpp Frontend/Source.cpp Frontend/Confix.cpp)
 add_dependencies(NixFrontend MLIRNixOpsIncGen TrikeShedIncGen)

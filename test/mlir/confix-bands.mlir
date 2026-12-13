@@ -1,5 +1,5 @@
 // confix.bands: the Nix delimiter scan (the frontend's Bands, Nix/Confix.h), the body of the op in
-// lowered/nixfrontend/ConfixScan.mlir (compiled at build time, linked into MLIRNix as confix.ll's scanner).  The record
+// lowered/nixfrontend/ConfixScan.mlir (compiled at build time, linked into MLIRNix as ConfixCore's scanner).  The record
 // is Confix.td's: src, n, start, rooted, span, kind, stmts, ends, rows, nends, rowCap, endCap, st, stack, pend; the status 0 balanced,
 // 1 not, 2 room.  The cases below are what the C++ Scanner gave for these texts (span open << 32 | close, stmts
 // first << 32 | count into ends):

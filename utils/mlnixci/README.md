@@ -27,7 +27,7 @@ at mkForce priority 50, and the page reports what it changes.
   NixOS configuration (22,008 options on mlnixos).
 - `query.mlir` is the faceted query, written in TrikeShed's cursor ops and lowered by mlnix-opt `--trikeshed-lower-cursors`.
 - `src/index.mlir` is a JSON text's index in TrikeShed's forms, lowered the same way: `confix.index` (this repository's
-  confix dialect) scans the text with TrikeShed's Confix scanner (`../../lib/Confix/confix.ll`) into ConfixIndexK's
+  confix dialect) scans the text with TrikeShed's Confix scanner (`../../lowered/confix/ConfixCore.mlir`) into ConfixIndexK's
   rows (Spans, Tags, DirectChildren) and kids, and every read of it (a tag, a span, a child, KeyToChild) is a trikeshed op.
   The op, and `confix.columns` (the columns facet, in `src/columns.mlir`), lower into calls of their bodies,
   `../../lowered/confix/ConfixIndex.mlir`, which the Makefile lowers too and links, as LLVM IR, into the modules that

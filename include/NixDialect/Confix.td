@@ -2,7 +2,7 @@
 //
 // TrikeShed's parse/confix (src/commonMain/kotlin/borg/trikeshed/parse/confix/Confix.kt) scans a text once into a flat index: Syntax.scan0
 // for JSON, Syntax.scanCbor0 for CBOR, Syntax.scanYaml0 for YAML, then Syntax.buildTree gives every span its depth and its children.  This dialect is that scan.  The
-// scan itself is LLVM IR (lib/Confix/confix.ll) taken from the IR Kotlin/Native makes of those functions, and reads a CharSeries
+// scan itself is LLVM IR (lowered/confix/ConfixCore.mlir) taken from the IR Kotlin/Native makes of those functions, and reads a CharSeries
 // (include/Composite/CharSeries.h) and nothing else: no libc, no allocation, no recursion, no strings.
 //
 // It scans as Kotlin does, without checking: a stray `]` closes nothing, `-+-` is a number, every JSON number is a Double, a CBOR break
@@ -217,7 +217,7 @@ def Confix_CheckedOp : Confix_Op<"checked"> {
 // (ConfixIndex = FacetedRow<ConfixIndexK>, parse/confix/ConfixIndexK.kt), in the types of include/Composite/TrikeShed.td:
 // the rows are a Cursor, a span a Twin, a row's children a TwinPacked (first, count) into a Series of rows.  They are lowered
 // by trikeshed-lower-cursors, through Composite/CursorLowering.h's CursorLoweringInterface, in the same conversion as the
-// TrikeShed ops that read them; the scan itself is still confix.ll's.
+// TrikeShed ops that read them; the scan itself is still ConfixCore's.
 
 def Confix_IndexOp : Confix_Op<"index", [Pure]> {
   let summary = "scan a text into its index: TrikeShed's cursor of rows and series of children";

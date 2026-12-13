@@ -256,6 +256,39 @@ def NixEvalOpInterface : OpInterface<"NixEvalOpInterface"> {
   ];
 }
 
+def SonDemandOpInterface : OpInterface<"SonDemandOpInterface"> {
+  let cppNamespace = "::mlir::son";
+  let description = [{
+    What running an operation forces, in the terms of the son frame (SonDialect.cpp, MustForce): the grammar-independent
+    half of the schedule's must-force set.  An operation of any dialect implements it, directly or by an external model,
+    and son-release, forcedOnReturn and the frame verifier read it; an operation that does not is read by the nix rules
+    until those move behind this interface.  An operation with no model forces nothing it can be proven to.
+  }];
+  let methods = [
+    InterfaceMethod<
+      "Operands forced whenever the op runs (`must`); results of which exactly one is forced, whichever arm runs (`alts`: "
+      "what every arm that returns forces, `may`: what some arm does); `throws`: no path through the op returns.",
+      "void", "demands",
+      (ins "::llvm::SmallVectorImpl<::mlir::Value> &":$must, "::llvm::SmallVectorImpl<::mlir::Value> &":$alts,
+           "bool &":$throws, "bool":$may)>
+  ];
+}
+
+def SonRetainOpInterface : OpInterface<"SonRetainOpInterface"> {
+  let cppNamespace = "::mlir::son";
+  let description = [{
+    The operands an op keeps past its own execution without consuming them: what a frame's cell is in the son frame
+    (SonDialect.cpp, frameReads).  In Nix an op passes an operand on unforced (a list's element, an apply's argument, a
+    defer's capture).  In a strict grammar every operand is forced where it is used, and an op retains one only by
+    storing it beyond the call: a closure's captures, a value stored into a heap object, the live set a suspension keeps.
+    A value so retained can still be read after the call returns, so the frame's release keeps it.
+  }];
+  let methods = [
+    InterfaceMethod<"Append the retained operands.", "void", "retained",
+      (ins "::llvm::SmallVectorImpl<::mlir::Value> &":$out)>
+  ];
+}
+
 //===----------------------------------------------------------------------===//
 // Declarations that keep the generic passes (CSE, DCE, LICM) sound
 //===----------------------------------------------------------------------===//

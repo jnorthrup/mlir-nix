@@ -1,6 +1,6 @@
 //===- ConfixDialect.cpp - The confix dialect, confix-to-llvm, and the index below TrikeShed -------===//
 //
-// The scan is LLVM IR (lib/Confix/confix.ll).  This file registers the dialect and lowers its ops: `confix.scan` to a call of the IR's
+// The scan is LLVM IR (lowered/confix/ConfixCore.mlir).  This file registers the dialect and lowers its ops: `confix.scan` to a call of the IR's
 // confix_scan_json, confix_scan_cbor or confix_scan_yaml, `confix.bands` to a call of ConfixScan.mlir's confix_scan_nix (the Nix delimiter
 // scan, lowered at build time), and the reads of a Flat record (include/NixDialect/Confix.td) to loads from it.
 // `confix.index`, `confix.columns` and `confix.unescape` make and read TrikeShed's series and cursors; trikeshed-lower-cursors lowers
@@ -227,7 +227,7 @@ struct Lowering {
   Value widen(Value i) { return LLVM::ZExtOp::create(b, loc, i64, i); }
 };
 
-/// The scanner is declared once, in the module, as an external function: confix.ll defines it.
+/// The scanner is declared once, in the module, as an external function: ConfixCore defines it.
 void declare(ModuleOp module, StringRef name, Type ptr, Type i32) {
   if (module.lookupSymbol(name))
     return;
@@ -283,7 +283,7 @@ struct ConfixToLLVMPass : PassWrapper<ConfixToLLVMPass, OperationPass<ModuleOp>>
         Value row = l.element(l.field(kid.getFlat(), Kid, l.ptr), l.i32, l.widen(kid.getAt()));
         op->replaceAllUsesWith(ValueRange{row});
       } else if (auto bands = dyn_cast<BandsOp>(op)) {
-        // the Nix delimiter scan: ConfixScan.mlir's entry, linked into NixFrontend as confix.ll's scanner is into MLIRNix
+        // the Nix delimiter scan: ConfixScan.mlir's entry, linked into NixFrontend as ConfixCore's scanner is into MLIRNix
         StringRef callee = "confix_scan_nix";
         if (!module.lookupSymbol(callee)) {
           OpBuilder::InsertionGuard g(b);

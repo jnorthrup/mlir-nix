@@ -2,6 +2,7 @@
 
 #include "NixDialect/NixDialect.h"
 #include "NixDialect/Son.h"
+#include "NixDialect/Kir.h"
 #include "NixDialect/Confix.h"
 #include "NixDialect/Kif.h"
 #include "NixDialect/Kursive.h"
@@ -669,6 +670,7 @@ void mlir::nix::registerNixPasses() {
     PassRegistration<NixMarkPass<true>>();
     kif::registerKifPasses();
     son::registerSonPasses();
+    kir::registerKirToStdPass();
     confix::registerConfixPasses();
     kursive::registerKursivePasses();
     PassPipelineRegistration<>("nix-simplify",

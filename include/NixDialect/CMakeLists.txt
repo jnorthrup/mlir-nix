@@ -37,13 +37,22 @@ mlir_tablegen(KifDialect.cpp.inc -gen-dialect-defs -dialect=kif)
 mlir_tablegen(KifTypes.h.inc -gen-typedef-decls -typedefs-dialect=kif)
 mlir_tablegen(KifTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=kif)
 
+# Kotlin's backend IR (Kir.td): imported from the IrModuleFragment by a compiler plugin
+set(LLVM_TARGET_DEFINITIONS Kir.td)
+mlir_tablegen(Kir.h.inc -gen-op-decls)
+mlir_tablegen(Kir.cpp.inc -gen-op-defs)
+mlir_tablegen(KirDialect.h.inc -gen-dialect-decls -dialect=kir)
+mlir_tablegen(KirDialect.cpp.inc -gen-dialect-defs -dialect=kir)
+mlir_tablegen(KirTypes.h.inc -gen-typedef-decls -typedefs-dialect=kir)
+mlir_tablegen(KirTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=kir)
+
 set(LLVM_TARGET_DEFINITIONS Son.td)
 mlir_tablegen(Son.h.inc -gen-op-decls)
 mlir_tablegen(Son.cpp.inc -gen-op-defs)
 mlir_tablegen(SonDialect.h.inc -gen-dialect-decls -dialect=son)
 mlir_tablegen(SonDialect.cpp.inc -gen-dialect-defs -dialect=son)
 
-# TrikeShed's Confix scanner (Confix.td): the dialect over lib/Confix/confix.ll
+# TrikeShed's Confix scanner (Confix.td): the dialect over lowered/confix/ConfixCore.mlir
 set(LLVM_TARGET_DEFINITIONS Confix.td)
 mlir_tablegen(Confix.h.inc -gen-op-decls)
 mlir_tablegen(Confix.cpp.inc -gen-op-defs)

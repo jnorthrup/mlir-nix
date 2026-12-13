@@ -1,11 +1,11 @@
-// The confix dialect (include/NixDialect/Confix.td): TrikeShed's Confix scanner, over the LLVM IR of lib/Confix/confix.ll.  The three cases below
+// The confix dialect (include/NixDialect/Confix.td): TrikeShed's Confix scanner, over the scanner of lowered/confix/ConfixCore.mlir.  The three cases below
 // are what TrikeShed's own Syntax.scan0, Syntax.scanCbor0 and Syntax.scanYaml0 give for these three texts; the last two RUN lines check 626 and 762 more
 // (inputs/confix-golden.ll, inputs/confix-golden-yaml.ll).
 // RUN: mlnix-opt %s | mlnix-opt | FileCheck %s
 // RUN: mlnix-opt %s --confix-to-llvm | FileCheck %s --check-prefix=LLVM
-// RUN: mlnix-opt %s --confix-to-llvm | mlir-translate --mlir-to-llvmir | llvm-link - lib/Confix/confix.ll -S | lli
-// RUN: llvm-link lib/Confix/confix.ll %S/inputs/confix-check.ll %S/inputs/confix-golden.ll -S | lli
-// RUN: llvm-link lib/Confix/confix.ll %S/inputs/confix-check.ll %S/inputs/confix-golden-yaml.ll -S | lli
+// RUN: mlnix-opt %s --confix-to-llvm | mlir-translate --mlir-to-llvmir | llvm-link - build/lib/lowered/ConfixCore.ll -S | lli
+// RUN: mlir-opt %S/inputs/confix-check.mlir --convert-arith-to-llvm --convert-cf-to-llvm --convert-func-to-llvm --reconcile-unrealized-casts | mlir-translate --mlir-to-llvmir | llvm-link build/lib/lowered/ConfixCore.ll - %S/inputs/confix-golden.ll -S | lli
+// RUN: mlir-opt %S/inputs/confix-check.mlir --convert-arith-to-llvm --convert-cf-to-llvm --convert-func-to-llvm --reconcile-unrealized-casts | mlir-translate --mlir-to-llvmir | llvm-link build/lib/lowered/ConfixCore.ll - %S/inputs/confix-golden-yaml.ll -S | lli
 
 // The lowering declares the entry points of the IR scanner, at the head of the module.
 // LLVM-DAG: llvm.func @confix_scan_json(!llvm.ptr, !llvm.ptr) -> i32

@@ -1,5 +1,5 @@
 ; What TrikeShed's own scanners (Syntax.scan0, Syntax.scanCbor0 and buildTree, parse/confix/Confix.kt at TrikeShed 6228043e9, built with
-; Kotlin/Native 2.4.21) give for 626 texts, as data for confix-check.ll: the lists of edge cases in confix-golden.kt, five texts that Kotlin never
+; Kotlin/Native 2.4.21) give for 626 texts, as data for confix-check.mlir: the lists of edge cases in confix-golden.kt, five texts that Kotlin never
 ; answers (its loop does not end, so the fault Backward is this port's), and every 751st of the 300,000 texts that `confix-golden.kt run 7 0 300000`
 ; makes.  Made with confix-golden.kt:  run, fixed, then emit.  A case is a text, a syntax, and the fault, the row count and every row of the Flat
 ; record.

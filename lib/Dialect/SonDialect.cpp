@@ -1,6 +1,7 @@
 //===- SonDialect.cpp - The son dialect, nix-defer and son-mint ------------===//
 
 #include "NixDialect/Son.h"
+#include "NixDialect/Kir.h"
 
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/BitVector.h"
@@ -8,6 +9,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "llvm/Support/JSON.h"
@@ -19,6 +21,18 @@
 
 using mlir::nix::parseNixValues; // son.defer prints its captures as the nix ops print their operands
 using mlir::nix::printNixValues;
+
+/// son.defer's result: a Nix function, written as nothing, or any other type after `->` (a kir row's lambda type).
+static mlir::ParseResult parseSonResult(mlir::OpAsmParser &p, mlir::Type &t) {
+  if (succeeded(p.parseOptionalArrow())) return p.parseType(t);
+  t = mlir::nix::fnType(p.getContext());
+  return mlir::success();
+}
+static void printSonResult(mlir::OpAsmPrinter &p, mlir::Operation *, mlir::Type t) {
+  if (mlir::nix::isFnType(t)) return;
+  p << "-> "; // the format has written the space before it
+  p.printType(t);
+}
 
 #define GET_OP_CLASSES
 #include "NixDialect/Son.cpp.inc"
@@ -63,6 +77,15 @@ static int64_t firstDemand(BodyOp body) {
 
 LogicalResult BodyOp::verify() {
   Block &entry = getBody().front();
+  if (getOrigin()) { // a kir row: the captures, then the lambda's parameters, each of its own type
+    auto lam = dyn_cast<DictionaryAttr>(getLambda());
+    auto ft = lam ? dyn_cast_or_null<TypeAttr>(lam.get("function_type")) : TypeAttr();
+    auto fn = ft ? dyn_cast<FunctionType>(ft.getValue()) : FunctionType();
+    if (!fn) return emitOpError("of origin ") << *getOrigin() << " holds no function_type in `lambda`";
+    if (entry.getNumArguments() != getCaptures() + fn.getNumInputs())
+      return emitOpError("takes its captures and then the lambda's parameters: ") << getCaptures() + fn.getNumInputs() << " block arguments";
+    return success();
+  }
   if (entry.getNumArguments() != getCaptures() + 1)
     return emitOpError("takes its captures and then the lambda's argument: ") << getCaptures() + 1 << " block arguments";
   for (BlockArgument a : entry.getArguments())
@@ -108,8 +131,10 @@ struct MustForce {
       for (Value r : o.getResults()) if (index.try_emplace(r, index.size()).second) values.append(r);
     memo.resize(index.size());
     state.assign(index.size(), 0);
-    if (block.empty() || !isa<nix::ReturnOp>(block.back())) return;
-    Value ret = block.back().getOperand(0);
+    if (block.empty()) return;
+    Operation &term = block.back(); // a nix.return, or any grammar's one-value return (ReturnLike)
+    if (!isa<nix::ReturnOp>(term) && !(term.hasTrait<OpTrait::ReturnLike>() && term.getNumOperands() == 1)) return;
+    Value ret = term.getOperand(0);
     auto it = index.find(ret);
     if (it == index.end()) return;
     if (!of(it->second, 0)) { never = true; return; } // the body never returns: nothing is released
@@ -192,6 +217,7 @@ struct MustForce {
     auto firstKey = [](auto path, ValueRange keys, SmallVectorImpl<Value> &out) { // a computed first name: its key
       if (!path.empty() && !keys.empty() && path.front().isNull()) out.push_back(keys.front());
     };
+    if (auto d = dyn_cast<SonDemandOpInterface>(op)) { d.demands(must, alts, throws, may); return; } // any grammar's op
     if (auto o = dyn_cast<nix::IfOp>(op)) { must.push_back(o.getCond()); alts.push_back(o.getThenValue()); alts.push_back(o.getElseValue()); }
     else if (auto o = dyn_cast<nix::AssertOp>(op)) { must.push_back(o.getCond()); must.push_back(o.getBody()); }
     else if (isa<nix::NotOp>(op)) must.push_back(op->getOperand(0));
@@ -271,7 +297,8 @@ SmallVector<Value> frameReads(Block &block, nix::NixDialect *nixd) {
       if (isa<OpResult>(v) && v.getParentBlock() == &block && !must.forced(v)) work.push_back(v);
   };
   for (Operation &o : block) {
-    if (auto list = dyn_cast<nix::ListOp>(o)) pass(list.getElements());
+    if (auto r = dyn_cast<SonRetainOpInterface>(o)) { SmallVector<Value> retained; r.retained(retained); pass(retained); } // any grammar's op
+    else if (auto list = dyn_cast<nix::ListOp>(o)) pass(list.getElements());
     else if (auto attrs = dyn_cast<nix::AttrsOp>(o)) { pass(attrs.getValues()); pass(attrs.getDynValues()); }
     else if (auto apply = dyn_cast<nix::ApplyOp>(o)) pass(apply.getArgs());
     else if (auto defer = dyn_cast<DeferOp>(o)) pass(defer.getCaptures());
@@ -358,7 +385,7 @@ struct NixDeferPass : PassWrapper<NixDeferPass, OperationPass<ModuleOp>> {
       llvm::SmallString<16> nameBuf;
       (llvm::Twine("row") + llvm::Twine(thisRow)).toVector(nameBuf);
       llvm::StringRef name(nameBuf);
-      auto bodyOp = BodyOp::create(b, lambda.getLoc(), name, captured.size(), props, false, {}, /*first_demand=*/{});
+      auto bodyOp = BodyOp::create(b, lambda.getLoc(), name, captured.size(), props, false, {}, /*first_demand=*/{}, /*origin=*/{});
       Type value = nix::ValueType::get(&getContext());
       SmallVector<Type> types(captured.size() + 1, value);
       SmallVector<Location> locs(captured.size() + 1, lambda.getLoc());
@@ -382,14 +409,168 @@ struct NixDeferPass : PassWrapper<NixDeferPass, OperationPass<ModuleOp>> {
   }
 };
 
+/// kir-defer: Stage 0 of kir's sea of nodes, the identity schedule.  Each kir.lambda body becomes a son.pool row closed over
+/// what it reads of the enclosing function (the captures, in first-use order), and the lambda a son.defer of the row; nothing
+/// is reordered, removed or added, and son-mint restores the module.  A lambda with a non-local return (a kir.return naming an
+/// enclosing function: a lambda an inline function takes) returns from its caller's frame, so it stays where it is.
+struct KirDeferPass : PassWrapper<KirDeferPass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(KirDeferPass)
+  StringRef getArgument() const override { return "kir-defer"; }
+  StringRef getDescription() const override { return "Move each kir.lambda body to a son.pool row; the lambda becomes son.defer"; }
+  void getDependentDialects(DialectRegistry &registry) const override { registry.insert<SonDialect>(); }
+
+  void runOnOperation() override {
+    ModuleOp module = getOperation();
+    SmallVector<kir::LambdaOp> lambdas;
+    module.walk([&](kir::LambdaOp l) {
+      bool nonLocal = false;
+      l.getBody().walk([&](kir::ReturnOp r) { if (r.getTarget()) nonLocal = true; });
+      if (!nonLocal) lambdas.push_back(l);
+    });
+    if (lambdas.empty())
+      return;
+    PoolOp pool = poolOf(module);
+    unsigned row = pool.getRows().front().getOperations().size();
+    for (kir::LambdaOp lambda : llvm::reverse(lambdas)) { // inner before outer: an outer body takes the inner defer along
+      Region &body = lambda.getBody();
+      SetVector<Value> captured;
+      getUsedValuesDefinedAbove(body, captured);
+      OpBuilder b = OpBuilder::atBlockEnd(&pool.getRows().front());
+      llvm::SmallString<16> nameBuf;
+      (llvm::Twine("row") + llvm::Twine(row++)).toVector(nameBuf);
+      auto bodyOp = BodyOp::create(b, lambda.getLoc(), StringRef(nameBuf), captured.size(), lambda->getPropertiesAsAttribute(), false, {},
+                                   /*first_demand=*/{}, b.getStringAttr(kir::LambdaOp::getOperationName()));
+      Block *entry = &bodyOp.getBody().emplaceBlock();
+      for (Value c : captured) entry->addArgument(c.getType(), c.getLoc());
+      Block &old = body.front();
+      for (BlockArgument a : old.getArguments()) a.replaceAllUsesWith(entry->addArgument(a.getType(), a.getLoc()));
+      for (auto [i, c] : llvm::enumerate(captured))
+        Value(c).replaceUsesWithIf(entry->getArgument(i), [&](OpOperand &use) { return body.isAncestor(use.getOwner()->getParentRegion()); });
+      entry->getOperations().splice(entry->end(), old.getOperations());
+      OpBuilder at(lambda);
+      auto ref = SymbolRefAttr::get(&getContext(), kPool, {FlatSymbolRefAttr::get(&getContext(), StringRef(nameBuf))});
+      auto defer = DeferOp::create(at, lambda.getLoc(), lambda.getType(), ref, captured.getArrayRef());
+      lambda.getResult().replaceAllUsesWith(defer.getResult());
+      lambda.erase();
+    }
+  }
+};
+
+/// kir-suspend-live: stage 1 of kir's ladder (lifecycle and async).  Before each kir.call marked `suspend`, a son.live of
+/// the values defined above it that the coroutine still needs on resume: a use after the call in program order, or any
+/// use inside a kir.while that holds the call but not the definition (the next iteration).  The call's own operands and
+/// result are not among them unless used again.
+struct KirSuspendLivePass : PassWrapper<KirSuspendLivePass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(KirSuspendLivePass)
+  StringRef getArgument() const override { return "kir-suspend-live"; }
+  StringRef getDescription() const override { return "Before each suspending kir.call, a son.live of the values live when it resumes"; }
+  void getDependentDialects(DialectRegistry &registry) const override { registry.insert<SonDialect>(); }
+  /// whether use `u` runs after `call` (u not an ancestor of call): their ancestors in the innermost block holding both
+  static bool after(Operation *call, Operation *u) {
+    for (Block *b = call->getBlock(); b; b = b->getParentOp() ? b->getParentOp()->getBlock() : nullptr) {
+      Operation *cu = b->findAncestorOpInBlock(*u);
+      if (!cu) continue;
+      Operation *cc = b->findAncestorOpInBlock(*call);
+      if (cu == cc) return false; // u is an ancestor of call, or they part below: handled at the inner block
+      return cc->isBeforeInBlock(cu);
+    }
+    return false;
+  }
+  void runOnOperation() override {
+    SmallVector<kir::CallOp> calls;
+    getOperation().walk([&](kir::CallOp c) { if (c->hasAttr("suspend")) calls.push_back(c); });
+    for (kir::CallOp call : calls) {
+      SetVector<Value> live;
+      // candidates: block arguments and results of ops before the call, in each enclosing block
+      auto consider = [&](Value v) {
+        for (OpOperand &use : v.getUses()) {
+          Operation *u = use.getOwner();
+          if (u == call.getOperation()) continue;
+          if (after(call, u)) { live.insert(v); return; }
+          for (Operation *w = call->getParentOp(); w; w = w->getParentOp()) {
+            if (w->isAncestor(v.getParentRegion()->getParentOp()) && v.getParentRegion()->getParentOp() != w) break;
+            if (isa<kir::WhileOp>(w) && w->isAncestor(u) && !w->isAncestor(v.getParentBlock()->getParentOp())) { live.insert(v); return; }
+            if (w == v.getParentBlock()->getParentOp()) break;
+          }
+        }
+      };
+      for (Block *b = call->getBlock(); b; b = b->getParentOp() ? b->getParentOp()->getBlock() : nullptr) {
+        for (BlockArgument a : b->getArguments()) consider(a);
+        Operation *anc = b->findAncestorOpInBlock(*call);
+        for (Operation &o : *b) { if (&o == anc) break; for (Value r : o.getResults()) consider(r); }
+        Operation *p = b->getParentOp();
+        if (!p || isa<ModuleOp>(p) || p->hasTrait<OpTrait::IsIsolatedFromAbove>()) break;
+      }
+      OpBuilder at(call);
+      LiveOp::create(at, call.getLoc(), live.getArrayRef());
+    }
+  }
+};
+/// kir-cell-escape: stage 2 of kir's ladder (escape analysis).  Each kir.cell gets `escapes`: whether anything but a
+/// cell_get or cell_set of its own frame reads it -- a son.defer capturing it, a call it is passed to (a lifted local
+/// function takes the cell), or a kir.lambda reading it (one with a non-local return is inlined at its call: its frame is
+/// the enclosing one).  A cell that does not escape is a JVM local; one that does is a kotlin.jvm.internal.Ref.
+struct KirCellEscapePass : PassWrapper<KirCellEscapePass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(KirCellEscapePass)
+  StringRef getArgument() const override { return "kir-cell-escape"; }
+  StringRef getDescription() const override { return "Mark each kir.cell with whether it escapes its frame (escapes = true|false)"; }
+  static bool inlinedLambda(kir::LambdaOp l) {
+    bool nonLocal = false;
+    l.getBody().walk([&](kir::ReturnOp r) { if (r.getTarget()) nonLocal = true; });
+    return nonLocal;
+  }
+  void runOnOperation() override {
+    Builder b(&getContext());
+    getOperation().walk([&](kir::CellOp cell) {
+      bool escapes = false;
+      for (OpOperand &use : cell.getResult().getUses()) {
+        Operation *u = use.getOwner();
+        if (!isa<kir::CellGetOp, kir::CellSetOp>(u)) { escapes = true; break; }
+        for (Operation *p = u->getParentOp(); p && p != cell->getParentOp() && !p->isAncestor(cell); p = p->getParentOp())
+          if (auto l = dyn_cast<kir::LambdaOp>(p); l && !inlinedLambda(l)) { escapes = true; break; }
+        if (escapes) break;
+      }
+      cell->setAttr("escapes", b.getBoolAttr(escapes));
+    });
+  }
+};
+/// kir-peephole: stage 3 of kir's ladder (peepholes), local rewrites that keep every value:
+///  - a kir.cell_get right after a kir.cell_set of the same cell, in the same block, reads the value just written: its
+///    uses take that value (when its type is the get's), and the get goes;
+///  - a conversion of a value to its own type (kotlin.Int.toInt(), kotlin.Long.toLong(), ...) is the value.
+struct KirPeepholePass : PassWrapper<KirPeepholePass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(KirPeepholePass)
+  StringRef getArgument() const override { return "kir-peephole"; }
+  StringRef getDescription() const override { return "Forward a cell_set's value to the cell_get after it; drop identity conversions"; }
+  void runOnOperation() override {
+    SmallVector<Operation *> dead;
+    getOperation().walk([&](kir::CellGetOp get) {
+      auto set = dyn_cast_or_null<kir::CellSetOp>(get->getPrevNode());
+      if (!set || set.getCell() != get.getCell() || set.getValue().getType() != get.getResult().getType()) return;
+      get.getResult().replaceAllUsesWith(set.getValue());
+      dead.push_back(get);
+    });
+    static const char *self[] = {"kotlin.Int.toInt()", "kotlin.Long.toLong()", "kotlin.Short.toShort()", "kotlin.Byte.toByte()",
+                                 "kotlin.Char.toChar()", "kotlin.Double.toDouble()", "kotlin.Float.toFloat()"};
+    getOperation().walk([&](kir::CallOp call) {
+      if (call.getArgs().size() != 1 || call.getArgs()[0].getType() != call.getResult().getType()) return;
+      if (!llvm::is_contained(self, call.getCallee())) return;
+      call.getResult().replaceAllUsesWith(call.getArgs()[0]);
+      dead.push_back(call);
+    });
+    for (Operation *o : dead) o->erase();
+  }
+};
 struct SonMintPass : PassWrapper<SonMintPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SonMintPass)
   StringRef getArgument() const override { return "son-mint"; }
-  StringRef getDescription() const override { return "Make every son.defer a nix.lambda with its body; drop the pool"; }
+  StringRef getDescription() const override { return "Make every son.defer the lambda it came from (nix.lambda, or its row's origin) with its body; drop the pool"; }
 
   void runOnOperation() override {
     ModuleOp module = getOperation();
     module.walk([](ReleaseOp r) { r.erase(); }); // derived (son-release), and a minted lambda is not a frame
+    module.walk([](LiveOp r) { r.erase(); });    // derived (kir-suspend-live)
+    module.walk([](kir::CellOp c) { c->removeAttr("escapes"); }); // derived (kir-cell-escape)
     auto pool = module.lookupSymbol<PoolOp>(kPool);
     if (!pool)
       return;
@@ -403,7 +584,7 @@ struct SonMintPass : PassWrapper<SonMintPass, OperationPass<ModuleOp>> {
       for (DeferOp defer : defers) {
         auto row = cast<BodyOp>(SymbolTable::lookupSymbolIn(module, defer.getRowAttr()));
         OpBuilder b(defer);
-        OperationState state(defer.getLoc(), nix::LambdaOp::getOperationName());
+        OperationState state(defer.getLoc(), row.getOrigin() ? *row.getOrigin() : nix::LambdaOp::getOperationName());
         state.addTypes(defer.getType());
         state.addRegion();
         Operation *lambda = b.create(state);
@@ -582,6 +763,10 @@ struct SonExportPass : PassWrapper<SonExportPass, OperationPass<ModuleOp>> {
 void registerSonPasses() {
   static const bool registered = [] {
     PassRegistration<NixDeferPass>();
+    PassRegistration<KirDeferPass>();
+    PassRegistration<KirSuspendLivePass>();
+    PassRegistration<KirCellEscapePass>();
+    PassRegistration<KirPeepholePass>();
     PassRegistration<SonMintPass>();
     PassRegistration<SonReleasePass>();
     PassRegistration<SonExportPass>();

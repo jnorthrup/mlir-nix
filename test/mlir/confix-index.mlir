@@ -1,7 +1,7 @@
 // confix.index and confix.columns: a JSON text's index as TrikeShed's cursor and series, its Columns facet, and the
 // series ops that read it (slice, compare, sorted, bisect, first, second, j), lowered by trikeshed-lower-cursors (the two
 // confix ops into calls of their bodies, lowered/confix/ConfixIndex.mlir's functions), taken to LLVM by the stock pipeline
-// and run with those bodies and confix.ll's scanner (build/lib's TrikeShedRuntime carries both).  The text is
+// and run with those bodies and ConfixCore's scanner (build/lib's TrikeShedRuntime carries both).  The text is
 //   {"options":[{"path":["a","b"],"kind":"bool x","state":"set"},{"state":"none","path":["c"]},7,{"kind":"str","kind":"int"}],"etc":{"p":1}}
 // The expected values come from a separate reader of the text (rows in the order they open, a span's close inclusive,
 // an object's children its keys and values alternating), not from the scanner:

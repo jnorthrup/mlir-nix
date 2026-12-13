@@ -1,6 +1,6 @@
 //===- Confix.h - TrikeShed's Confix scanner as a dialect -----------------------------===//
 //
-// Generated from NixDialect/Confix.td.  The scanner is lib/Confix/confix.ll (LLVM IR), which confix-to-llvm calls; nothing of the scan is
+// Generated from NixDialect/Confix.td.  The scanner is lowered/confix/ConfixCore.mlir (LLVM IR), which confix-to-llvm calls; nothing of the scan is
 // in C++.  This header, lib/Dialect/ConfixDialect.cpp and the pass are the dialect's registration and its lowering.
 //
 //===----------------------------------------------------------------------===//

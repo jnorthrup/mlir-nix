@@ -1,5 +1,5 @@
 # mlnixci: build inside a Linux machine with mlnix built (MLIR_NIX/build, or MLNIX_BIN).  No C++: the server is MLIR
-# (src/*.mlir and query.mlir) lowered to LLVM IR, with TrikeShed's Confix scanner (mlir-nix lib/Confix/confix.ll), and
+# (src/*.mlir and query.mlir) lowered to LLVM IR, with TrikeShed's Confix scanner (mlir-nix lowered/confix/ConfixCore.mlir), and
 # linked with libc and liburing-ffi only.  It lives in mlir-nix (utils/mlnixci/), so MLIR_NIX defaults to the
 # enclosing checkout, wherever make is run from.
 #   make MLNIX_BIN=<mlir-nix build>/bin      the server (MLNIX_BIN defaults to the checkout's build/bin)
@@ -52,9 +52,9 @@ $(BUILD)/%.ll: src/%.mlir
 	mkdir -p $(BUILD)
 	$(LLVM_BIN)/mlir-opt $< $(LOWER) | $(LLVM_BIN)/mlir-translate --mlir-to-llvmir -o $@
 
-$(BUILD)/confix-scan.ll: $(MLIR_NIX)/lib/Confix/confix.ll
+$(BUILD)/confix-scan.ll: $(MLIR_NIX)/lowered/confix/ConfixCore.mlir
 	mkdir -p $(BUILD)
-	cp $< $@
+	$(LLVM_BIN)/mlir-opt $< --lift-cf-to-scf --convert-ub-to-llvm $(LOWER_BUFFERS) | $(LLVM_BIN)/mlir-translate --mlir-to-llvmir -o $@
 
 $(BUILD)/%.o: $(BUILD)/%.ll
 	$(LLVM_BIN)/clang -c -O2 -Wno-override-module $< -o $@

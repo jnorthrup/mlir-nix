@@ -1,5 +1,5 @@
 ; What TrikeShed's own YAML scanner (Syntax.scanYaml0 over parse/yaml/Yaml.kt, then buildTree; parse/confix/Confix.kt sha256 dfcd991246ea1674, parse/yaml/Yaml.kt
-; sha256 605af0411a2e7c08, as at TrikeShed 6228043e9 and unchanged since; built with Kotlin/Native 2.4.21) gives for 762 texts, as data for confix-check.ll: the lists
+; sha256 605af0411a2e7c08, as at TrikeShed 6228043e9 and unchanged since; built with Kotlin/Native 2.4.21) gives for 762 texts, as data for confix-check.mlir: the lists
 ; of YAML edge cases in confix-golden.kt, ten texts that Kotlin never answers (its parse loops for ever on `- #x: y` and its kin, so the fault Backward is this
 ; port's), and a spread of the 131,039 texts the whole corpus holds: the random block and flow texts of `confix-golden.kt runy 3 20000 ...`, every number
 ; and truth-value spelling of a 27-symbol alphabet up to three symbols, scalars that go on over several lines (some with control bytes, which
