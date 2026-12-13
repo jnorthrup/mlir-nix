@@ -5,7 +5,9 @@
 // `origin` attribute, so an IR -> kir -> IR round trip keeps IrStatementOrigin.  Callees are IdSignature-like strings: a
 // callee outside the module is not a symbol of it.  Types are the IR's own: `!kir.type<"kotlin.Int">`.
 //
-// This is the first slice: func, const, call, return.  when, type_op, lambda, get_var and the class ops follow.
+// The ops: func, const, call, lambda, return, throw, try/catch, when, while, branch, yield, continue, break,
+// unreachable, the cell (a mutable local) with get/set, the class ops (class, field, static, object, field/static
+// get/set), funcRef, stringConcat, spread/vararg and defaultArg.
 //
 //===----------------------------------------------------------------------===//
 

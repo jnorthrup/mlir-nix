@@ -265,4 +265,23 @@ Steps:
    - Who checks and who searches (Lean's kernel, Vampire, these layers): REASONING-SPLIT.md, three tests on Kali with
      their tables in bench/kali/reasoning-20261117/.
 
+7. kir: Kotlin's backend IR as a dialect, and its way into the shared dialects.
+   - The dialect is the IrModuleFragment a compiler plugin hands over after Fir2Ir, imported 1:1 (`kir.func`, `const`,
+     `call`, `lambda`, `return`, `throw`, try/catch, `when`, `while`, `branch`, `yield`, `continue`, `break`,
+     `unreachable`, the `cell` of a mutable local with get/set, the class ops, `funcRef`, `stringConcat`,
+     spread/vararg, `defaultArg`; include/NixDialect/Kir.td, lib/Dialect/KirDialect.cpp). Every op carries the origin
+     the IR gave its node as an attribute, so an IR -> kir -> IR round trip keeps IrStatementOrigin; callees are
+     IdSignature-like strings, not symbols; types are the IR's own (`!kir.type<"kotlin.Int">`, a mutable local
+     `!kir.cell<"kotlin.Int">`).
+   - Through Son: `--kir-defer` (a node's body as a region Son schedules), `--kir-cell-escape` (a cell that does not
+     escape is SSA again), `--kir-peephole`, `--kir-suspend-live` (what a suspension point keeps alive).
+   - To the shared dialects: `--kir-to-std` (lib/Dialect/KirToStd.cpp) lowers the numeric core to func/cf/arith/memref
+     and leaves an op that reaches outside the core as a named kir op.
+   - The other end is TrikeShed's: its build imports K2's IR of a package to kir with the compiler plugin
+     (src/kirPlugin), mlnix schedules it, and the kir JVM backend writes the classes; the TypeScript front end
+     (src/tsKir, tsgo) imports to the same kir. test/mlir/kir-*.mlir is the dialect's 10 tests (round trip, defer,
+     cell escape, peephole, suspend live, effects, invalid, to-std for the core, an int and a call).
+   - Not done: a type_op for a type the IR computes at run time.
+
 Each step: lang 487/487 on both schedules (229 exact), mlir tests, the three workloads' answers, and the Kali difftest.
+
