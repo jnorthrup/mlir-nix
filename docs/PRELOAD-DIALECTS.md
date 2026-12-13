@@ -283,5 +283,25 @@ Steps:
      cell escape, peephole, suspend live, effects, invalid, to-std for the core, an int and a call).
    - Not done: a type_op for a type the IR computes at run time.
 
+8. kursive: regular expressions as TrikeShed's parser combinators.
+   - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a
+     rewind, and the grammar is the combinators - `kursive.set` (a byte of a 256-bit set), `lit`, `then`, `or`
+     (Kotlin's ordered choice, or with `longest` the POSIX alternation), `repeat` [min, max], `group` (a capture),
+     `bol`, `eol`, `empty` (include/NixDialect/Kursive.td).
+   - `--re2mlir` reads a POSIX extended regex (`kursive.pattern`, what builtins.match and builtins.split take) into
+     them, accepting and rejecting what Kursive.h's compiler accepts and rejects (Invalid, Space).
+     `--kursive-to-program` lowers each `kursive.regex` to the Step/Set Program that mlnix_kursive_walk
+     (lowered/nixeval/KursiveOps.mlir) runs, as constant globals; the passes are in lib/Dialect/KursiveDialect.cpp.
+   - Tests: test/mlir/kursive-import.mlir, kursive-program.mlir, kursive-run.mlir, kursive-invalid.mlir.
+
+9. mlnix control: how the utility runs, as IR.
+   - The Nix dialects say what a program is; this one says how mlnix runs it (include/NixDialect/MlnixControl.td):
+     `mlnix.session` is one configured run - a symbol, isolated from above, whose body is settings and requests
+     (`mlnix.schedule` eager or minted on demand, `pipeline`, `prelower`, `census`, `eval`). A setting names which
+     C++ reads it: an EvalSettings field or the environment variable that fills it.
+   - Not done: nothing in the evaluator emits or reads these ops yet; a reader (`mlnix --session FILE`, filling
+     EvalSettings from a session) is the next step. Until it lands they are parsed, printed and verified by
+     test/mlir/control.mlir and control-invalid.mlir.
+
 Each step: lang 487/487 on both schedules (229 exact), mlir tests, the three workloads' answers, and the Kali difftest.
 
