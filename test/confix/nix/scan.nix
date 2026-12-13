@@ -99,10 +99,13 @@ let
     in
     parent: byParent.${toString parent} or [ ];
 
-  # Not done: scalars are not indexed (this indexes containers only), the CBOR
-  # and YAML syntaxes are not scanned, and key names are not resolved
-  # (KeyToChild).  What it does is enough to time a Nix evaluation of the same
-  # scan the MLIR side runs.
+  # Not done, and why: scalars are not indexed (this indexes containers
+  # only); the CBOR syntax needs a byte's numeric value, and Nix has no
+  # ord/char primitive (this mlnix registers none) - only text is readable;
+  # YAML is a whole indentation parser on the Kotlin side
+  # (borg.trikeshed.parse.yaml.YamlParser), not a byte scan; and key names
+  # are not resolved (KeyToChild).  What it does is enough to time a Nix
+  # evaluation of the same scan the MLIR side runs.
 in
 {
   inherit scan index children;
