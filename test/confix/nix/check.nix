@@ -16,12 +16,17 @@ let
   stray = flat ''1 ] 2'';
   # an escaped quote never closes the string, so the [ inside it opens nothing
   escaped = flat ''"a\"[b" ]'';
+  # a row's children: the rows it encloses, no other row nearest to them
+  nestedKids = scan.children ''{"a":[1]}'';
 in
 [
   (ok (nested == [ [ 5 7 "ARRAY" 1 ] [ 0 8 "OBJECT" 0 ] ]) "nested spans ${builtins.toJSON nested}")
   (ok (unclosed == [ [ 0 4 "ARRAY" 0 ] ]) "unclosed ${builtins.toJSON unclosed}")
   (ok (stray == [ ]) "stray ${builtins.toJSON stray}")
   (ok (escaped == [ ]) "escaped ${builtins.toJSON escaped}")
+  (ok (map (r: r.open) (nestedKids (-1)) == [ 0 ]) "the root under the whole text")
+  (ok (map (r: r.open) (nestedKids 0) == [ 5 ]) "the array under the root")
+  (ok (nestedKids 5 == [ ]) "the array encloses no container")
   (ok ((scan.summary ''{"a":[1]}'').checksum == 170) "checksum")
   (ok ((scan.summary ''{"a":[1]}'').maxDepth == 1) "maxDepth")
   "ok"
