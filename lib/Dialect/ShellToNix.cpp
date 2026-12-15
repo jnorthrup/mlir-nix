@@ -89,7 +89,7 @@ struct ShellToNixPass : PassWrapper<ShellToNixPass, OperationPass<ModuleOp>> {
         return WalkResult::advance();
       }
       if (auto rd = dyn_cast<shell::RedirectOp>(op)) {
-        SmallVector<Value> args{rd.getPlan(), l.str(rd.getKind())};
+        SmallVector<Value> args{rd.getPlan(), l.str(stringifyKind(rd.getKind()))};
         if (Value target = rd.getTarget()) args.push_back(target);
         rd.getOut().replaceAllUsesWith(l.apply(l.builtin("shell.redirect"), args));
         rd.erase();

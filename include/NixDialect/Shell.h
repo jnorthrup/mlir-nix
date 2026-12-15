@@ -19,6 +19,8 @@
 #define GET_TYPEDEF_CLASSES
 #include "NixDialect/ShellTypes.h.inc"
 
+#include "NixDialect/ShellEnums.h.inc"
+
 #define GET_OP_CLASSES
 #include "NixDialect/Shell.h.inc"
 

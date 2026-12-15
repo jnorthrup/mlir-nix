@@ -12,6 +12,7 @@
 
 include "mlir/IR/OpBase.td"
 include "mlir/IR/AttrTypeBase.td"
+include "mlir/IR/EnumAttr.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
 def Shell_Dialect : Dialect {
@@ -75,6 +76,19 @@ def Shell_ConcatOp : Shell_Op<"concat", [Pure]> {
   let hasCanonicalizer = 1;
 }
 
+def Shell_Out : I32EnumAttrCase<"Out", 0, "out">;
+def Shell_Append : I32EnumAttrCase<"Append", 1, "append">;
+def Shell_Err : I32EnumAttrCase<"Err", 2, "err">;
+def Shell_ErrAppend : I32EnumAttrCase<"ErrAppend", 3, "err_append">;
+def Shell_In : I32EnumAttrCase<"In", 4, "in">;
+def Shell_Heredoc : I32EnumAttrCase<"Heredoc", 5, "heredoc">;
+def Shell_ErrToOut : I32EnumAttrCase<"ErrToOut", 6, "err_to_out">;
+def Shell_Kind : I32EnumAttr<"Kind", "what a redirect does with a stream",
+    [Shell_Out, Shell_Append, Shell_Err, Shell_ErrAppend, Shell_In, Shell_Heredoc, Shell_ErrToOut]> {
+  let cppNamespace = "::mlir::shell";
+}
+def Shell_KindAttr : EnumAttr<Shell_Dialect, Shell_Kind, "kind">;
+
 def Shell_RedirectOp : Shell_Op<"redirect"> {
   let summary = "where one stream of the plan goes";
   let description = [{
@@ -83,7 +97,7 @@ def Shell_RedirectOp : Shell_Op<"redirect"> {
     names another descriptor and takes no target. The ops are chained in the order written, so
     `> f 2>&1` and `2>&1 > f` differ as they do in bash.
   }];
-  let arguments = (ins Shell_PlanType:$plan, Optional<Shell_WordType>:$target, I32Attr:$fd, StrAttr:$kind);
+  let arguments = (ins Shell_PlanType:$plan, Optional<Shell_WordType>:$target, I32Attr:$fd, Shell_Kind:$kind);
   let results = (outs Shell_PlanType:$out);
   let assemblyFormat = "$plan $fd $kind ($target^)? attr-dict `:` type($out)";
   let hasVerifier = 1;

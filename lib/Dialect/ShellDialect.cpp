@@ -12,6 +12,8 @@
 #define GET_TYPEDEF_CLASSES
 #include "NixDialect/ShellTypes.cpp.inc"
 
+#include "NixDialect/ShellEnums.cpp.inc"
+
 #define GET_OP_CLASSES
 #include "NixDialect/Shell.cpp.inc"
 
@@ -87,14 +89,10 @@ void ConcatOp::getCanonicalizationPatterns(RewritePatternSet &patterns, MLIRCont
 /// `fd kind target?`: a kind that writes a stream needs a word, and the one that names a
 /// descriptor must not have one.
 LogicalResult RedirectOp::verify() {
-  StringRef kind = getKind();
-  bool known = kind == "out" || kind == "append" || kind == "err" || kind == "err_append" ||
-               kind == "in" || kind == "heredoc" || kind == "err_to_out";
-  if (!known) return emitOpError("has an unknown kind \"") << kind << "\"";
-  if (kind == "err_to_out") {
+  if (getKind() == Kind::ErrToOut) {
     if (getTarget()) return emitOpError("err_to_out names a descriptor and takes no target word");
   } else if (!getTarget()) {
-    return emitOpError("needs the target word of an ") << kind << " redirect";
+    return emitOpError("needs the target word of an ") << stringifyKind(getKind()) << " redirect";
   }
   return success();
 }

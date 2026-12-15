@@ -42,7 +42,7 @@
 %n = shell.noop : !shell.plan
 %s = shell.seq %p, %n : !shell.plan
 shell.print %s
-%d = shell.redirect %s 1 "out" %a : !shell.plan
+%d = shell.redirect %s 1 out %a : !shell.plan
 
 // The same module as Nix text, which mlnix reads with the shell prims bound:
 // RUN: mlnix-opt --shell-to-nix %s | mlnix-translate --mlir-to-nix | FileCheck %s --check-prefix=TEXT

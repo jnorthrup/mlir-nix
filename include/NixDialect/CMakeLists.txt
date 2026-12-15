@@ -78,6 +78,8 @@ mlir_tablegen(ShellDialect.h.inc -gen-dialect-decls -dialect=shell)
 mlir_tablegen(ShellDialect.cpp.inc -gen-dialect-defs -dialect=shell)
 mlir_tablegen(ShellTypes.h.inc -gen-typedef-decls -typedefs-dialect=shell)
 mlir_tablegen(ShellTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=shell)
+mlir_tablegen(ShellEnums.h.inc -gen-enum-decls)
+mlir_tablegen(ShellEnums.cpp.inc -gen-enum-defs)
 
 add_public_tablegen_target(MLIRNixOpsIncGen)
 

@@ -48,5 +48,5 @@
 shell.print %g
 
 // CHECK-LABEL: shell.redirect
-// CHECK-SAME: 1 "out"
-%rd = shell.redirect %g 1 "out" %lit : !shell.plan
+// CHECK-SAME: 1 out
+%rd = shell.redirect %g 1 out %lit : !shell.plan
