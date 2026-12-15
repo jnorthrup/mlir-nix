@@ -37,6 +37,12 @@ add_executable(mlnix-parse mlnix-parse.cpp)
 target_link_libraries(mlnix-parse PRIVATE NixFrontend)
 llvm_update_compile_flags(mlnix-parse)
 
+# The dialect as text: `--mlir-to-nix` (lib/Dialect/NixToText.cpp). mlnix-opt exposes no
+# translations, so this tool is where the registration is linked.
+add_executable(mlnix-translate mlnix-translate.cpp)
+target_link_libraries(mlnix-translate PRIVATE MLIRNix MLIRTranslateLib MLIRSupport)
+llvm_update_compile_flags(mlnix-translate)
+
 # The C surface of the dialects (include/mlnix-c/MlnixC.h): what Kotlin/Native's cinterop links (TrikeShed's mlirMain).
 add_library(mlnix-c SHARED mlnix-c.cpp)
 set_target_properties(mlnix-c PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)

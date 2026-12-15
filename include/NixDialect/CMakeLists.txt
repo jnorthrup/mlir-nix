@@ -70,6 +70,15 @@ mlir_tablegen(KursiveDialect.cpp.inc -gen-dialect-defs -dialect=kursive)
 mlir_tablegen(KursiveTypes.h.inc -gen-typedef-decls -typedefs-dialect=kursive)
 mlir_tablegen(KursiveTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=kursive)
 
+# The nix-std shell line as a plan (Shell.td): commands, joins and the plan type
+set(LLVM_TARGET_DEFINITIONS Shell.td)
+mlir_tablegen(Shell.h.inc -gen-op-decls)
+mlir_tablegen(Shell.cpp.inc -gen-op-defs)
+mlir_tablegen(ShellDialect.h.inc -gen-dialect-decls -dialect=shell)
+mlir_tablegen(ShellDialect.cpp.inc -gen-dialect-defs -dialect=shell)
+mlir_tablegen(ShellTypes.h.inc -gen-typedef-decls -typedefs-dialect=shell)
+mlir_tablegen(ShellTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=shell)
+
 add_public_tablegen_target(MLIRNixOpsIncGen)
 
 # The continents' IRDL declaration, embedded in the binary as a raw string

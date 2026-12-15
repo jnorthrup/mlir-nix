@@ -6,6 +6,7 @@
 #include "NixDialect/Confix.h"
 #include "NixDialect/Kif.h"
 #include "NixDialect/Kursive.h"
+#include "NixDialect/Shell.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -673,6 +674,7 @@ void mlir::nix::registerNixPasses() {
     kir::registerKirToStdPass();
     confix::registerConfixPasses();
     kursive::registerKursivePasses();
+    shell::registerShellToNixPass();
     PassPipelineRegistration<>("nix-simplify",
                                "Devirtualize primops, fold constants, remove dead (cyclic) bindings",
                                [](OpPassManager &pm) {

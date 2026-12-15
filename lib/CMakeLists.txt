@@ -13,9 +13,12 @@ add_mlir_dialect_library(MLIRNix
   Dialect/KirToStd.cpp
   Dialect/ConfixDialect.cpp
   Dialect/KursiveDialect.cpp
+  Dialect/ShellDialect.cpp
+  Dialect/ShellToNix.cpp
+  Dialect/NixToText.cpp
   PARTIAL_SOURCES_INTENDED
   DEPENDS MLIRNixOpsIncGen TrikeShedIncGen
-  LINK_LIBS PUBLIC MLIRTrikeShed MLIRIR MLIRPass MLIRTransforms MLIRTransformUtils MLIRRewrite MLIRSideEffectInterfaces MLIRIRDL MLIRParser MLIRLLVMDialect
+  LINK_LIBS PUBLIC MLIRTrikeShed MLIRIR MLIRPass MLIRTransforms MLIRTransformUtils MLIRRewrite MLIRSideEffectInterfaces MLIRIRDL MLIRParser MLIRLLVMDialect MLIRTranslateLib
                    MLIRArithDialect MLIRControlFlowDialect MLIRFuncDialect MLIRMemRefDialect)
 
 

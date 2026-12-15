@@ -10,6 +10,7 @@
 
 #include "Composite/TrikeShed.h"
 #include "NixDialect/NixDialect.h"
+#include "NixDialect/Shell.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -21,6 +22,7 @@ namespace mlir::nix {
 inline void registerToolDialects(DialectRegistry &registry) {
   registry.insert<arith::ArithDialect, async::AsyncDialect, cf::ControlFlowDialect, func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
   registerNixDialects(registry);
+  registry.insert<shell::ShellDialect>();
   composite::registerTrikeShedDialect(registry);
 }
 } // namespace mlir::nix

@@ -139,6 +139,10 @@ LogicalResult loadPrimDialects(MLIRContext *ctx, NixDialect &core);
 /// `nix.expr`, mlnix-opt a module.
 void registerNixPasses();
 
+/// mlnix-translate's `--mlir-to-nix`: the subset of the nix dialect the shell lowering
+/// produces, printed as the Nix text mlnix reads (lib/Dialect/NixToText.cpp).
+void registerNixTranslations();
+
 /// `nix.apply (builtin|builtins.X) args` -> continent op (single walk).
 void devirtualizePrims(Operation *root);
 
