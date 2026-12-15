@@ -41,8 +41,8 @@ std::string nameOf(StringRef n) {
   return out + "\"";
 }
 
-std::string textOf(StringRef s) {
-  std::string out = "\"";
+/// [s] with the characters a Nix string literal must escape.
+void escapeInto(std::string &out, StringRef s) {
   for (char c : s) {
     if (c == '"' || c == '\\')
       out += '\\';
@@ -55,7 +55,12 @@ std::string textOf(StringRef s) {
     }
     out += c;
   }
-  return out + "\"";
+}
+
+std::string textOf(StringRef s) {
+  std::string out;
+  escapeInto(out, s);
+  return "\"" + out + "\"";
 }
 
 class Printer {
@@ -67,6 +72,14 @@ public:
     return llvm::TypeSwitch<Operation *, std::string>(op)
         .Case<StringOp>([&](StringOp s) { return textOf(s.getValue().str()); })
         .Case<IntOp>([&](IntOp i) { return std::to_string(i.getValue()); })
+        .Case<FloatOp>([&](FloatOp f) {
+          char buf[32];
+          std::snprintf(buf, sizeof buf, "%g", f.getValue().convertToDouble());
+          std::string out(buf);
+          if (out.find('.') == std::string::npos && out.find('e') == std::string::npos)
+            out += ".0"; // a Nix float literal needs its point
+          return out;
+        })
         .Case<BoolOp>([&](BoolOp b) { return b.getValue() ? "true" : "false"; })
         .Case<NullOp>([&](NullOp) { return std::string("null"); })
         .Case<BuiltinOp>([&](BuiltinOp b) { return b.getName().str(); })
@@ -82,7 +95,19 @@ public:
           auto values = a.getValues();
           for (auto [n, v] : llvm::zip(names, values))
             out += nameOf(n.str()) + " = " + name(v) + "; ";
+          for (auto [n, v] : llvm::zip(a.getDynNames(), a.getDynValues()))
+            out += "${" + name(n) + "} = " + name(v) + "; ";
           return out + "}";
+        })
+        .Case<PathOp>([&](PathOp p) { return std::string(p.getValue().str()); })
+        .Case<WithVarOp>([&](WithVarOp w) {
+          // The scopes are innermost first; Nix nests the outermost `with` outside.
+          std::string out = "(";
+          for (Value s : llvm::reverse(w.getScopes()))
+            out += "with " + name(s) + "; ";
+          out += w.getName().str();
+          out += ")";
+          return out;
         })
         .Case<ApplyOp>([&](ApplyOp ap) {
           std::string out = "(" + name(ap.getCallee());
@@ -90,11 +115,74 @@ public:
             out += " " + name(arg);
           return out + ")";
         })
+        .Case<EqOp>([&](EqOp e) { return binary(e.getLhs(), " == ", e.getRhs()); })
+        .Case<NeqOp>([&](NeqOp e) { return binary(e.getLhs(), " != ", e.getRhs()); })
+        .Case<AndOp>([&](AndOp e) { return binary(e.getLhs(), " && ", e.getRhs()); })
+        .Case<OrOp>([&](OrOp e) { return binary(e.getLhs(), " || ", e.getRhs()); })
+        .Case<ImplOp>([&](ImplOp e) { return binary(e.getLhs(), " -> ", e.getRhs()); })
+        .Case<UpdateOp>([&](UpdateOp e) { return binary(e.getLhs(), " // ", e.getRhs()); })
+        .Case<ConcatListsOp>([&](ConcatListsOp e) { return binary(e.getLhs(), " ++ ", e.getRhs()); })
+        .Case<NotOp>([&](NotOp n) { return "(! " + name(n.getOperand()) + ")"; })
+        .Case<ConcatStringsOp>([&](ConcatStringsOp c) {
+          if (c.getParts().empty())
+            return std::string("\"\"");
+          std::string out = "(";
+          bool first = true;
+          for (Value p : c.getParts()) {
+            if (!first)
+              out += " + ";
+            out += name(p);
+            first = false;
+          }
+          return out + ")";
+        })
+        .Case<IfOp>([&](IfOp i) {
+          return "(if " + name(i.getCond()) + " then " + name(i.getThenValue()) + " else " +
+                 name(i.getElseValue()) + ")";
+        })
+        .Case<AssertOp>([&](AssertOp a) { return "(assert " + name(a.getCond()) + "; " + name(a.getBody()) + ")"; })
+        .Case<SelectOp>([&](SelectOp s) {
+          std::string path = attrPath(s.getPath(), s.getDynKeys());
+          std::string out = "(" + name(s.getBase()) + (path.empty() ? "" : "." + path);
+          if (Value d = s.getDefaultValue())
+            out += " or " + name(d);
+          return out + ")";
+        })
+        .Case<HasAttrOp>([&](HasAttrOp h) {
+          return "(" + name(h.getBase()) + " ? " + attrPath(h.getPath(), h.getDynKeys()) + ")";
+        })
+        .Case<InterpolateOp>([&](InterpolateOp ip) {
+          std::string out = "\"";
+          for (Value p : ip.getParts()) {
+            if (auto str = p.getDefiningOp<StringOp>())
+              escapeInto(out, str.getValue().str());
+            else
+              out += "${" + name(p) + "}";
+          }
+          return out + "\"";
+        })
         .Default([](Operation *) { return std::string(); });
   }
 
 private:
   std::string name(Value v) { return names.lookup(v); }
+
+  std::string binary(Value l, StringRef op, Value r) { return "(" + name(l) + op.str() + name(r) + ")"; }
+
+  /// An attribute path as Nix writes it: a literal component by name, a computed one as ${k}.
+  std::string attrPath(ArrayRef<nixfe::Name> path, OperandRange dyn) {
+    std::string out;
+    unsigned k = 0;
+    for (const nixfe::Name &n : path) {
+      if (!out.empty())
+        out += ".";
+      if (n.isNull())
+        out += "${" + name(dyn[k++]) + "}";
+      else
+        out += nameOf(n.str());
+    }
+    return out;
+  }
 
   DenseMap<Value, std::string> &names;
 };
