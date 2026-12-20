@@ -26,6 +26,7 @@ IR, but the evaluator runs the `nix` ops as C++ nodes, so the Nix path bypasses 
 | `mlnix-c` | the C surface of the dialects (`include/mlnix-c/MlnixC.h`), what Kotlin/Native's cinterop links |
 | `graal/` | nix-truffle, the Graal/Truffle arm: it reads the IR that `mlnix-opt --son-export` writes and runs it |
 | `utils/mlnixci/` | mlnix's configuration interface (formerly mini-luci), after OpenWrt's LuCI: a NixOS configuration's options rendered as a manifest, with its facets written as Nix code, a what-if overlay, the running system's values beside the configured ones, and a server written in MLIR with no C++ ([docs/MLNIXCI.md](docs/MLNIXCI.md)) |
+| `utils/mach/` | a kernel as IR, booted: `test/mlir/mach.mlir` (ports that fire their subscribers, in the `mach` dialect) lowered through `trikeshed` and linked with a runtime and a device module written in MLIR, as a flat image for QEMU's virt machine on aarch64 and riscv64; the same module runs hosted, and `make check` holds the two to the same output ([docs/SYNAPSE-KERNEL.md](docs/SYNAPSE-KERNEL.md) is the design, [docs/PRELOAD-DIALECTS.md](docs/PRELOAD-DIALECTS.md) step 10 what is built) |
 
 ## The dialects
 
@@ -40,6 +41,9 @@ IR, but the evaluator runs the `nix` ops as C++ nodes, so the Nix path bypasses 
   ([docs/SEA-OF-NODES.md](docs/SEA-OF-NODES.md)).
 - `trikeshed` and `confix` are series, cursors and joins as ops, and Confix's index of a JSON text. `trikeshed-lower-cursors`
   lowers them to `scf`, `arith` and `memref` ([docs/PRELOAD-DIALECTS.md](docs/PRELOAD-DIALECTS.md)).
+- `mach` is a kernel's channels: a port is a ring (`!trikeshed.lane<ring q, ...>`), a send right is wired where it
+  is made to the port's one subscriber, and a send to a full port fires it. `mach-to-trikeshed` lowers the dialect
+  whole into `trikeshed`.
 - `kif` is KIF theories, with the ontology's relations (subclass, instance, domain, range, holds) as typed ops.
   `kif-to-trikeshed` lays a theory out as cursors
   ([docs/REASONING-SPLIT.md](docs/REASONING-SPLIT.md): who reasons over SUMO, with the numbers).
@@ -246,6 +250,7 @@ frames at their return. The research counters it carried until 18 November, with
     nix build .#checks.x86_64-linux.kif          # the same, in the sandbox, against the reasoner pinned in flake.nix
     python3 scripts/confix-corpus.py build/bin/mlnix-parse test/confix  # the Confix scan and the lexer agree on test/confix
     make -C utils/mlnixci check NIXPKGS_LIB=...  # mlnixci's compiled query against the counted one, then its end-to-end test
+    make -C utils/mach check                     # the kernel booted under QEMU (ARCH=aarch64 or riscv64) against the same module run hosted
 
 The `scripts/*-check.cc` programs check the Composite headers' laws one by one (each says at its top how it is built).
 Set `MLNIX_DEFER=1` to run the evaluator's tests on the demand schedule. `scripts/ab.py` times two builds against each other,

@@ -442,6 +442,18 @@ struct LaneColumn {
   }
 };
 
+/// A lane kept as a ring (LaneType's `ring`: the rows it has room for, 0 for a lane that grows) is RingSeries.kt's
+/// cells, all in its maker's frame: its count at 0 and its head at 1 (the rows that have gone), then each column's rows.
+/// Row i of those it holds, the oldest first, lies at (head + i) & (ring - 1).
+unsigned ringOf(Type t) {
+  auto lane = dyn_cast<LaneType>(t);
+  return lane ? lane.getRing() : 0;
+}
+Value ringPlace(OpBuilder &b, Location loc, Value state, unsigned ring, Value i) {
+  Value head = load(b, loc, state, cIndex(b, loc, 1));
+  return arith::AndIOp::create(b, loc, arith::AddIOp::create(b, loc, head, i), cIndex(b, loc, ring - 1));
+}
+
 struct SizeLowering : Lowering<SizeOp> {
   using Lowering::Lowering;
   LogicalResult matchAndRewrite(SizeOp op, OneToNOpAdaptor a, ConversionPatternRewriter &rw) const override {
@@ -458,7 +470,10 @@ struct AtLowering : Lowering<AtOp> {
     if (a.getIndex().size() != 1) return rw.notifyMatchFailure(op, "an index is one value");
     if (!isa<LaneType>(op.getSeries().getType())) return replaceWith(rw, op, loadAll(rw, op.getLoc(), xs, a.getIndex()[0])), success();
     if (xs.size() != 2) return op.emitOpError("reads a lane of one column (trikeshed.take gives one)");
-    auto [page, at] = LaneColumn(xs[1]).cell(rw, op.getLoc(), toIndex(rw, op.getLoc(), a.getIndex()[0])); // where the row lies
+    Value i = toIndex(rw, op.getLoc(), a.getIndex()[0]);
+    if (unsigned ring = ringOf(op.getSeries().getType()))
+      return rw.replaceOp(op, load(rw, op.getLoc(), xs[1], ringPlace(rw, op.getLoc(), xs[0], ring, i))), success();
+    auto [page, at] = LaneColumn(xs[1]).cell(rw, op.getLoc(), i); // where the row lies
     rw.replaceOp(op, load(rw, op.getLoc(), page, at));
     return success();
   }
@@ -1300,6 +1315,11 @@ struct LaneLowering : Lowering<LaneOp> {
     SmallVector<Value> lane;
     for (Type t : cells) lane.push_back(memref::AllocaOp::create(rw, loc, cast<MemRefType>(t)));
     store(rw, loc, zero, lane[0], zero);
+    if (ringOf(op.getType())) { // a ring: its head beside its count and its rows, all here; no page to open, none to give back
+      store(rw, loc, zero, lane[0], cIndex(rw, loc, 1));
+      replaceWith(rw, op, lane);
+      return success();
+    }
     for (LaneColumn c : ArrayRef<Value>(lane).drop_front()) {
       Value first = memref::AllocaOp::create(rw, loc, MemRefType::get({kLaneFrame}, c.page));
       store(rw, loc, memref::AllocaOp::create(rw, loc, c.page), first, zero);
@@ -1324,11 +1344,26 @@ struct AppendLowering : Lowering<AppendOp> {
     Location loc = op.getLoc();
     ValueRange lane = a.getLane();
     ArrayRef<ValueRange> cells = a.getCells();
+    unsigned ring = ringOf(op.getLane().getType());
+    auto element = [&](Value box) { return ring ? cast<MemRefType>(box.getType()).getElementType() : LaneColumn(box).page.getElementType(); };
     bool fits = cells.size() + 1 == lane.size();
     for (auto [box, cell] : llvm::zip(lane.drop_front(), cells))
-      fits = fits && cell.size() == 1 && cell[0].getType() == LaneColumn(box).page.getElementType();
+      fits = fits && cell.size() == 1 && cell[0].getType() == element(box);
     if (!fits) return op.emitOpError("takes one cell a column of its lane, of the column's type");
     Value zero = cIndex(rw, loc, 0), n = load(rw, loc, lane[0], zero);
+    if (ring) {
+      // RingSeries.append: the row goes after the newest.  Where the ring is full that place is the oldest row's, which
+      // goes (the append drains it to nowhere) as the head moves on, and the count stays.  The row's index is the last.
+      Value one = cIndex(rw, loc, 1), head = load(rw, loc, lane[0], one);
+      Value full = arith::CmpIOp::create(rw, loc, arith::CmpIPredicate::eq, n, cIndex(rw, loc, ring));
+      Value place = ringPlace(rw, loc, lane[0], ring, n);
+      for (auto [box, cell] : llvm::zip(lane.drop_front(), cells)) store(rw, loc, cell[0], box, place);
+      Value held = arith::SelectOp::create(rw, loc, full, n, arith::AddIOp::create(rw, loc, n, one));
+      store(rw, loc, arith::SelectOp::create(rw, loc, full, arith::AddIOp::create(rw, loc, head, one), head), lane[0], one);
+      store(rw, loc, held, lane[0], zero);
+      rw.replaceOp(op, arith::SubIOp::create(rw, loc, held, one));
+      return success();
+    }
     for (auto [box, cell] : llvm::zip(lane.drop_front(), cells)) {
       LaneColumn c(box);
       c.open(rw, loc, n);
@@ -1350,6 +1385,8 @@ struct LaneTakeLowering : Lowering<TakeOp> {
     if (!isa<LaneType>(op.getOf().getType())) return failure();
     if (!matchPattern(op.getColumn(), m_ConstantInt(&c)) || c.getZExtValue() + 1 >= lane.size())
       return op.emitOpError("takes a lane's column by a constant index");
+    if (ringOf(op.getOf().getType()) != ringOf(op.getValue().getType()))
+      return op.emitOpError("takes a ring's column as a ring of the same room: the column has the ring's head and count");
     replaceWith(rw, op, ValueRange{lane[0], lane[1 + c.getZExtValue()]});
     return success();
   }
@@ -1361,6 +1398,8 @@ struct AnchorLowering : Lowering<AnchorOp> {
   LogicalResult matchAndRewrite(AnchorOp op, OneToNOpAdaptor a, ConversionPatternRewriter &rw) const override {
     Location loc = op.getLoc();
     ValueRange lane = a.getCells();
+    if (ringOf(op.getCells().getType()))
+      return op.emitOpError("anchors in a lane that grows, not in a ring: a ring's row changes its index when an older one goes");
     if (lane.size() != 2 || !isa<IntegerType>(LaneColumn(lane[1]).page.getElementType()))
       return op.emitOpError("anchors in a lane of one integer column (a cell never forced is 0)");
     LaneColumn c(lane[1]);
@@ -1383,20 +1422,35 @@ struct AnchorLowering : Lowering<AnchorOp> {
   }
 };
 
+/// drained(ring): its head, the rows it has let go.
+struct DrainedLowering : Lowering<DrainedOp> {
+  using Lowering::Lowering;
+  LogicalResult matchAndRewrite(DrainedOp op, OneToNOpAdaptor a, ConversionPatternRewriter &rw) const override {
+    if (!ringOf(op.getRing().getType())) return op.emitOpError("reads the rows a ring has let go: a lane that grows lets none go");
+    rw.replaceOp(op, load(rw, op.getLoc(), a.getRing()[0], cIndex(rw, op.getLoc(), 1)));
+    return success();
+  }
+};
+
 /// The lane's type (the count, then a box a column) and the patterns of the ops that only a lane has.
 void populateLaneLowering(CursorTypes &types, RewritePatternSet &patterns) {
   types.addConversion([&types](LaneType t, SmallVectorImpl<Type> &out) -> std::optional<LogicalResult> {
-    SmallVector<Type> cells{MemRefType::get({1}, IndexType::get(t.getContext()))};
+    int64_t ring = t.getRing();
+    SmallVector<Type> cells{MemRefType::get({ring ? 2 : 1}, IndexType::get(t.getContext()))}; // the count; a ring's head after it
     for (Type column : t.getColumns()) {
       Type element = types.convertType(column);
       if (!element || !element.isIntOrFloat()) return failure();
+      if (ring) {
+        cells.push_back(MemRefType::get({ring}, element));
+        continue;
+      }
       auto page = MemRefType::get({int64_t(1) << laneShift(element)}, element);
       cells.push_back(MemRefType::get({1}, MemRefType::get({ShapedType::kDynamic}, page)));
     }
     out.append(cells);
     return success();
   });
-  patterns.add<LaneLowering, AppendLowering, LaneTakeLowering, AnchorLowering>(types, patterns.getContext());
+  patterns.add<LaneLowering, AppendLowering, LaneTakeLowering, AnchorLowering, DrainedLowering>(types, patterns.getContext());
 }
 
 /// drain(xs, into): xs's rows stored into `into`, and how many.  With a lane on a side (the laws are with LaneColumn):
@@ -1411,7 +1465,17 @@ struct DrainLowering : Lowering<DrainOp> {
     bool of = isa<LaneType>(op.getSeries().getType()), to = op.getInto() && isa<LaneType>(op.getInto().getType());
     auto cells = [](ValueRange v) { return v.size() == 1 ? dyn_cast<MemRefType>(v[0].getType()) : MemRefType(); }; // one buffer's type
     Value end, made;
-    if (of) {
+    if (to && ringOf(op.getInto().getType()))
+      return op.emitOpError("drains into a lane that grows: a ring takes its rows one append at a time");
+    if (ringOf(op.getSeries().getType())) {
+      // drain(ring) to nowhere: every row it holds goes, the head moves past them, and the result is how many went.
+      if (op.getInto() || !op.getEnd().getType().isIndex())
+        return op.emitOpError("drains a ring to nowhere (no cells, an index for a result): its rows are read in place");
+      Value zero = cIndex(rw, loc, 0), one = cIndex(rw, loc, 1);
+      end = load(rw, loc, xs[0], zero);
+      store(rw, loc, arith::AddIOp::create(rw, loc, load(rw, loc, xs[0], one), end), xs[0], one);
+      store(rw, loc, zero, xs[0], zero);
+    } else if (of) {
       if (xs.size() != 2 || (op.getInto() && !cells(into)))
         return op.emitOpError("drains a lane of one column, into a memref or into a buffer of its own");
       LaneColumn c(xs[1]);
@@ -1565,11 +1629,20 @@ void rewriteSplits(func::FuncOp f) {
   }
 }
 
-/// A series made where it is read: its region pure ops without regions, and only at, size, slice and bisect read it.
+/// A region of pure ops without regions: one that can be made again wherever it is read.
+bool plain(Region &region) {
+  return llvm::all_of(region.front().without_terminator(), [](Operation &op) { return !op.getNumRegions() && isMemoryEffectFree(&op); });
+}
+
+/// A series made where it is read: its region pure ops without regions, and only at, size, slice, bisect and a fold of
+/// such a combiner (one that carries its own result's type) read it.
 bool readInPlace(SeriesOp s) {
-  for (Operation &op : s.getAt().front().without_terminator())
-    if (op.getNumRegions() || !isMemoryEffectFree(&op)) return false;
-  return llvm::all_of(s->getUses(), [](OpOperand &u) { return u.getOperandNumber() == 0 && isa<AtOp, SizeOp, SliceOp, BisectOp>(u.getOwner()); });
+  if (!plain(s.getAt())) return false;
+  return llvm::all_of(s->getUses(), [](OpOperand &u) {
+    auto fold = dyn_cast<FoldOp>(u.getOwner());
+    return u.getOperandNumber() == 0 && (isa<AtOp, SizeOp, SliceOp, BisectOp>(u.getOwner()) ||
+                                         (fold && plain(fold.getCombine()) && fold.getZero().getType() == fold.getResult().getType()));
+  });
 }
 
 /// bisect(series(n) {k -> x}, key): bisectSearch with x made at each midpoint (and the order cloned there).
@@ -1597,7 +1670,15 @@ void fuseSeriesReads(func::FuncOp f) {
         if (auto at = dyn_cast<AtOp>(by)) to = cloneWith(b, s.getAt(), ValueRange{toIndex(b, loc, at.getIndex())});
         else if (isa<SizeOp>(by)) to = s.getSize();
         else if (auto bi = dyn_cast<BisectOp>(by)) to = bisectInPlace(b, bi, s);
-        else {
+        else if (auto fold = dyn_cast<FoldOp>(by)) {
+          // fold(n j {k -> x}): one loop to n, x made at each k and combined there; no buffer stands between them
+          auto loop = scf::ForOp::create(b, loc, cIndex(b, loc, 0), s.getSize(), cIndex(b, loc, 1), ValueRange{fold.getZero()});
+          OpBuilder::InsertionGuard guard(b);
+          b.setInsertionPointToEnd(loop.getBody());
+          Value x = cloneWith(b, s.getAt(), ValueRange{loop.getInductionVar()});
+          scf::YieldOp::create(b, loc, ValueRange{cloneWith(b, fold.getCombine(), ValueRange{loop.getRegionIterArgs()[0], x})});
+          to = loop.getResult(0);
+        } else {
           auto sl = cast<SliceOp>(by);
           auto view = SeriesOp::create(b, loc, sl.getType(), sl.getCount());
           Block *k = b.createBlock(&view.getAt(), {}, TypeRange{b.getIndexType()}, {loc});

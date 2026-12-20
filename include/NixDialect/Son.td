@@ -25,24 +25,122 @@
 // index: trikeshed.append) with each body an anchor (trikeshed.anchor: minted by the first call, a constant after).
 // Writing them as trikeshed ops in this IR waits for a consumer that reads them here.
 //
+// The graph itself (Cliff Click's IR as the SeaOfNodes/Simple compiler builds it; its node names): control is a value of
+// `!son.ctrl`, made by son.start, an if's two projections, son.region and son.loop, and dead (Simple's XCONTROL) where
+// son.xctrl makes it.  Data nodes are arith's.  A son.fun holds one graph region: no op order, every edge a use.
+//
+//   son.fun @f : (i64) -> i64 {
+//   ^bb0(%n: i64):
+//     %s = son.start
+//     %l = son.loop %s, %b
+//     %i = son.phi %l, %c0, %i1 : i64
+//     ..
+//   }
+//
+//   peepholes   the ops' canonicalizers (an if on a constant, a region's dead inputs, a phi of one value, a loop that never
+//               goes round), run to a fixpoint by the greedy driver (Simple's IterPeeps); arith's folders do the arithmetic
+//   idioms      where a peephole can say a subgraph in TrikeShed's algebra it does, and the control goes: a loop that
+//               counts from 0 by 1 below a bound and carries one value round is `trikeshed.fold` over the range, a
+//               series (SonGraph.cpp).  The counter is coerced to the series' index and back.  What reaches the schedule
+//               is then TrikeShed's ops, and trikeshed-lower-cursors makes the loop of them
+//   GVN         stock cse: son.phi is Pure, the control nodes have identity and are never merged
+//   son-schedule  global code motion into func and cf (SonGraph.cpp): each data node placed between its earliest and latest
+//               block on the dominator tree, in the shallowest loop
+//
 //===----------------------------------------------------------------------===//
 
 #ifndef SON_TD
 #define SON_TD
 
 include "mlir/IR/OpBase.td"
+include "mlir/IR/AttrTypeBase.td"
 include "mlir/IR/RegionKindInterface.td"
 include "mlir/IR/SymbolInterfaces.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
 include "NixBase.td"
 
 def Son_Dialect : Dialect {
   let name = "son";
   let cppNamespace = "::mlir::son";
-  let summary = "The schedule of a sea of nodes: deferred lambda bodies";
-  let dependentDialects = ["::mlir::nix::NixDialect"];
+  let summary = "The sea of nodes: its control and data graph, and the schedule of deferred lambda bodies";
+  let dependentDialects = ["::mlir::nix::NixDialect", "::mlir::arith::ArithDialect", "::composite::TrikeShedDialect"];
+  let useDefaultTypePrinterParser = 1;
 }
 
 class Son_Op<string mnemonic, list<Trait> traits = []> : Op<Son_Dialect, mnemonic, traits>;
+
+def Son_CtrlType : TypeDef<Son_Dialect, "Ctrl"> {
+  let mnemonic = "ctrl";
+  let summary = "control: a point the program reaches (Simple's Type.CONTROL)";
+}
+
+def Son_FunOp : Son_Op<"fun", [Symbol, IsolatedFromAbove, SingleBlock, NoTerminator,
+    DeclareOpInterfaceMethods<RegionKindInterface>]> {
+  let summary = "one function as a graph: its parameters are the block's arguments, its nodes are unordered";
+  let description = [{
+    The graph holds one son.start, and each path it reaches ends in a son.return of the function's result types.
+  }];
+  let arguments = (ins SymbolNameAttr:$sym_name, TypeAttrOf<FunctionType>:$function_type);
+  let regions = (region SizedRegion<1>:$graph);
+  let assemblyFormat = "$sym_name `:` $function_type attr-dict-with-keyword $graph";
+  let hasVerifier = 1;
+}
+
+def Son_StartOp : Son_Op<"start", [HasParent<"FunOp">]> {
+  let summary = "where the function's control begins (Simple's StartNode)";
+  let results = (outs Son_CtrlType:$ctrl);
+  let assemblyFormat = "attr-dict";
+}
+
+def Son_XCtrlOp : Son_Op<"xctrl", [Pure]> {
+  let summary = "control no path reaches (Simple's XCONTROL): the peepholes make it, and remove what it reaches";
+  let results = (outs Son_CtrlType:$ctrl);
+  let assemblyFormat = "attr-dict";
+}
+
+def Son_IfOp : Son_Op<"if"> {
+  let summary = "a branch on an i1: its two results are the true and the false projection (Simple's IfNode and CProjs)";
+  let arguments = (ins Son_CtrlType:$ctrl, I1:$pred);
+  let results = (outs Son_CtrlType:$then_ctrl, Son_CtrlType:$else_ctrl);
+  let assemblyFormat = "$ctrl `,` $pred attr-dict";
+  let hasCanonicalizeMethod = 1;
+}
+
+def Son_RegionOp : Son_Op<"region"> {
+  let summary = "where control merges (Simple's RegionNode); a phi on it takes one value for each input, in order";
+  let arguments = (ins Variadic<Son_CtrlType>:$preds);
+  let results = (outs Son_CtrlType:$ctrl);
+  let assemblyFormat = "$preds attr-dict";
+  let hasCanonicalizeMethod = 1;
+}
+
+def Son_LoopOp : Son_Op<"loop"> {
+  let summary = "a loop's head (Simple's LoopNode): control from before the loop, and from the end of its body";
+  let arguments = (ins Son_CtrlType:$entry, Son_CtrlType:$back);
+  let results = (outs Son_CtrlType:$ctrl);
+  let assemblyFormat = "$entry `,` $back attr-dict";
+  let hasCanonicalizeMethod = 1;
+}
+
+def Son_PhiOp : Son_Op<"phi", [Pure]> {
+  let summary = "the value that arrives with each input of a region or loop (Simple's PhiNode)";
+  let description = [{
+    `son.phi %r, %a, %b : T` takes %a when control comes from the region's first input and %b from its second.  On a
+    son.xctrl it takes no value: it is dead, and goes with its last use.
+  }];
+  let arguments = (ins Son_CtrlType:$region, Variadic<AnyType>:$values);
+  let results = (outs AnyType:$result);
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+  let hasFolder = 1;
+}
+
+def Son_ReturnOp : Son_Op<"return", [HasParent<"FunOp">]> {
+  let summary = "the function's result where control reaches it (Simple's ReturnNode)";
+  let arguments = (ins Son_CtrlType:$ctrl, Variadic<AnyType>:$values);
+  let assemblyFormat = "$ctrl (`,` $values^ `:` type($values))? attr-dict";
+  let hasCanonicalizeMethod = 1;
+}
 
 def Son_PoolOp : Son_Op<"pool", [Symbol, SymbolTable, SingleBlock, NoTerminator, IsolatedFromAbove]> {
   let summary = "the lambda bodies that wait for their first call";

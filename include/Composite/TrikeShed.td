@@ -241,7 +241,13 @@ def TS_FoldOp : TS_Op<"fold", [Pure]> {
   let results = (outs AnyType:$result);
   let regions = (region SizedRegion<1>:$combine);
   let assemblyFormat = "$series `,` $zero attr-dict `:` type($series) `,` type($zero) `->` type($result) $combine";
-  let description = [{ Series.kt's `fold` and typed `Reducer<T, R>`.  Sequential, so a non-associative combiner is legal. }];
+  let hasCanonicalizeMethod = 1;
+  let description = [{
+    Series.kt's `fold` and typed `Reducer<T, R>`.  Sequential, so a non-associative combiner is legal.
+    Law: fold(size(xs) j { k -> k }, z) { acc, k -> f(acc, xs[k]) } = fold(xs, z) { acc, x -> f(acc, x) }: a fold of
+    a range that reads its counter only to index one series, over the whole of that series, is the fold of the series
+    (the canonical form: the loop over indices is gone, as PRELOAD.md's refactor recipes say of `(0 until n).map`).
+  }];
 }
 
 def TS_ZipNextOp : TS_Op<"zipnext", [Pure]> {

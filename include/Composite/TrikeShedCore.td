@@ -220,8 +220,10 @@ def TS_SelectOp : TS_Op<"select", [Pure]> {
 
 def TS_LaneType : TS_Type<"Lane", "lane"> {
   let summary = "a MutableSeries as LaneTrie keeps one: columns of rows in pages that never move, and one published count";
-  let parameters = (ins ArrayRefParameter<"::mlir::Type">:$columns);
-  let assemblyFormat = "`<` $columns `>`";
+  let parameters = (ins ArrayRefParameter<"::mlir::Type">:$columns, DefaultValuedParameter<"unsigned", "0">:$ring);
+  let assemblyFormat = "`<` (`ring` $ring^ `,` ` `)? $columns `>`";
+  let builders = [TypeBuilder<(ins "::llvm::ArrayRef<::mlir::Type>":$columns), [{ return $_get($_ctxt, columns, 0u); }]>];
+  let genVerifyDecl = 1;
   let description = [{
     collections/MutableSeries.kt's series that takes appends, in the shape cas/CursorTrie.kt's LaneTrie gives a relation's
     rows: fixed-width rows in fixed pages, found through a directory that is replaced whole when a page opens past its
@@ -245,6 +247,19 @@ def TS_LaneType : TS_Type<"Lane", "lane"> {
     not in a function that recurses), and its other pages go back when that function returns: it is handed down to
     the functions that fill and read it, and never returned.  size and at read what an append or an anchor changes: two of them either
     side of one are two reads (their memory effect says so; of a series they have none).
+
+    The ring.  `!trikeshed.lane<ring 8, i64>` is the same MutableSeries kept as collections/RingSeries.kt keeps one:
+    room for 8 rows and no more (a power of two, so a row's place is a mask), a head and a count.  Its fill and its
+    drain go round: `trikeshed.append` adds a row after the newest; `trikeshed.size` is the rows held and
+    `trikeshed.at` row i of them, the oldest first, read where it lies; `trikeshed.drain` of it to nowhere (no cells,
+    an index for a result) lets every row go, gives how many went, and leaves the ring empty for the next fill.  An
+    append to a full ring is RingSeries's too: the oldest row is displaced, drained to nowhere by the append itself,
+    and the new row is the last.  Whoever must not lose a row reads the size before the append (a mach port refuses a
+    send there); whoever only wants the newest rows appends and lets the old ones go.  Either way the rows that went
+    nowhere are a count, `trikeshed.drained`: the load that passed through, with nothing kept of it.
+    Lowered it is its count and its head and, for each column, the rows, all in its maker's frame: it never opens a
+    page, never asks a heap for one, and gives nothing back when its function returns.  It is not anchored in (a row's
+    index changes when an older one goes), and its rows are not drained into cells here: they are read in place.
   }];
 }
 
@@ -335,6 +350,20 @@ def TS_AppendOp : TS_Op<"append"> {
     default cell.  The row n = size(lane) is written into page n / perPage at n % perPage of each column (a page
     opened where the row is the first of it), then n + 1 is published, and n is the result.
     Laws: append(l, x) = size(l) before it; size(l) after it is one more; at(l, n) = x from then on.
+  }];
+}
+
+def TS_DrainedOp : TS_Op<"drained", TS_ReadsRows> {
+  let summary = "the rows a ring has let go since it was made";
+  let arguments = (ins TS_LaneType:$ring);
+  let results = (outs Index:$rows);
+  let assemblyFormat = "$ring attr-dict `:` type($ring)";
+  let description = [{
+    A ring's head (collections/RingSeries.kt), counted on and never masked: every row that a drain to nowhere let go
+    and every row that an append to a full ring displaced.  Nothing is kept of them but this, so it is what there is
+    to say of the load that passed through: read twice, the difference is how many went in between.
+    Laws: drained(lane) = 0 for a new ring; a drain to nowhere adds its result; an append to a full ring adds 1;
+    drained + size is the rows ever appended.
   }];
 }
 

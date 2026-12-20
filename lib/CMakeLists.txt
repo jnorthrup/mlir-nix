@@ -9,12 +9,15 @@ add_mlir_dialect_library(MLIRNix
   Dialect/KifTrikeShed.cpp
   Dialect/KifRelations.cpp
   Dialect/SonDialect.cpp
+  Dialect/SonGraph.cpp
   Dialect/KirDialect.cpp
   Dialect/KirToStd.cpp
   Dialect/ConfixDialect.cpp
   Dialect/KursiveDialect.cpp
   Dialect/ShellDialect.cpp
   Dialect/ShellToNix.cpp
+  Dialect/MachDialect.cpp
+  Dialect/MachToTrikeShed.cpp
   Dialect/NixToText.cpp
   PARTIAL_SOURCES_INTENDED
   DEPENDS MLIRNixOpsIncGen TrikeShedIncGen

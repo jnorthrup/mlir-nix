@@ -51,6 +51,8 @@ mlir_tablegen(Son.h.inc -gen-op-decls)
 mlir_tablegen(Son.cpp.inc -gen-op-defs)
 mlir_tablegen(SonDialect.h.inc -gen-dialect-decls -dialect=son)
 mlir_tablegen(SonDialect.cpp.inc -gen-dialect-defs -dialect=son)
+mlir_tablegen(SonTypes.h.inc -gen-typedef-decls -typedefs-dialect=son)
+mlir_tablegen(SonTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=son)
 
 # TrikeShed's Confix scanner (Confix.td): the dialect over lowered/confix/ConfixCore.mlir
 set(LLVM_TARGET_DEFINITIONS Confix.td)
@@ -80,6 +82,15 @@ mlir_tablegen(ShellTypes.h.inc -gen-typedef-decls -typedefs-dialect=shell)
 mlir_tablegen(ShellTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=shell)
 mlir_tablegen(ShellEnums.h.inc -gen-enum-decls)
 mlir_tablegen(ShellEnums.cpp.inc -gen-enum-defs)
+
+# A microkernel's message passing (Mach.td): the two rights of a port, and the ops that queue and read its messages
+set(LLVM_TARGET_DEFINITIONS Mach.td)
+mlir_tablegen(Mach.h.inc -gen-op-decls)
+mlir_tablegen(Mach.cpp.inc -gen-op-defs)
+mlir_tablegen(MachDialect.h.inc -gen-dialect-decls -dialect=mach)
+mlir_tablegen(MachDialect.cpp.inc -gen-dialect-defs -dialect=mach)
+mlir_tablegen(MachTypes.h.inc -gen-typedef-decls -typedefs-dialect=mach)
+mlir_tablegen(MachTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=mach)
 
 add_public_tablegen_target(MLIRNixOpsIncGen)
 

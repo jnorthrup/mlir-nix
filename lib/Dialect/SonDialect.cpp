@@ -4,6 +4,7 @@
 #include "NixDialect/Kir.h"
 
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/DialectImplementation.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallString.h"
@@ -15,6 +16,7 @@
 #include "llvm/Support/JSON.h"
 
 #include "Composite/Mutable.h"
+#include "Composite/TrikeShed.h"
 #include "Composite/Vocab.h"
 
 #include "NixDialect/SonDialect.cpp.inc"
@@ -34,12 +36,19 @@ static void printSonResult(mlir::OpAsmPrinter &p, mlir::Operation *, mlir::Type 
   p.printType(t);
 }
 
+#define GET_TYPEDEF_CLASSES
+#include "NixDialect/SonTypes.cpp.inc"
+
 #define GET_OP_CLASSES
 #include "NixDialect/Son.cpp.inc"
 
 namespace mlir::son {
 
 void SonDialect::initialize() {
+  addTypes<
+#define GET_TYPEDEF_LIST
+#include "NixDialect/SonTypes.cpp.inc"
+      >();
   addOperations<
 #define GET_OP_LIST
 #include "NixDialect/Son.cpp.inc"
@@ -770,6 +779,7 @@ void registerSonPasses() {
     PassRegistration<SonMintPass>();
     PassRegistration<SonReleasePass>();
     PassRegistration<SonExportPass>();
+    registerSonSchedulePass();
     return true;
   }();
   (void)registered;

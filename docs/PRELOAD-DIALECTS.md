@@ -12,11 +12,12 @@ sumo-to-kif and trikeshed-lower-clusters (which starts in trikeshed).
 |---|---|---|---|
 | nix (NixBase.td, NixOps.td) | the language, 29 ops | one opaque `!nix.value` for every value | attrs = `Join<CSeries<Symbol>, Series<Value>>` (sorted rows), list = `Series<Value>`, string = `Join<CharSeries, context>`, `//` = `!trikeshed.layers` + `trikeshed.resolve` |
 | nix syntax (NixSyntax.td) | the parser's forms, 4 ops | spans held as attributes | a token's span is `!trikeshed.twinpacked` (TwInt), a source is a CharSeries |
-| son (Son.td) | the demand schedule: pool, body, defer | the pool is its own region kind | a row of the pool is `trikeshed.append`, its first force `trikeshed.anchor` (named in 1547e4a as not built; the two ops lower since 27 November, over `!trikeshed.lane`, and the pool does not write them yet) |
+| son (Son.td) | the demand schedule: pool, body, defer; and the sea of nodes' graph (fun, start, if, region, loop, phi, return), whose first idiom raises a counted loop to `trikeshed.fold` (step 11) | the pool is its own region kind; the graph's schedule writes `func` and `cf` | a row of the pool is `trikeshed.append`, its first force `trikeshed.anchor` (named in 1547e4a as not built; the two ops lower since 27 November, over `!trikeshed.lane`, and the pool does not write them yet) |
 | confix (Confix.td) | TrikeShed's scanner over LLVM IR | lowers straight to LLVM; the index is a C struct (`confix.checked`'s is a `!trikeshed.lane` of rows (open, close, tag, up) since 27 November, its children by `trikeshed.adjacency`) | the index is PRELOAD's `JsElement = Join<Twin<Int>, Series<Int>>`: twin + series in, LLVM below trikeshed |
 | kif (Kif.td) | terms and theories | `kif.list` is its own list | `Series<Term>`; a theory's facts are a Cursor |
 | kif's relation ops (Kif.td; the sumo dialect until 6 December) | subclass, instance, domain, range, holds | `kif-relations-to-facts` makes them kif facts, then nix strings | each relation is a Cursor of rows (child, parent), (relation, position, class); kif-to-nix makes text the gate, not the carrier |
 | mlnix (MlnixControl.td) | the run's settings | in order: its one enum (eager / demand) decides the domain outcome PRELOAD allows | stays a control surface |
+| mach (Mach.td) | a kernel's channels: a port's receive and send rights, the send right wired to the port's subscriber; msg_send, flush, msg_receive, msgcount | nowhere: `mach-to-trikeshed` makes every right the lane it names | a port is a ring, `!trikeshed.lane<ring q, cells>`; a send right the ring and what its subscriber is bound; a send `trikeshed.size`, the subscriber's call and `trikeshed.drain` where the ring is full, then `trikeshed.append`; a receive `trikeshed.take` and `trikeshed.at`; the count `trikeshed.size` |
 
 ## Order
 
@@ -302,6 +303,138 @@ Steps:
    - Not done: nothing in the evaluator emits or reads these ops yet; a reader (`mlnix --session FILE`, filling
      EvalSettings from a session) is the next step. Until it lands they are parsed, printed and verified by
      test/mlir/control.mlir and control-invalid.mlir.
+
+10. mach: a kernel's channels, the first dialect that lowers into trikeshed whole.  (docs/SYNAPSE-KERNEL.md is the
+    design it is being built to.)
+   - The dialect (include/NixDialect/Mach.td, lib/Dialect/MachDialect.cpp) is a Tanenbaum kernel's one job with Mach's
+     nouns: `!mach.receive<q, [T...]>` is a port with room for q messages, each MINIX's fixed row (the cells T...), and
+     `!mach.send<q, [T...], @f>` a send right to it, wired to its subscriber @f; `mach.port_allocate`, `make_send`
+     (which binds what the subscriber is handed), `msg_send`, `flush`, `msg_receive` and `msgcount`.  A task is a
+     function and its port name space its arguments: a right is an SSA value, made by those two ops or handed down,
+     never stored and never returned, so what a task can send to is what its caller gave it, and the verifier says so
+     before anything runs.  After the lowering a right is pointers and one address space holds every task: the
+     protection is the verified IR, not hardware.
+   - A full port fires (18 December; it refused the send with MACH_SEND_TIMED_OUT).  What happens at a port is
+     TrikeShed's synapse (cursor/SynapseRing.kt), not Mach's queue: a send to a full port first fires it, and goes on;
+     `mach.flush` fires a port that holds rows, which is how a port's allocator ends a turn.  A fire is SynapseRing's
+     flush: the port's rows are taken out into a slab and the port is empty before its subscriber runs over the slab,
+     with what it was bound.  So the room is a threshold, the wiring is the schedule, nothing is refused and nothing
+     asks for a message.  A fire is a call, so the wiring is a tree of calls: one that would fire a subscriber from
+     inside its own fire is refused.
+   - A send right with no subscriber only appends, and a full port then lets its oldest row go, as a ring's append
+     does.  That is a journal: the newest rows of what passed, and `mach.seqno` (mps_seqno; `trikeshed.drained`, the
+     ring's head) for how many went by, which is all that is kept of them.  It is also how a path that feeds back
+     crosses a turn: the holder sends, and the port's allocator fires the port later through a wired right of its
+     own.  test/mlir/mach-feedback.mlir is a loop of two seats in which a row is fed back to a port from inside that
+     port's own fire, and is there for the next turn because the fire emptied the port first.
+   - A port is a channel, not a mailbox (18 December): its type says the one kind of row it carries, so a message has no
+     msgh_id, no receiver looks at a cell to decide what it was asked, and the k-th answer on the port made for answers
+     is the answer to the k-th question.  The rights are wired where the ports are allocated, before anything runs.
+   - A task is a function inside the function that allocated its ports, and that one inside its own caller: kernels
+     nested by call, each holding only what it was handed.  That is onegood1's cellular rule (a ring 1 is a ring 0 with a
+     parent; onegood1/CELLULAR_KERNEL.md) and the unit here, in place of a process with an image and an address space.
+   - `mach-to-trikeshed` (lib/Dialect/MachToTrikeShed.cpp): a port is a ring (`!trikeshed.lane<ring q, ...>`, below),
+     and a send right is that ring and then what its subscriber is bound, side by side: a function that takes a right
+     takes those cells, and a call that hands one hands them.  A send is the size, the fire where the ring is full and
+     the append; a receive is a column and a row.  The fire is a function of its own for each subscriber (`@f.fire`):
+     the port's rows appended to a slab in its frame, the port drained to nowhere, the subscriber called over the slab.
+     A port lives in its allocator's frame, as a lane does, and is gone when that function returns.  A right crosses a
+     call as its rings' buffers, so a call that hands a deeply wired right is a wide one.  The buffers are of fixed
+     shape, so utils/mach and the test lower functions with MLIR's bare pointer convention: a pointer a buffer, not a
+     descriptor of five words (13,616 bytes of image without it, 11,584 with).  One pointer to a right's cells would
+     be smaller still.
+   - The ring is trikeshed's (include/Composite/TrikeShedCore.td, "The ring"; lib/Composite/CursorLowering.cpp): a lane
+     kept as collections/RingSeries.kt keeps a MutableSeries, room for a power of two of rows, a head and a count, all
+     in its maker's frame.  Its fill and its drain go round: append, size, at (the oldest first), take, a drain to
+     nowhere that gives how many rows went, and `trikeshed.drained`, every row it has let go.  An append to a full
+     ring displaces the oldest, as RingSeries's does.  test/mlir/lane-ring.mlir runs it across the end of its rows,
+     and lane-ring-invalid.mlir is what it refuses (six cases).
+   - Run and booted: test/mlir/mach.mlir is a kernel of three ports and their subscribers (a clock whose every tick
+     is a lookup; a keyed store found by `trikeshed.bisect` over keys in key order; the seat that appends each answer
+     to the round's cells), a journal port that each of them writes to when it runs, and the function that wires them
+     and takes six turns.  The fifth tick's lookup fires the store; at the flush the store's first answer fires the
+     answers from inside the store's fire; ten records pass through the journal's room for four.  Lowered and
+     executed by mlir-runner: the 30 cells of a round, twice, every key answered in the order it was asked.  utils/mach
+     builds the same module for a machine with that machine's start.S, machine.mlir and kernel.ld and the shared
+     runtime.mlir, and llvm-objcopy takes the words out of the link: a flat image.  `make -C utils/mach check` boots it
+     on QEMU's virt machine and compares the serial line with the hosted run: the same two lines.  `mlnix build
+     utils/mach` (default.nix: sixteen derivations, each one tool, no shell) makes the same image as a store path,
+     byte for byte.  test/mlir/mach-invalid.mlir is what the dialect refuses (fourteen cases).
+   - Two machines boot it, aarch64 and riscv64 (`ARCH=`, `--argstr arch`), from one kernel module and one runtime.mlir
+     (await, tick, malloc, free).  What a machine brings is two files: machine.mlir, its devices in SSA (`putchar`,
+     `machine_start`, `irq`), and start.S, its first words and registers.  aarch64: 12,680 bytes, entered at EL1
+     behind QEMU's loader, a PL011, GIC version 2 and the EL1 physical timer, an identity map with the MMU on.
+     riscv64: 9,872 bytes, with no firmware (`-bios none`), entered in machine mode at the start of RAM, a 16550 and
+     the machine timer (set by machine.mlir itself: it is two device registers), no address translation.  Each opens
+     with its own boot image header, and each takes 12 timer interrupts for the two rounds and prints the hosted run's
+     two lines.
+   - A turn is a tick, and the booted kernel's ticks are its timer's.  The module waits for one with `await`, its one
+     way in, sends it to the tick port and flushes that port.  The module's own `await` is weak, a hosted run's clock,
+     which ticks whenever it is asked; the booted link takes runtime.mlir's in its place: the interrupt controller
+     (GIC version 2) and the EL1 physical timer turned on at the first call, and then the machine asleep (`wfi`) until
+     `irq` has counted a tick.  The check and the sleep are made with interrupts masked, so a tick between them is not
+     slept through.  An interrupt touches nothing of the kernel's: start.S's entry keeps the registers a call may
+     change, `irq` counts the tick and arms the timer again, and the count is all that passes into a turn.  QEMU's log
+     of the booted run holds 12 interrupts, one a turn for two rounds, and the PSCI call that turns the machine off.
+     Which ports a turn flushes is its author's choice: here the tick port every turn, and the store and answer ports
+     once, at the end, so that they fire when full.
+   - The console is a port (room for 64 bytes) with its subscriber, allocated by `@main`, so it outlives the rounds:
+     a ring whose fill and drain go round more than once.  `@show` sends it the cells as a JSON array (a Confix text),
+     a byte a message, and `putchar` under its subscriber is the module's one way out.
+   - The bootable is SSA but for start.S (18 December; it had a C runtime): the image's first words, the interrupt
+     entry and the machine's registers are assembly, and runtime.mlir is the rest (`putchar` on the PL011, `await` and
+     `irq`, and the `malloc` and `free` a lane's later pages would ask for).  Every buffer of the module is a lane or
+     a ring in a frame.  No fill leaves its first page: booted with a malloc that writes to the serial line whenever
+     it is called, the line is unchanged.
+   - What boots is no executable format, after VSTa (Valencia's Simple Tasker, 1.6.8).  Its kernel opens `_start: jmp
+     1f` over Multiboot's words for where the text starts, the data ends, the program ends and where to enter
+     (os/mach/locore.s), so a loader reads no a.out; its `exec` takes a port to the file and rows of address, offset,
+     length and flags (sys/exec.h), filled from the a.out header by the C library; its boot servers are images beside
+     the kernel that machine-dependent code alone turns into rows (sys/boot.h, os/mach/init.c).  Here the image opens
+     with a branch over aarch64's boot image header (text offset 0, the image's size through the BSS and the stack,
+     the magic), start.S is the one file that knows a loader's words, and the ELF is ld.lld's output and
+     llvm-objcopy's input: nothing loads it.  QEMU reads the header: it puts the image at 0x40200000, and at
+     0x40080000 once the magic is gone.
+   - Mutants caught: a fired port that is not drained; a full port that does not fire; a port drained after its
+     subscriber ran, not before (mach-feedback.mlir: the row fed back is lost); a start that does not clear the BSS,
+     booted over memory that is not zero (other cells on the serial line; QEMU's own RAM starts zeroed and hides it).
+   - Not sought: a task as a process (an image of its own beside the kernel, an exec, an address space each).  The unit
+     is the nested kernel above, so VSTa's boot list and its exec are read, not copied.
+   - Not done: an interrupt that appends to a port of its own (the timer's is only counted), and the serial line's
+     input as one; a right handed across a call as one pointer to its cells; a ring's rows drained into cells; send-once rights,
+     port sets, rights carried in a message, out-of-line memory; a page source with a life of its own (runtime.mlir's
+     malloc is one arena under every task, cut and never given back); a block device (virtio or any other) and a
+     filesystem server over it; a header for a loader that is neither aarch64's nor riscv's (Multiboot, UEFI's
+     PE/COFF); an x86-64 start; riscv64 under firmware (supervisor mode behind OpenSBI); more than one core.
+
+11. son: the graph, and the idioms by which it arrives at trikeshed.
+   - The graph (include/NixDialect/Son.td, lib/Dialect/SonGraph.cpp) is Cliff Click's as the SeaOfNodes/Simple compiler
+     builds it: a `son.fun` holds one graph region, control is a value (`son.start`, an `son.if`'s two projections,
+     `son.region`, `son.loop`, `son.xctrl` where no path reaches), `son.phi` stands on a region or a loop, and data
+     nodes are arith's.  The peepholes are the ops' canonicalizers, and `son-schedule` is global code motion into
+     `func` and `cf`.  It is separate from the demand schedule (pool, body, defer) of step 2.
+   - An idiom is a peephole that says a subgraph in TrikeShed's algebra, after which its control is gone (18 December).
+     The first: a loop that counts from 0 by 1 while it is below a bound, and carries one value round, is
+     `trikeshed.fold` over the range `n j { k -> k }`.  The counter's type and the series' index are coerced into each
+     other; the nodes that make the carried value's next are cloned as the combiner, and read what does not vary with
+     the loop where it stands; a signed bound below 0 is a range of none.  The loop's branch then never comes round,
+     and the peepholes that were there take the loop away.
+   - The second is trikeshed's own, a law of `trikeshed.fold` (include/Composite/TrikeShed.td) as its canonicalizer: a
+     fold of a range that reads its counter only to index one series, over the whole of that series, is the fold of
+     the series.  The two compose: a graph loop over the indices of a series, reading it at each, leaves the graph as
+     `trikeshed.fold %xs` with no index in it (PRELOAD.md's recipe for `(0 until n).map { xs[it] }`, done by the
+     compiler).
+   - What reaches the schedule is then trikeshed's ops, so `son-schedule` places a pure data node that holds regions,
+     with what its regions read from the graph, and `trikeshed-lower-cursors` reads a series where a fold of it is
+     (lib/Composite/CursorLowering.cpp, fuseSeriesReads): one loop, no buffer between them.
+   - Run: test/mlir/son-fold.mlir.  The squares below 10, each times 3, summed, is 855 from a graph that holds no loop
+     after `--canonicalize`; a bound that is a parameter, an unsigned bound, and a loop that counts by 2 and stays a
+     loop; and the squares below 5 summed over a series, 30, from a graph that holds neither a loop nor an index.
+     lang 488/488 on both schedules after the changes to the lowering and to fold.
+   - Not done: a loop that carries more than one value, or none; a counter that does not start at 0 or step by 1; a
+     loop that reads memory (the graph has no memory edges: its data nodes are pure); a loop that appends (a lane's
+     fill); a region's phi as an Either or a select; the same idioms over `scf` and `cf` that did not come through the
+     graph; the front ends that would write the graph (kir and nix lower past it today).
 
 Each step: lang 487/487 on both schedules (229 exact), mlir tests, the three workloads' answers, and the Kali difftest.
 

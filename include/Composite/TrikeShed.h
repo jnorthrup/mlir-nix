@@ -13,6 +13,7 @@
 #include "mlir/IR/Dialect.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/OpImplementation.h"
+#include "mlir/IR/PatternMatch.h" // trikeshed.fold canonicalizes (the fold of a range that only indexes a series)
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "Composite/TrikeShedDialect.h.inc"
