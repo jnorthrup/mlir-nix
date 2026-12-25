@@ -92,6 +92,33 @@ mlir_tablegen(MachDialect.cpp.inc -gen-dialect-defs -dialect=mach)
 mlir_tablegen(MachTypes.h.inc -gen-typedef-decls -typedefs-dialect=mach)
 mlir_tablegen(MachTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=mach)
 
+# A policy's enforcement point (DeonticOps.td): caps by lexical scope, gates and the outcomes they give
+set(LLVM_TARGET_DEFINITIONS DeonticOps.td)
+mlir_tablegen(Deontic.h.inc -gen-op-decls)
+mlir_tablegen(Deontic.cpp.inc -gen-op-defs)
+mlir_tablegen(DeonticDialect.h.inc -gen-dialect-decls -dialect=deontic)
+mlir_tablegen(DeonticDialect.cpp.inc -gen-dialect-defs -dialect=deontic)
+mlir_tablegen(DeonticTypes.h.inc -gen-typedef-decls -typedefs-dialect=deontic)
+mlir_tablegen(DeonticTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=deontic)
+mlir_tablegen(DeonticEnums.h.inc -gen-enum-decls)
+mlir_tablegen(DeonticEnums.cpp.inc -gen-enum-defs)
+
+# Linear values (UringLease.td): a ring's rows leased (uring) and a value lent (mvs).  Two dialects in one file, so each
+# takes its own ops by name: a dialect may register no other's.
+set(LLVM_TARGET_DEFINITIONS UringLease.td)
+mlir_tablegen(Uring.h.inc -gen-op-decls -op-include-regex=^uring)
+mlir_tablegen(Uring.cpp.inc -gen-op-defs -op-include-regex=^uring)
+mlir_tablegen(UringDialect.h.inc -gen-dialect-decls -dialect=uring)
+mlir_tablegen(UringDialect.cpp.inc -gen-dialect-defs -dialect=uring)
+mlir_tablegen(UringTypes.h.inc -gen-typedef-decls -typedefs-dialect=uring)
+mlir_tablegen(UringTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=uring)
+mlir_tablegen(Mvs.h.inc -gen-op-decls -op-include-regex=^mvs)
+mlir_tablegen(Mvs.cpp.inc -gen-op-defs -op-include-regex=^mvs)
+mlir_tablegen(MvsDialect.h.inc -gen-dialect-decls -dialect=mvs)
+mlir_tablegen(MvsDialect.cpp.inc -gen-dialect-defs -dialect=mvs)
+mlir_tablegen(MvsTypes.h.inc -gen-typedef-decls -typedefs-dialect=mvs)
+mlir_tablegen(MvsTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=mvs)
+
 add_public_tablegen_target(MLIRNixOpsIncGen)
 
 # The continents' IRDL declaration, embedded in the binary as a raw string

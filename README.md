@@ -44,6 +44,8 @@ IR, but the evaluator runs the `nix` ops as C++ nodes, so the Nix path bypasses 
 - `mach` is a kernel's channels: a port is a ring (`!trikeshed.lane<ring q, ...>`), a send right is wired where it
   is made to the port's one subscriber, and a send to a full port fires it. `mach-to-trikeshed` lowers the dialect
   whole into `trikeshed`.
+- `uring` and `mvs` are linear values, a ring's rows leased and a value lent, each given back exactly once:
+  `linear-to-trikeshed` lowers both. `deontic` is a policy's enforcement point; nothing lowers it yet.
 - `kif` is KIF theories, with the ontology's relations (subclass, instance, domain, range, holds) as typed ops.
   `kif-to-trikeshed` lays a theory out as cursors
   ([docs/REASONING-SPLIT.md](docs/REASONING-SPLIT.md): who reasons over SUMO, with the numbers).

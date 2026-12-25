@@ -8,6 +8,7 @@
 #include "NixDialect/Kursive.h"
 #include "NixDialect/Mach.h"
 #include "NixDialect/Shell.h"
+#include "NixDialect/UringLease.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -677,6 +678,7 @@ void mlir::nix::registerNixPasses() {
     kursive::registerKursivePasses();
     shell::registerShellToNixPass();
     mach::registerMachToTrikeShedPass();
+    linear::registerLinearToTrikeShedPass();
     PassPipelineRegistration<>("nix-simplify",
                                "Devirtualize primops, fold constants, remove dead (cyclic) bindings",
                                [](OpPassManager &pm) {
