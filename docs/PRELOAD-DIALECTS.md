@@ -276,13 +276,27 @@ Steps:
      `!kir.cell<"kotlin.Int">`).
    - Through Son: `--kir-defer` (a node's body as a region Son schedules), `--kir-cell-escape` (a cell that does not
      escape is SSA again), `--kir-peephole`, `--kir-suspend-live` (what a suspension point keeps alive).
-   - To the shared dialects: `--kir-to-std` (lib/Dialect/KirToStd.cpp) lowers the numeric core to func/cf/arith/memref
-     and leaves an op that reaches outside the core as a named kir op.
+   - To the shared dialects: `--kir-to-std` (lib/Dialect/KirToStd.cpp) lowers the numeric core and the object
+     model to func/cf/arith/memref/llvm, and leaves an op that reaches outside the core as a named kir op. A reference
+     type (a class, an interface, a String, an array, a type parameter, a nullable primitive) is `!llvm.ptr`; an
+     instance is its i32 class id at byte 0, its key at byte 8, and its fields from 16, 8 bytes each. It lowers
+     classes, fields, companion objects (one instance, made on first use), constructors, calls of the module's
+     functions, `Unit` results, and the CCEK context: `CoroutineContext.get`, `.plus`, `.minusKey`,
+     `AbstractCoroutineContextElement.<init>` and `kotlin.io.println` are calls to the runtime
+     lowered/kir/CcekRuntime.mlir. A suspend function whose body has no suspension point is lowered as a plain
+     function, and a suspend block given to `kotlin.coroutines.startCoroutine` is lowered in place.
+   - Run: test/mlir/kir-ccek.mlir takes a Kotlin program as TrikeShed's kir plugin imports it (a class with a
+     companion Key, an Element added to the context, a suspend function that finds it by Key, started by
+     `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM. The other kir
+     tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and to-std for the core, an
+     int and a call (11 tests).
    - The other end is TrikeShed's: its build imports K2's IR of a package to kir with the compiler plugin
      (src/kirPlugin), mlnix schedules it, and the kir JVM backend writes the classes; the TypeScript front end
-     (src/tsKir, tsgo) imports to the same kir. test/mlir/kir-*.mlir is the dialect's 10 tests (round trip, defer,
-     cell escape, peephole, suspend live, effects, invalid, to-std for the core, an int and a call).
-   - Not done: a type_op for a type the IR computes at run time.
+     (src/tsKir, tsgo) imports to the same kir.
+   - Not done: a type_op for a type the IR computes at run time; lambdas as values (a lambda is lowered only where it
+     is called, in a `startCoroutine` block); suspension points (a suspend function that actually suspends is not
+     lowered yet), exceptions, virtual dispatch, static fields and enum entries, boxing, and `String` operations
+     beyond a constant and its printing.
 
 8. kursive: regular expressions as TrikeShed's parser combinators.
    - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a

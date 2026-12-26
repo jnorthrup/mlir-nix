@@ -2,8 +2,8 @@
 
 // Calls between converted functions are func.call; a function calling one that stays kir stays kir in turn.  Integer
 // division as the JVM's idiv: a zero divisor asserts (ArithmeticException), a -1 divisor is a negation (MIN / -1 wraps).
-//   fun q(a: Int, b: Int): Int = a / b      fun r(a: Int): Int = q(a, 7) % 3      fun s(x: String): Int = 0
-//   fun u(a: Int): Int = s2(a)  (s2 takes a String: stays kir, so u does)
+//   fun q(a: Int, b: Int): Int = a / b      fun r(a: Int): Int = q(a, 7) % 3      fun s(x: String): Int = x.length
+//   fun u(a: Int): Int = s2(a)  (s2 calls a String's length: stays kir, so u does)
 // CHECK: u(kotlin.Int) stays kir: a call of t.s2(kotlin.Int)
 // CHECK-LABEL: func.func @q
 // CHECK: cf.assert %{{.*}}, "java.lang.ArithmeticException: / by zero"
@@ -31,8 +31,8 @@ module {
   kir.func @"t.s2(kotlin.Int)" (!kir.type<"kotlin.Int">) -> !kir.type<"kotlin.Int"> {
   ^bb0(%a: !kir.type<"kotlin.Int">):
     %s = kir.const "x" -> !kir.type<"kotlin.String">
-    %z = kir.const 0 : i32 -> !kir.type<"kotlin.Int">
-    kir.return %z : !kir.type<"kotlin.Int">
+    %l = kir.call "kotlin.String.<get-length>()"(%s) : (!kir.type<"kotlin.String">) -> !kir.type<"kotlin.Int">
+    kir.return %l : !kir.type<"kotlin.Int">
   }
   kir.func @"t.u(kotlin.Int)" (!kir.type<"kotlin.Int">) -> !kir.type<"kotlin.Int"> {
   ^bb0(%a: !kir.type<"kotlin.Int">):
