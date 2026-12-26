@@ -1,7 +1,7 @@
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 
 add_executable(mlnix-opt mlnix-opt.cpp)
-target_link_libraries(mlnix-opt PRIVATE MLIRNix MLIRTrikeShed MLIROptLib MLIRIR MLIRPass MLIRTransforms MLIRSupport MLIRParser)
+target_link_libraries(mlnix-opt PRIVATE MLIRNix MLIRLife MLIRTrikeShed MLIROptLib MLIRIR MLIRPass MLIRTransforms MLIRSupport MLIRParser)
 target_link_libraries(mlnix-opt PRIVATE MLIRArithDialect MLIRAsyncDialect MLIRControlFlowDialect MLIRSCFDialect)
 llvm_update_compile_flags(mlnix-opt)
 
@@ -46,7 +46,7 @@ llvm_update_compile_flags(mlnix-translate)
 # The C surface of the dialects (include/mlnix-c/MlnixC.h): what Kotlin/Native's cinterop links (TrikeShed's mlirMain).
 add_library(mlnix-c SHARED mlnix-c.cpp)
 set_target_properties(mlnix-c PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
-target_link_libraries(mlnix-c PRIVATE MLIRNix MLIRTrikeShed MLIRParser MLIRIR MLIRSupport
+target_link_libraries(mlnix-c PRIVATE MLIRNix MLIRLife MLIRTrikeShed MLIRParser MLIRIR MLIRSupport
   MLIRArithDialect MLIRAsyncDialect MLIRControlFlowDialect MLIRSCFDialect)
 llvm_update_compile_flags(mlnix-c)
 

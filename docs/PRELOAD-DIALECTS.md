@@ -455,8 +455,24 @@ Steps:
    - Not done: a ring that a caller hands over under two names is two rings to the lease's law.
    - Taken out on 26 December 2026: `deontic`, which came in with these two (ce22cc7) and which nothing lowered.  Its cap,
      with_layer, outcome and credit were second names for CCEK's Element, withContext, completion and channel send
-     (TrikeShed's PRELOAD.md).  The kernel takes those from the Kotlin as it is written, by way of kir (step 7), and has no
-     dialect of its own for them.
+     (TrikeShed's PRELOAD.md).  The kernel takes those from the Kotlin as it is written, by way of kir (step 7); the
+     lifetime they name is `life` (step 13).
+
+13. life: lifetimes as IR.  (docs/LIFE.md.)
+   - `life` (include/NixDialect/Life.td, lib/Dialect/LifeDialect.cpp, its own library MLIRLife, registered by mlnix-opt
+     and not by the evaluator) is TrikeShed's lifecycle contract as IR: an element opened by its key (`life.key`,
+     `life.opened`, `life.open`), the channels it admits through (`life.channel`, `life.send` answering i1, `life.close`,
+     `life.for_each`), the jobs and resources its supervisors own (`life.supervise`, `life.launch`, `life.submit ... lent`,
+     `life.join`, `life.acquire`, `life.before`, `life.fail`), and `life.drain`.  No state is named: an element exists
+     only opened, and admission is the send.
+   - The types: `!life.element<@K>`, `!life.chan<T>`, `!life.job<T>`, `!life.owned<T>`.  The op verifiers check the
+     laws one op and its block decide (L1-L7 and L9 of docs/LIFE.md).
+   - Run: test/mlir/life.mlir (mini-luci's server in the dialect); inputs/life-laws.mlir breaks each local law once.
+   - Not built: `life-verify` (the laws over a whole function), the lowerings (`life-to-async`, `life-to-nix`) and
+     their runtime.  Nothing emits or reads these ops yet.
+   - History: written 2026-11-16 (3f185dd, its own library 89096cf), merged the 17th, taken out of master the 18th
+     (c1d8509) after "we dont want to bifurcate the dialects ... until we know more through SON"; restored to master
+     2026-12-26.
 
 Each step: lang 487/487 on both schedules (229 exact), mlir tests, the three workloads' answers, and the Kali difftest.
 

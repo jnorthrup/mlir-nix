@@ -9,6 +9,7 @@
 #define NIXDIALECT_TOOLDIALECTS_H
 
 #include "Composite/TrikeShed.h"
+#include "NixDialect/Life.h"
 #include "NixDialect/Mach.h"
 #include "NixDialect/NixDialect.h"
 #include "NixDialect/Shell.h"
@@ -25,6 +26,7 @@ inline void registerToolDialects(DialectRegistry &registry) {
   registry.insert<arith::ArithDialect, async::AsyncDialect, cf::ControlFlowDialect, func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
   registerNixDialects(registry);
   registry.insert<shell::ShellDialect>();
+  registry.insert<life::LifeDialect>(); // its own library (MLIRLife); the evaluator does not register it
   registry.insert<mach::MachDialect>();
   registry.insert<uring::UringDialect, mvs::MvsDialect>();
   composite::registerTrikeShedDialect(registry);
