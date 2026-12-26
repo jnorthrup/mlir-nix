@@ -9,9 +9,11 @@
 //   __kir_ctx_get(ctx, key)       the element whose key is `key`, else null
 //   __kir_ctx_minus(ctx, key)     ctx without the element of `key` at its head, else ctx
 //   __kir_print_any/print_int/print_long   kotlin.io.println for a String?, an Int, a Long
+//
+// The continuation of a coroutine's suspension point is in CoroutineRuntime.mlir.
 
 func.func private @malloc(i64) -> !llvm.ptr
-func.func private @puts(!llvm.ptr) -> i32
+func.func private @puts(!llvm.ptr)
 
 llvm.mlir.global internal constant @__kir_null("null\00") : !llvm.array<5 x i8>
 
@@ -122,7 +124,7 @@ func.func private @__kir_print_any(%p: !llvm.ptr) {
   %isnull = llvm.icmp "eq" %p, %null : !llvm.ptr
   %s = llvm.mlir.addressof @__kir_null : !llvm.ptr
   %shown = llvm.select %isnull, %s, %p : i1, !llvm.ptr
-  %r = func.call @puts(%shown) : (!llvm.ptr) -> i32
+  func.call @puts(%shown) : (!llvm.ptr) -> ()
   return
 }
 
@@ -173,6 +175,6 @@ func.func private @__kir_print_long(%x: i64) {
   cf.br ^bb4(%pos2 : i64)
 ^bb4(%start: i64):
   %sp = llvm.getelementptr %buf[%start] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  %r = func.call @puts(%sp) : (!llvm.ptr) -> i32
+  func.call @puts(%sp) : (!llvm.ptr) -> ()
   return
 }

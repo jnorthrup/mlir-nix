@@ -284,19 +284,28 @@ Steps:
      functions, `Unit` results, and the CCEK context: `CoroutineContext.get`, `.plus`, `.minusKey`,
      `AbstractCoroutineContextElement.<init>` and `kotlin.io.println` are calls to the runtime
      lowered/kir/CcekRuntime.mlir. A suspend function whose body has no suspension point is lowered as a plain
-     function, and a suspend block given to `kotlin.coroutines.startCoroutine` is lowered in place.
+     function. A suspend function that may suspend is lowered as an LLVM coroutine (`llvm.coro.id`, `coro.begin`,
+     `coro.save`, `coro.suspend`, `coro.end`, its frame aligned_alloc'd); its completion is a trailing `!llvm.ptr`
+     argument and its result is `!llvm.ptr`, the value or the address of `@__kir_suspended`. `suspendCoroutine` hands
+     the block the continuation of its suspension point (32 bytes: kind, coroutine handle, result slot, resumed, armed,
+     in lowered/kir/CoroutineRuntime.mlir with `__kir_cont_resume`), and a suspend block given to
+     `kotlin.coroutines.startCoroutine` is lifted to its own coroutine function.
    - Run: test/mlir/kir-ccek.mlir takes a Kotlin program as TrikeShed's kir plugin imports it (a class with a
      companion Key, an Element added to the context, a suspend function that finds it by Key, started by
-     `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM. The other kir
-     tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and to-std for the core, an
-     int and a call (11 tests).
+     `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM.
+     test/mlir/kir-ccek-suspend.mlir does the same for a suspension point: `suspendCoroutine` hands the
+     continuation to a Gate, `main` resumes it, and the output `started`, `ring0`, `done` is the JVM's. The other
+     kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and to-std for the
+     core, an int and a call (12 tests).
    - The other end is TrikeShed's: its build imports K2's IR of a package to kir with the compiler plugin
      (src/kirPlugin), mlnix schedules it, and the kir JVM backend writes the classes; the TypeScript front end
      (src/tsKir, tsgo) imports to the same kir.
    - Not done: a type_op for a type the IR computes at run time; lambdas as values (a lambda is lowered only where it
-     is called, in a `startCoroutine` block); suspension points (a suspend function that actually suspends is not
-     lowered yet), exceptions, virtual dispatch, static fields and enum entries, boxing, and `String` operations
-     beyond a constant and its printing.
+     is called, in a `startCoroutine` block); virtual dispatch; exceptions; static fields and enum entries; boxing
+     (a suspend function's result must be a reference or Unit); a `Continuation.resumeWith` call on an arbitrary
+     completion object (the startCoroutine completion's `resumeWith` is called when the block completes after
+     suspending, but the object is not called through a virtual interface); `String` operations beyond a constant and
+     its printing; and suspension across threads (single-threaded synchronous resume only).
 
 8. kursive: regular expressions as TrikeShed's parser combinators.
    - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a
