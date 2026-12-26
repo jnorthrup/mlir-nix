@@ -284,7 +284,9 @@ Steps:
      functions, `Unit` results, and the CCEK context: `CoroutineContext.get`, `.plus`, `.minusKey`,
      `AbstractCoroutineContextElement.<init>` and `kotlin.io.println` are calls to the runtime
      lowered/kir/CcekRuntime.mlir; `==` on two references is `__kir_eq` (the same object, both null, or the same
-     string bytes). A suspend function whose body has no suspension point is lowered as a plain
+     string bytes). The runtime is freestanding: it writes through `putchar` and allocates with `malloc`
+     (`aligned_alloc` is over `malloc`), so it runs hosted and on bare metal. A suspend function whose body has no
+     suspension point is lowered as a plain
      function. A suspend function that may suspend is lowered as an LLVM coroutine (`llvm.coro.id`, `coro.begin`,
      `coro.save`, `coro.suspend`, `coro.end`, its frame aligned_alloc'd); its completion is a trailing `!llvm.ptr`
      argument and its result is `!llvm.ptr`, the value or the address of `@__kir_suspended`. `suspendCoroutine` hands
@@ -303,6 +305,11 @@ Steps:
      context it took from the completion's `context` (`EmptyCoroutineContext + Seat("ring0")`), finds the Seat by
      Seat.Key and prints `ring0`, the JVM's output. The other kir tests are round trip, defer, cell escape, peephole,
      suspend live, effects, invalid, and to-std for the core, an int and a call (13 tests).
+   - Booted: `scripts/kir-boot.sh [aarch64|riscv64] [module]` lowers a kir test with the runtime
+     (lowered/kir/CcekRuntime.mlir, CoroutineRuntime.mlir and MetalRuntime.mlir), converts to LLVM IR, links it
+     freestanding with utils/mach's start.S, machine.mlir and runtime.mlir (malloc/free/putchar), boots it on
+     QEMU's virt machine and compares the serial line with the hosted run. aarch64 and riscv64 both boot
+     test/mlir/kir-ccek-context.mlir and print `started`, `ring0`, the same as hosted and the JVM.
    - The other end is TrikeShed's: its build imports K2's IR of a package to kir with the compiler plugin
      (src/kirPlugin), mlnix schedules it, and the kir JVM backend writes the classes; the TypeScript front end
      (src/tsKir, tsgo) imports to the same kir.

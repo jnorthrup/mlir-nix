@@ -12,10 +12,54 @@
 //   __kir_eq(a, b)                Kotlin's == on two references: the same object, or both null, or two strings of the
 //                                  same bytes (until equals() is dispatched on a class)
 //
+// The runtime is freestanding: it writes through putchar (libc's in a hosted run, the machine's serial line on
+// QEMU, utils/mach/<arch>/machine.mlir), and takes memory from malloc (libc's, or utils/mach/runtime.mlir's
+// arena).  aligned_alloc is over malloc, rounding the address up.  puts is the C function's signature, for
+// cf.assert's message.
+//
 // The continuation of a coroutine's suspension point is in CoroutineRuntime.mlir.
 
 func.func private @malloc(i64) -> !llvm.ptr
-func.func private @puts(!llvm.ptr)
+func.func private @putchar(i32) -> i32
+
+// malloc(size + align - 1), rounded up to align
+func.func @aligned_alloc(%align: i64, %size: i64) -> !llvm.ptr {
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %extra = arith.subi %align, %c1 : i64
+  %total = arith.addi %size, %extra : i64
+  %p = func.call @malloc(%total) : (i64) -> !llvm.ptr
+  %addr = llvm.ptrtoint %p : !llvm.ptr to i64
+  %up = arith.addi %addr, %extra : i64
+  %neg = arith.subi %c0, %align : i64
+  %aligned = arith.andi %up, %neg : i64
+  %q = llvm.inttoptr %aligned : i64 to !llvm.ptr
+  return %q : !llvm.ptr
+}
+
+func.func private @__kir_put_chars(%p: !llvm.ptr) {
+  %zero = arith.constant 0 : i8
+  cf.br ^bb1(%p : !llvm.ptr)
+^bb1(%cur: !llvm.ptr):
+  %c = llvm.load %cur : !llvm.ptr -> i8
+  %end = arith.cmpi eq, %c, %zero : i8
+  cf.cond_br %end, ^bb2, ^bb3
+^bb3:
+  %w = arith.extui %c : i8 to i32
+  %r = func.call @putchar(%w) : (i32) -> i32
+  %next = llvm.getelementptr %cur[1] : (!llvm.ptr) -> !llvm.ptr, i8
+  cf.br ^bb1(%next : !llvm.ptr)
+^bb2:
+  return
+}
+
+// C's puts: the bytes, then a newline
+func.func @puts(%p: !llvm.ptr) {
+  func.call @__kir_put_chars(%p) : (!llvm.ptr) -> ()
+  %nl = arith.constant 10 : i32
+  %r = func.call @putchar(%nl) : (i32) -> i32
+  return
+}
 
 llvm.mlir.global internal constant @__kir_null("null\00") : !llvm.array<5 x i8>
 
@@ -161,11 +205,13 @@ func.func private @__kir_print_any(%p: !llvm.ptr) {
   %isnull = llvm.icmp "eq" %p, %null : !llvm.ptr
   %s = llvm.mlir.addressof @__kir_null : !llvm.ptr
   %shown = llvm.select %isnull, %s, %p : i1, !llvm.ptr
-  func.call @puts(%shown) : (!llvm.ptr) -> ()
+  func.call @__kir_put_chars(%shown) : (!llvm.ptr) -> ()
+  %nl = arith.constant 10 : i32
+  %r = func.call @putchar(%nl) : (i32) -> i32
   return
 }
 
-// An integer's digits in base 10 and a newline, written to a stack buffer back to front, then puts.
+// An integer's digits in base 10 and a newline, written to a stack buffer back to front, then written out.
 func.func private @__kir_print_int(%x: i32) {
   %w = arith.extsi %x : i32 to i64
   func.call @__kir_print_long(%w) : (i64) -> ()
@@ -212,6 +258,6 @@ func.func private @__kir_print_long(%x: i64) {
   cf.br ^bb4(%pos2 : i64)
 ^bb4(%start: i64):
   %sp = llvm.getelementptr %buf[%start] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  func.call @puts(%sp) : (!llvm.ptr) -> ()
+  func.call @__kir_put_chars(%sp) : (!llvm.ptr) -> ()
   return
 }
