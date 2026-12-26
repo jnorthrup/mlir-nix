@@ -127,7 +127,10 @@ Each step is a Nix derivation with one tool as its builder, and the image carrie
 
 The same module runs hosted. In Kotlin a subnet is a supervisor scope, a ring is a bounded channel, a fire is a dispatch
 to a `KernelSeat`, and a drain is the join. Kotlin's structured concurrency is the divisor there; the call tree is the
-divisor on metal. With several cores, each core runs its own outermost subnet, and a synapse between two cores is the
+divisor on metal. A seat is an Element of the coroutine context, and its Key is how it is found: that is CCEK, and this
+page first left the Element and the Key out (corrected 26 December 2026). Which Element a Key finds can be settled when
+the image is built, but the source keeps its Keys, its scopes and its suspend functions. What the lowering cannot take
+yet is the kernel's to learn; no working Kotlin is rewritten or refused for it. With several cores, each core runs its own outermost subnet, and a synapse between two cores is the
 only memory they share: one producer writes the count, one consumer writes the head, and no lock is needed.
 
 ## 10. What I would not build, and the order I would build in

@@ -436,7 +436,7 @@ Steps:
      fill); a region's phi as an Either or a select; the same idioms over `scf` and `cf` that did not come through the
      graph; the front ends that would write the graph (kir and nix lower past it today).
 
-12. uring, mvs and deontic: what is given back once, and who may act.  (G0 of TrikeShed's docs/oasis.)
+12. uring and mvs: what is given back once.  (G0 of TrikeShed's docs/oasis.)
    - `uring` and `mvs` (include/NixDialect/UringLease.td, lib/Dialect/UringLeaseDialect.cpp) are linear values.
      `!uring.lease<ring q, T...>` is the one claim on the rows a ring holds: `uring.acquire`, `uring.window` (a read-only
      series a column) and `uring.release`, which lets them go and says how many.  `!mvs.borrow<T>` is an integer or a
@@ -450,16 +450,13 @@ Steps:
      by index allocates nothing; what takes the window whole (a fold, a call) takes a series of its rows, filled once.
      A release is the ring's drain to nowhere.  A borrow is a ring with room for one row: a write is an append, which
      displaces the value before it.
-   - `deontic` (include/NixDialect/DeonticOps.td, lib/Dialect/DeonticDialect.cpp) is XACML 3.0's enforcement point.
-     `deontic.with_layer` gives a scope the cap of an element; `deontic.gate` acts by a cap that its scope holds, asks
-     for link credit and then the policy, and gives an outcome: the value, or drop, escalate_to_pony or channel_full.
    - Run: test/mlir/uring-lease.mlir (a ring leased four times, once across the end of its rows and once empty, and loans
-     in a loop, written by a loop and two at once).  deontic.mlir is a round trip.  What they refuse is in
-     uring-lease-invalid.mlir (nineteen cases) and deontic-invalid.mlir (eleven).
-   - Not done: a reader of a policy's XACML, so its text is carried unread, and the lowering of a gate, which needs one:
-     no pass lowers `deontic`.  That lowering is also where a cap that an op made and a call handed on is to be refused,
-     as mach-to-trikeshed refuses a right: a gate sees only its own function.  A ring that a caller hands over under two
-     names is two rings to the lease's law.
+     in a loop, written by a loop and two at once).  What they refuse is in uring-lease-invalid.mlir (nineteen cases).
+   - Not done: a ring that a caller hands over under two names is two rings to the lease's law.
+   - Taken out on 26 December 2026: `deontic`, which came in with these two (ce22cc7) and which nothing lowered.  Its cap,
+     with_layer, outcome and credit were second names for CCEK's Element, withContext, completion and channel send
+     (TrikeShed's PRELOAD.md).  The kernel takes those from the Kotlin as it is written, by way of kir (step 7), and has no
+     dialect of its own for them.
 
 Each step: lang 487/487 on both schedules (229 exact), mlir tests, the three workloads' answers, and the Kali difftest.
 

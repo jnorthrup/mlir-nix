@@ -18,7 +18,6 @@ add_mlir_dialect_library(MLIRNix
   Dialect/ShellToNix.cpp
   Dialect/MachDialect.cpp
   Dialect/MachToTrikeShed.cpp
-  Dialect/DeonticDialect.cpp
   Dialect/MvsDialect.cpp
   Dialect/UringLeaseDialect.cpp
   Dialect/NixToText.cpp

@@ -1,6 +1,6 @@
 //===- UringLease.td - a ring's window and a value's loan, each given back once -*- tablegen -*-===//
 //
-// Two dialects of linear values (G0 of TrikeShed's docs/oasis/02-deontic-ods.md):
+// Two dialects of linear values (G0 of TrikeShed's docs/oasis/02-linear-ods.md):
 //
 //   uring   `!uring.lease<ring q, T...>` is the one claim on the rows a ring holds (!trikeshed.lane<ring q, T...>).  Its
 //           windows read them where they lie; its release lets them go, in O(1)

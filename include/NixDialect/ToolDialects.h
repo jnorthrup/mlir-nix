@@ -9,7 +9,6 @@
 #define NIXDIALECT_TOOLDIALECTS_H
 
 #include "Composite/TrikeShed.h"
-#include "NixDialect/Deontic.h"
 #include "NixDialect/Mach.h"
 #include "NixDialect/NixDialect.h"
 #include "NixDialect/Shell.h"
@@ -27,7 +26,7 @@ inline void registerToolDialects(DialectRegistry &registry) {
   registerNixDialects(registry);
   registry.insert<shell::ShellDialect>();
   registry.insert<mach::MachDialect>();
-  registry.insert<deontic::DeonticDialect, uring::UringDialect, mvs::MvsDialect>();
+  registry.insert<uring::UringDialect, mvs::MvsDialect>();
   composite::registerTrikeShedDialect(registry);
 }
 } // namespace mlir::nix
