@@ -9,6 +9,8 @@
 //   __kir_ctx_get(ctx, key)       the element whose key is `key`, else null
 //   __kir_ctx_minus(ctx, key)     ctx without the element of `key` at its head, else ctx
 //   __kir_print_any/print_int/print_long   kotlin.io.println for a String?, an Int, a Long
+//   __kir_eq(a, b)                Kotlin's == on two references: the same object, or both null, or two strings of the
+//                                  same bytes (until equals() is dispatched on a class)
 //
 // The continuation of a coroutine's suspension point is in CoroutineRuntime.mlir.
 
@@ -117,6 +119,41 @@ func.func private @__kir_ctx_minus(%ctx: !llvm.ptr, %key: !llvm.ptr) -> !llvm.pt
   cf.br ^bb2(%answer : !llvm.ptr)
 ^bb2(%result: !llvm.ptr):
   return %result : !llvm.ptr
+}
+
+// Kotlin's == on two references: the same object, or both null, or two strings with the same bytes.
+func.func private @__kir_eq(%a: !llvm.ptr, %b: !llvm.ptr) -> i1 {
+  %null = llvm.mlir.zero : !llvm.ptr
+  %same = llvm.icmp "eq" %a, %b : !llvm.ptr
+  cf.cond_br %same, ^bb1, ^bb2
+^bb1:
+  %true = arith.constant true
+  cf.br ^bb6(%true : i1)
+^bb2:
+  %an = llvm.icmp "eq" %a, %null : !llvm.ptr
+  %bn = llvm.icmp "eq" %b, %null : !llvm.ptr
+  %eitherNull = arith.ori %an, %bn : i1
+  cf.cond_br %eitherNull, ^bb5, ^bb3
+^bb3:
+  cf.br ^bb4(%a, %b : !llvm.ptr, !llvm.ptr)
+^bb4(%pa: !llvm.ptr, %pb: !llvm.ptr):
+  %ca = llvm.load %pa : !llvm.ptr -> i8
+  %cb = llvm.load %pb : !llvm.ptr -> i8
+  %diff = arith.cmpi ne, %ca, %cb : i8
+  cf.cond_br %diff, ^bb5, ^bb7
+^bb7:
+  %zero = arith.constant 0 : i8
+  %end = arith.cmpi eq, %ca, %zero : i8
+  cf.cond_br %end, ^bb1, ^bb8
+^bb8:
+  %na = llvm.getelementptr %pa[1] : (!llvm.ptr) -> !llvm.ptr, i8
+  %nb = llvm.getelementptr %pb[1] : (!llvm.ptr) -> !llvm.ptr, i8
+  cf.br ^bb4(%na, %nb : !llvm.ptr, !llvm.ptr)
+^bb5:
+  %false = arith.constant false
+  cf.br ^bb6(%false : i1)
+^bb6(%r: i1):
+  return %r : i1
 }
 
 func.func private @__kir_print_any(%p: !llvm.ptr) {

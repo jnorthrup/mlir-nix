@@ -21,7 +21,9 @@
 // 32 bytes of the runtime (lowered/kir/CoroutineRuntime.mlir): i32 kind 1, i32 padding, ptr coroutine handle, ptr
 // result slot, i8 resumed, i8 armed.  A suspend block given to kotlin.coroutines.startCoroutine is lifted to its own
 // coroutine function; a suspendCoroutine block is lowered in place, handed the continuation of its suspension point.
-// The context runtime is lowered/kir/CcekRuntime.mlir.
+// The context runtime is lowered/kir/CcekRuntime.mlir.  A coroutine's CoroutineContext is a trailing !llvm.ptr
+// argument after its completion; a startCoroutine block's context is its completion's `context`.  Inside a coroutine
+// kotlinx.coroutines.currentCoroutineContext() answers that argument.
 //
 //===----------------------------------------------------------------------===//
 
@@ -98,6 +100,8 @@ struct Lowering {
   bool coroutine = false;
   /// the completion argument of a coroutine (a !llvm.ptr)
   Value completion;
+  /// the CoroutineContext of this coroutine (the last argument, a !llvm.ptr): what currentCoroutineContext() gives
+  Value coroutineContext;
   /// llvm.coro.id's token and llvm.coro.begin's handle of this coroutine
   Value coroToken, coroHandle;
   /// i1 in the coroutine frame: true once the coroutine has suspended and been resumed
@@ -246,7 +250,8 @@ struct Lowering {
         if (auto c = dyn_cast<kir::CallOp>(op); c && c->hasAttr("suspend")) {
           StringRef n = c.getCallee();
           if ((coroutines && coroutines->contains(n)) || n.starts_with("kotlin.coroutines.suspendCoroutine(") ||
-              n.starts_with("kotlin.coroutines.suspendCoroutineUninterceptedOrReturn("))
+              n.starts_with("kotlin.coroutines.suspendCoroutineUninterceptedOrReturn(") ||
+              n == "kotlinx.coroutines.currentCoroutineContext()")
             found = true;
         }
         for (Region &child : op.getRegions()) visit(child);
@@ -357,6 +362,19 @@ struct Lowering {
     return {};
   }
 
+  /// The context of a startCoroutine call: its completion object's `<get-context>()` when the module has that
+  /// function, else the empty context (null).
+  Value contextOf(Value completionArg, Value completionObj, Location loc) {
+    auto t = dyn_cast<kir::TypeType>(completionArg.getType());
+    if (t && callees) {
+      std::string prefix = t.getName().getValue().str() + ".<get-context>(";
+      for (auto &e : *callees)
+        if (e.first().starts_with(prefix))
+          return func::CallOp::create(b, loc, e.second, ValueRange{completionObj}).getResult(0);
+    }
+    return nullPtr(loc);
+  }
+
   /// A startCoroutine block that may suspend: lifted to its own coroutine function (captures as arguments, then the
   /// completion), called here with the captures and the completion object.  A block that completes synchronously
   /// resumes the completion here; a suspended one resumes it from the coroutine when it completes.
@@ -374,7 +392,8 @@ struct Lowering {
       ins.push_back(x.getType());
       capVals.push_back(x);
     }
-    ins.push_back(ptr());
+    ins.push_back(ptr()); // the completion
+    ins.push_back(ptr()); // the CoroutineContext
     std::string name = "__kir_block_" + std::to_string((*blockCounter)++);
     func::FuncOp lifted;
     {
@@ -392,7 +411,8 @@ struct Lowering {
     ll.coroutine = true;
     ll.completionResumeWith = resumeWith;
     for (auto [cap, arg] : llvm::zip(caps, entry->getArguments())) ll.map.map(cap, arg);
-    ll.completion = entry->getArgument(entry->getNumArguments() - 1);
+    ll.completion = entry->getArgument(entry->getNumArguments() - 2);
+    ll.coroutineContext = entry->getArgument(entry->getNumArguments() - 1);
     ll.b.setInsertionPointToEnd(entry);
     ll.beginCoroutine(loc);
     Block *exit = new Block();
@@ -408,8 +428,10 @@ struct Lowering {
     Value result = yielded ? ll.v(yielded) : Value();
     if (!ll.coroutineReturn(loc, result)) { lifted.erase(); return fail(ll.why); }
     // at the call site: run it; if it finished without suspending, resume the completion now
+    Value context = contextOf(call.getArgs()[1], completionObj, loc);
     SmallVector<Value> args(capVals.begin(), capVals.end());
     args.push_back(completionObj);
+    args.push_back(context);
     Value r = b.create<func::CallOp>(loc, lifted, args).getResult(0);
     Value sentinel = suspendedValue(loc);
     Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, sentinel);
@@ -621,10 +643,18 @@ struct Lowering {
             .Case("EQEQ", arith::CmpIPredicate::eq).Case("EQEQEQ", arith::CmpIPredicate::eq).Default(std::nullopt);
         if (p) r = b.create<arith::CmpIOp>(loc, *p, a[0], a[1]);
       } else if (isa<LLVM::LLVMPointerType>(t)) {
-        if (op == "EQEQ" || op == "EQEQEQ") r = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, a[0], a[1]);
+        // Kotlin's == on references: the same object, or equal by content (the runtime's, for strings)
+        if (op == "EQEQ" || op == "EQEQEQ")
+          r = b.create<func::CallOp>(loc, "__kir_eq", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0);
       }
       if (!r) return fail("a call of " + n);
       map.map(call.getResult(), r); return true;
+    }
+    // the context of this coroutine
+    if (n == "kotlinx.coroutines.currentCoroutineContext()" && a.empty()) {
+      if (!coroutine || !coroutineContext) return fail("currentCoroutineContext outside a coroutine");
+      map.map(call.getResult(), coroutineContext);
+      return true;
     }
     // Kotlin's coroutine context: the Element found by its Key, and the context made of elements.  The runtime is
     // lowered/kir/CcekRuntime.mlir; its functions are called by name.
@@ -703,11 +733,12 @@ struct Lowering {
         if (!coroutine || !coroHandle) return fail("a suspend call outside a coroutine: " + n);
         bool unitResult = unit(call.getResult().getType());
         if (!unitResult && rt != ptr()) return fail("a suspend function with a result that is not a reference: " + n);
-        if (ct.getNumInputs() != a.size() + 1) return fail("a call of " + n + " with its defaults");
+        if (ct.getNumInputs() != a.size() + 2) return fail("a call of " + n + " with its defaults");
         Value slot = entrySlot(ptr(), loc);
         Value cont = b.create<func::CallOp>(loc, "__kir_cont_new", TypeRange{ptr()}, ValueRange{coroHandle, slot}).getResult(0);
         SmallVector<Value> args(a.begin(), a.end());
         args.push_back(cont);
+        args.push_back(coroutineContext);
         Value r = b.create<func::CallOp>(loc, callee, args).getResult(0);
         Value sentinel = suspendedValue(loc);
         Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, sentinel);
@@ -973,7 +1004,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         bool isCoro = coroutines.contains(k.getSymName());
         SmallVector<Type> ins, outs;
         for (Type t : ft.getInputs()) ins.push_back(lw.ty(t));
-        if (isCoro) { ins.push_back(ptrType); outs.push_back(ptrType); }
+        if (isCoro) { ins.push_back(ptrType); ins.push_back(ptrType); outs.push_back(ptrType); }
         else if (!Lowering::unit(ft.getResult(0))) outs.push_back(lw.ty(ft.getResult(0)));
         OpBuilder ob(cx);
         if (k->getParentOp() == m) ob.setInsertionPoint(k); // in place, as before
@@ -985,7 +1016,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
           StringRef kn = cast<kir::TypeType>(kt).getName().getValue();
           return t.isInteger(1) || kn == "kotlin.Char" ? "llvm.zeroext" : "llvm.signext";
         };
-        for (auto [j, t] : llvm::enumerate(ins)) if (StringRef e = ext(ft.getInput(j), t); !e.empty()) fn.setArgAttr(j, e, UnitAttr::get(cx));
+        for (unsigned j = 0; j < ft.getNumInputs(); ++j) if (StringRef e = ext(ft.getInput(j), ins[j]); !e.empty()) fn.setArgAttr(j, e, UnitAttr::get(cx));
         if (!isCoro && !outs.empty()) if (StringRef e = ext(ft.getResult(0), outs[0]); !e.empty()) fn.setResultAttr(0, e, UnitAttr::get(cx));
         if (isCoro) fn->setAttr("llvm.passthrough", ArrayAttr::get(cx, {StringAttr::get(cx, "presplitcoroutine")}));
         if (auto fc = k.getFacade()) fn->setAttr("kir.facade", StringAttr::get(cx, *fc));
@@ -1011,7 +1042,8 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         for (auto [ka, fa] : llvm::zip(k.getBody().front().getArguments(), entry->getArguments())) l.map.map(ka, fa);
         l.b.setInsertionPointToEnd(entry);
         if (isCoro) {
-          l.completion = entry->getArgument(entry->getNumArguments() - 1);
+          l.completion = entry->getArgument(entry->getNumArguments() - 2);
+          l.coroutineContext = entry->getArgument(entry->getNumArguments() - 1);
           l.beginCoroutine(k.getLoc());
         }
         Block *body = l.b.createBlock(&fn.getBody());
@@ -1055,6 +1087,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     if (called.contains("__kir_print_long")) declare("__kir_print_long", {i64Type}, {});
     if (called.contains("__kir_cont_new")) declare("__kir_cont_new", {ptrType, ptrType}, {ptrType});
     if (called.contains("__kir_cont_resume")) declare("__kir_cont_resume", {ptrType, ptrType}, {});
+    if (called.contains("__kir_eq")) declare("__kir_eq", {ptrType, ptrType}, {IntegerType::get(cx, 1)});
     // the COROUTINE_SUSPENDED sentinel: the address of a private global, compared by address only
     if (anyCoroutine && !hasSymbol("__kir_suspended")) {
       OpBuilder ob(cx);

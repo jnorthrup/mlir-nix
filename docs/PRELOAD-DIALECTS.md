@@ -283,26 +283,33 @@ Steps:
      classes, fields, companion objects (one instance, made on first use), constructors, calls of the module's
      functions, `Unit` results, and the CCEK context: `CoroutineContext.get`, `.plus`, `.minusKey`,
      `AbstractCoroutineContextElement.<init>` and `kotlin.io.println` are calls to the runtime
-     lowered/kir/CcekRuntime.mlir. A suspend function whose body has no suspension point is lowered as a plain
+     lowered/kir/CcekRuntime.mlir; `==` on two references is `__kir_eq` (the same object, both null, or the same
+     string bytes). A suspend function whose body has no suspension point is lowered as a plain
      function. A suspend function that may suspend is lowered as an LLVM coroutine (`llvm.coro.id`, `coro.begin`,
      `coro.save`, `coro.suspend`, `coro.end`, its frame aligned_alloc'd); its completion is a trailing `!llvm.ptr`
      argument and its result is `!llvm.ptr`, the value or the address of `@__kir_suspended`. `suspendCoroutine` hands
      the block the continuation of its suspension point (32 bytes: kind, coroutine handle, result slot, resumed, armed,
      in lowered/kir/CoroutineRuntime.mlir with `__kir_cont_resume`), and a suspend block given to
-     `kotlin.coroutines.startCoroutine` is lifted to its own coroutine function.
+     `kotlin.coroutines.startCoroutine` is lifted to its own coroutine function. A coroutine's
+     CoroutineContext is a second trailing `!llvm.ptr` argument after its completion (a startCoroutine block's is
+     its completion's `context`); inside a coroutine `kotlinx.coroutines.currentCoroutineContext()` answers that
+     argument, so the context and its Elements travel across a suspension point.
    - Run: test/mlir/kir-ccek.mlir takes a Kotlin program as TrikeShed's kir plugin imports it (a class with a
      companion Key, an Element added to the context, a suspend function that finds it by Key, started by
      `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM.
      test/mlir/kir-ccek-suspend.mlir does the same for a suspension point: `suspendCoroutine` hands the
-     continuation to a Gate, `main` resumes it, and the output `started`, `ring0`, `done` is the JVM's. The other
-     kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and to-std for the
-     core, an int and a call (12 tests).
+     continuation to a Gate, `main` resumes it, and the output `started`, `ring0`, `done` is the JVM's.
+     test/mlir/kir-ccek-context.mlir suspends first and, after resuming, reads `currentCoroutineContext()`, the
+     context it took from the completion's `context` (`EmptyCoroutineContext + Seat("ring0")`), finds the Seat by
+     Seat.Key and prints `ring0`, the JVM's output. The other kir tests are round trip, defer, cell escape, peephole,
+     suspend live, effects, invalid, and to-std for the core, an int and a call (13 tests).
    - The other end is TrikeShed's: its build imports K2's IR of a package to kir with the compiler plugin
      (src/kirPlugin), mlnix schedules it, and the kir JVM backend writes the classes; the TypeScript front end
      (src/tsKir, tsgo) imports to the same kir.
    - Not done: a type_op for a type the IR computes at run time; lambdas as values (a lambda is lowered only where it
      is called, in a `startCoroutine` block); virtual dispatch; exceptions; static fields and enum entries; boxing
-     (a suspend function's result must be a reference or Unit); a `Continuation.resumeWith` call on an arbitrary
+     (a suspend function's result must be a reference or Unit); `==` on two references other than strings compares
+     identity (equals() is not dispatched on a class yet); a `Continuation.resumeWith` call on an arbitrary
      completion object (the startCoroutine completion's `resumeWith` is called when the block completes after
      suspending, but the object is not called through a virtual interface); `String` operations beyond a constant and
      its printing; and suspension across threads (single-threaded synchronous resume only).
