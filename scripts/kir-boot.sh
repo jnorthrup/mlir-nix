@@ -7,6 +7,7 @@
 #     ARCH    aarch64 (default) or riscv64
 #     MODULE  a test/mlir file holding a `module {` with kir and its runtime calls (default test/mlir/kir-ccek-context.mlir)
 #     irq     require that the boot took at least one interrupt (the QEMU -d int log)
+#     QEMU_OPTIONS (environment)   extra QEMU arguments, e.g. a virtio-net device
 #
 # The module is put together with the kir runtime: lowered/kir/CcekRuntime.mlir and, on the metal, MetalRuntime.mlir
 # (abort, exit); CoroutineRuntime.mlir only when the lowering used a coroutine (a module with no coroutine and
@@ -69,8 +70,9 @@ done
 $LLVM_BIN/mlir-translate --mlir-to-llvmir "$WORK/kernel.llvm.mlir" -o "$WORK/kernel.ll"
 $CC -c "$WORK/kernel.ll" -o "$WORK/kernel.o"
 
-# the machine's runtime and devices, as utils/mach/Makefile builds them
-for m in runtime machine; do
+# the machine's runtime and devices, as utils/mach/Makefile builds them (virtio-net included; QEMU is given a
+# device by QEMU_OPTIONS, e.g. -netdev user,id=n0 -device virtio-net-device,netdev=n0)
+for m in runtime machine virtio-net; do
   src=$MACH/$m.mlir
   [ "$m" = machine ] && src=$MACH/$ARCH/machine.mlir
   $LLVM_BIN/mlir-opt "$src" $LOWER -o "$WORK/$m.llvm.mlir"
@@ -78,7 +80,7 @@ for m in runtime machine; do
   $CC -c "$WORK/$m.ll" -o "$WORK/$m.o"
 done
 $CC -c "$MACH/$ARCH/start.S" -o "$WORK/start.o"
-$LLD -static -T "$MACH/$ARCH/kernel.ld" "$WORK/start.o" "$WORK/kernel.o" "$WORK/runtime.o" "$WORK/machine.o" -o "$WORK/kernel.elf"
+$LLD -static -T "$MACH/$ARCH/kernel.ld" "$WORK/start.o" "$WORK/kernel.o" "$WORK/runtime.o" "$WORK/machine.o" "$WORK/virtio-net.o" -o "$WORK/kernel.elf"
 $LLVM_BIN/llvm-objcopy -O binary "$WORK/kernel.elf" "$WORK/kernel.img"
 
 # the same module run hosted, with the libc-based runtime (a module that ends in an uncaught exception exits 1, as the
@@ -90,7 +92,7 @@ set -e
 
 # the boot; start.S turns the machine off when @main returns
 set +e
-timeout 25 $QEMU -m 64 -nographic -no-reboot -d int -D "$WORK/interrupts.txt" -kernel "$WORK/kernel.img" > "$WORK/booted.txt" 2> "$WORK/qemu.err"
+timeout 25 $QEMU -m 64 -nographic -no-reboot ${QEMU_OPTIONS:-} -d int -D "$WORK/interrupts.txt" -kernel "$WORK/kernel.img" > "$WORK/booted.txt" 2> "$WORK/qemu.err"
 status=$?
 set -e
 if [ "$status" -ne 0 ]; then

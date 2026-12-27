@@ -36,3 +36,30 @@ func.func @virtio_mmio(%slot: i32) -> i64 {
   %zero = arith.constant 0 : i64
   return %zero : i64
 }
+
+// byte i of the network device's MAC: 52:54:00:12:34:56, the same bytes test/mlir/nos.mlir scripts
+func.func @nic_mac(%i: i32) -> i32 {
+  %mac = memref.get_global @host_mac : memref<6xi32>
+  %at = arith.index_cast %i : i32 to index
+  %byte = memref.load %mac[%at] : memref<6xi32>
+  return %byte : i32
+}
+memref.global "private" constant @host_mac : memref<6xi32> = dense<[82, 84, 0, 18, 52, 86]>
+
+func.func @nic_poll() -> i32 {
+  %zero = arith.constant 0 : i32
+  return %zero : i32
+}
+
+func.func @nic_byte(%i: i32) -> i32 {
+  %zero = arith.constant 0 : i32
+  return %zero : i32
+}
+
+func.func @nic_put(%byte: i32) {
+  return
+}
+
+func.func @nic_commit() {
+  return
+}

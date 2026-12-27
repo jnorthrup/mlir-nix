@@ -340,7 +340,7 @@ A `finally` region runs after the body or a matching catch, and also when an exc
      `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
      `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (24 tests).
+     to-std for the core, an int and a call (25 tests).
      test/mlir/kir-finally.mlir runs the normal, caught and pending-exception paths of try/finally (the last one
      exits 1 with the uncaught IllegalArgumentException); test/mlir/kir-suspend-int.mlir returns an Int from a
      suspend function (boxed across the suspension, unboxed at the use), printing `14` as the JVM does.
@@ -383,12 +383,19 @@ A `finally` region runs after the body or a matching catch, and also when an exc
      and suspension across threads (single-threaded synchronous resume only).
    - External kernel functions: a call to a function of the runtime by its last name is lowered to `func.call @name`
      and declared by the pass when the module does not already define it. The known names are `await`, `machine_start`,
-     `tick`, `ticks`, `sleep`, `irqs_off`, `irqs_on`, `putchar`, `virtio_mmio`, `malloc` and `free`. On QEMU
-     `utils/mach/runtime.mlir` and `utils/mach/<arch>/machine.mlir` define them; a hosted run splices
+     `tick`, `ticks`, `sleep`, `irqs_off`, `irqs_on`, `putchar`, `virtio_mmio`, `malloc`, `free`, `nic_mac`,
+     `nic_poll`, `nic_byte`, `nic_put` and `nic_commit`. On QEMU `utils/mach/runtime.mlir`,
+     `utils/mach/<arch>/machine.mlir` and `utils/mach/virtio-net.mlir` define them; a hosted run splices
      `lowered/kir/HostRuntime.mlir`. Run: test/mlir/kir-await.mlir (`external fun await(): Long`, `println("arming")`,
      two `await()` calls, `println(one + two)`): `arming`, `1`, `2`. `scripts/kir-boot.sh aarch64 test/mlir/kir-await.mlir irq`
      boots it and requires at least one interrupt in QEMU's `-d int` log; both aarch64 and riscv64 take two timer
      interrupts (the boot's summary says `interrupts 2`) and print the same three lines as hosted.
+   - A device: test/mlir/kir-virtio.mlir declares `external fun nic_mac(i: Int): Int` and prints the six bytes of a
+     virtio-net device's MAC. Hosted they are the scripted MAC of `HostRuntime.mlir` (`52:54:00:12:34:56`). Booted
+     with `QEMU_OPTIONS="-netdev user,id=n0 -device virtio-net-device,netdev=n0,mac=52:54:00:12:34:56"
+     scripts/kir-boot.sh aarch64 test/mlir/kir-virtio.mlir` (and riscv64) the `utils/mach/virtio-net.mlir` driver
+     probes the virtio-mmio transports, negotiates MAC and ANY_LAYOUT, and the Kotlin code prints the device's MAC
+     bytes `82`, `84`, `0`, `18`, `52`, `86`; booted equals hosted.
 
 8. kursive: regular expressions as TrikeShed's parser combinators.
    - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a

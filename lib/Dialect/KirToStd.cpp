@@ -1562,7 +1562,8 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     if (module) {
       StringRef leaf = head.rsplit('.').second;
       static const llvm::StringSet<> known = {"await", "machine_start", "tick", "ticks", "sleep", "irqs_off", "irqs_on",
-                                               "putchar", "virtio_mmio", "malloc", "free"};
+                                               "putchar", "virtio_mmio", "malloc", "free",
+                                               "nic_mac", "nic_poll", "nic_byte", "nic_put", "nic_commit"};
       if (known.contains(leaf)) {
         func::FuncOp f = module.lookupSymbol<func::FuncOp>(leaf);
         SmallVector<Type> want;
