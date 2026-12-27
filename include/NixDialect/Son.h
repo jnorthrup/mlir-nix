@@ -14,6 +14,8 @@
 
 #include "NixDialect/SonDialect.h.inc"
 
+#include "NixDialect/SonEnums.h.inc"
+
 #define GET_TYPEDEF_CLASSES
 #include "NixDialect/SonTypes.h.inc"
 

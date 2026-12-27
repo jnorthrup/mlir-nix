@@ -61,6 +61,9 @@ struct ClassInfo {
   std::string superclass;
   llvm::StringMap<int> fieldOffsets; // "Owner.field" as kir names it -> byte offset
   unsigned size = 16;
+  bool concrete = true;              // can have instances: kind CLASS or OBJECT, not abstract
+  std::vector<std::string> chain;    // itself, then its supertypes of the module, breadth first
+  std::vector<std::string> ancestors; // chain without itself
 };
 using ClassTable    = llvm::StringMap<ClassInfo>;
 
@@ -75,6 +78,13 @@ static std::string ident(llvm::StringRef s) {
 /// One kir.func's body into one func.func: the builder walks kir's regions in order, each region's ops into the current
 /// block, a when's branches and a while's condition and body into blocks of their own.
 struct Lowering {
+  /// The signatures of the lowered member functions and lambdas, for dispatch:
+  /// a lifted lambda is its class id and its function.
+  llvm::DenseMap<Operation *, std::pair<unsigned, func::FuncOp>> *lambdas = nullptr;
+  unsigned *nextClassId = nullptr;
+  unsigned *lambdaCounter = nullptr;
+  unsigned *dispatchCounter = nullptr;
+
   OpBuilder b;
   func::FuncOp fn;
   IRMapping map;
@@ -496,6 +506,159 @@ struct Lowering {
     return true;
   }
 
+  /// Whether a class is the other or a subtype of it, by the names of the module's classes.
+  bool isSubtype(StringRef cls, StringRef of) const {
+    if (cls == of) return true;
+    auto it = classes->find(cls);
+    return it != classes->end() && llvm::is_contained(it->second.ancestors, of.str());
+  }
+
+  /// A function that dispatches a call on the receiver's class id: one case per class, llvm.unreachable otherwise.
+  func::FuncOp makeDispatch(ArrayRef<std::pair<unsigned, func::FuncOp>> table, ArrayRef<Value> a, Type rt, Location loc) {
+    std::string name = "__kir_dispatch_" + std::to_string((*dispatchCounter)++);
+    SmallVector<Type> ins;
+    for (Value x : a) ins.push_back(x.getType());
+    SmallVector<Type> outs;
+    if (rt) outs.push_back(rt);
+    func::FuncOp d;
+    {
+      OpBuilder::InsertionGuard g(b);
+      b.setInsertionPointToEnd(module.getBody());
+      d = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), ins, outs));
+    }
+    Block *entry = d.addEntryBlock();
+    Block *after = new Block();
+    d.getBody().push_back(after);
+    if (rt) after->addArgument(rt, loc);
+    OpBuilder db = OpBuilder::atBlockEnd(entry);
+    Value id = db.create<LLVM::LoadOp>(loc, db.getI32Type(), entry->getArgument(0));
+    SmallVector<Value> args(entry->getArguments().begin(), entry->getArguments().end());
+    for (auto &[classId, target] : table) {
+      Value cid = db.create<arith::ConstantOp>(loc, db.getI32IntegerAttr(classId));
+      Value eq = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, id, cid);
+      Block *hit = new Block(), *next = new Block();
+      d.getBody().push_back(hit);
+      d.getBody().push_back(next);
+      db.create<cf::CondBranchOp>(loc, eq, hit, ValueRange{}, next, ValueRange{});
+      db.setInsertionPointToEnd(hit);
+      auto c = db.create<func::CallOp>(loc, target, args);
+      if (rt) db.create<cf::BranchOp>(loc, after, c.getResult(0));
+      else db.create<cf::BranchOp>(loc, after);
+      db.setInsertionPointToEnd(next);
+    }
+    db.create<LLVM::UnreachableOp>(loc); // no class of the module matches: fail closed
+    db.setInsertionPointToEnd(after);
+    if (rt) db.create<func::ReturnOp>(loc, after->getArgument(0));
+    else db.create<func::ReturnOp>(loc);
+    return d;
+  }
+
+  /// A member call on a class of the module: the one function every subtype's implementation is, or a dispatch on
+  /// the receiver's class id.  `target` is null when it is not a member call of the module's.
+  bool resolveMember(kir::CallOp call, ArrayRef<Value> a, Type rt, func::FuncOp &target) {
+    target = func::FuncOp();
+    if (!classes || !callees || a.empty() || a[0].getType() != ptr()) return true;
+    StringRef n = call.getCallee();
+    StringRef head = n.substr(0, n.find('('));
+    StringRef owner = head.rsplit('.').first;
+    if (!classes->contains(owner)) return true;
+    StringRef method = head.rsplit('.').second;
+    std::string methodAndArgs = (method + n.substr(n.find('('))).str();
+    SmallVector<std::pair<unsigned, func::FuncOp>> table;
+    for (auto &e : *classes) {
+      const ClassInfo &ci = e.second;
+      if (!ci.concrete) continue;
+      if (ci.name != owner.str() && !llvm::is_contained(ci.ancestors, owner.str())) continue;
+      bool found = false;
+      for (const std::string &c : ci.chain) {
+        auto it = callees->find(c + "." + methodAndArgs);
+        if (it != callees->end()) { table.push_back({ci.id, it->second}); found = true; break; }
+      }
+      if (!found) return fail("no lowered implementation of " + n + " for " + ci.name);
+    }
+    if (table.empty()) return true;
+    llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
+    // every concrete class under the receiver calls the same function: call it directly
+    if (llvm::all_of(table, [&](const auto &p) { return p.second == table[0].second; })) { target = table[0].second; return true; }
+    target = makeDispatch(table, a, rt, call.getLoc());
+    return true;
+  }
+
+  /// Whether a lambda is lowered where it stands rather than as a value: a startCoroutine or suspendCoroutine block.
+  static bool isInlineBlock(kir::LambdaOp lam) {
+    Value res = lam.getResult();
+    if (!res.hasOneUse()) return false;
+    auto call = dyn_cast<kir::CallOp>(*res.getUsers().begin());
+    if (!call) return false;
+    StringRef n = call.getCallee();
+    return n.starts_with("kotlin.coroutines.startCoroutine(") || n.starts_with("kotlin.coroutines.suspendCoroutine(") ||
+           n.starts_with("kotlin.coroutines.suspendCoroutineUninterceptedOrReturn(");
+  }
+
+  /// A lambda as a value: its body lifted to a function (self first, then its parameters), and a closure instance
+  /// with its class id at 0 and the values it captures from byte 16, 8 bytes each.
+  bool liftLambda(kir::LambdaOp lam, Location loc) {
+    SmallVector<Value> caps = capturesOf(lam);
+    SmallVector<Value> capVals;
+    for (Value cap : caps) {
+      Value x = v(cap);
+      if (!x) return fail("a lambda's capture outside the core");
+      capVals.push_back(x);
+    }
+    unsigned id = (*nextClassId)++;
+    std::string name = "__kir_lambda_" + std::to_string((*lambdaCounter)++);
+    Block &lamBody = lam.getBody().front();
+    SmallVector<Type> ins{ptr()};
+    for (BlockArgument arg : lamBody.getArguments()) {
+      Type t = ty(arg.getType());
+      if (!t) return fail("a lambda parameter outside the core");
+      ins.push_back(t);
+    }
+    Type resultType = ty(lam.getFunctionType().getResult(0));
+    SmallVector<Type> outs;
+    if (resultType) outs.push_back(resultType);
+    func::FuncOp lifted;
+    {
+      OpBuilder::InsertionGuard g(b);
+      b.setInsertionPointToEnd(module.getBody());
+      lifted = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), ins, outs));
+    }
+    lifted->setAttr("kir.name", b.getStringAttr("lambda " + name));
+    Block *entry = lifted.addEntryBlock();
+    Lowering ll(b.getContext(), lifted);
+    ll.callees = callees; ll.classes = classes; ll.module = module; ll.objectsWanted = objectsWanted;
+    ll.stringCounter = stringCounter; ll.usedMalloc = usedMalloc; ll.anyCoroutine = anyCoroutine;
+    ll.coroutines = coroutines; ll.blockCounter = blockCounter;
+    ll.lambdas = lambdas; ll.nextClassId = nextClassId; ll.lambdaCounter = lambdaCounter; ll.dispatchCounter = dispatchCounter;
+    for (auto [i, cap] : llvm::enumerate(caps)) {
+      Type t = capVals[i].getType();
+      Value fp = ll.b.create<LLVM::GEPOp>(loc, ptr(), ll.b.getI8Type(), entry->getArgument(0), ArrayRef<LLVM::GEPArg>{16 + 8 * int(i)});
+      ll.map.map(cap, ll.b.create<LLVM::LoadOp>(loc, t, fp));
+    }
+    for (auto [i, arg] : llvm::enumerate(lamBody.getArguments())) ll.map.map(arg, entry->getArgument(1 + i));
+    ll.b.setInsertionPointToEnd(entry);
+    Block *body = ll.b.createBlock(&lifted.getBody());
+    ll.b.setInsertionPointToEnd(entry);
+    ll.b.create<cf::BranchOp>(loc, body);
+    ll.b.setInsertionPointToEnd(body);
+    Value yielded;
+    if (!ll.region(lam.getBody(), yielded)) { lifted.erase(); return fail("the lambda: " + ll.why); }
+    if (!ll.ended()) ll.b.create<LLVM::UnreachableOp>(loc);
+    // the closure, on the heap: class id at 0, captures from 16
+    if (usedMalloc) *usedMalloc = true;
+    Value size = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(16 + 8 * capVals.size()));
+    Value obj = b.create<func::CallOp>(loc, "malloc", TypeRange{ptr()}, ValueRange{size}).getResult(0);
+    Value cid = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(id));
+    b.create<LLVM::StoreOp>(loc, cid, obj);
+    for (auto [i, x] : llvm::enumerate(capVals)) {
+      Value fp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), obj, ArrayRef<LLVM::GEPArg>{16 + 8 * int(i)});
+      b.create<LLVM::StoreOp>(loc, x, fp);
+    }
+    map.map(lam.getResult(), obj);
+    (*lambdas)[lam] = {id, lifted};
+    return true;
+  }
+
   bool lower(Operation &op) {
     Location loc = op.getLoc();
     if (auto c = dyn_cast<kir::ConstOp>(op)) {
@@ -580,7 +743,10 @@ struct Lowering {
       Value r = b.create<func::CallOp>(loc, "__kir_object_" + ident(name), TypeRange{ptr()}, ValueRange{}).getResult(0);
       map.map(o.getResult(), r); return true;
     }
-    if (isa<kir::LambdaOp>(op)) return true; // lowered where it is called: today a startCoroutine block, inlined there
+    if (auto lam = dyn_cast<kir::LambdaOp>(op)) {
+      if (isInlineBlock(lam)) return true; // lowered where it is called: a startCoroutine or suspendCoroutine block
+      return liftLambda(lam, loc);
+    }
     if (auto w = dyn_cast<kir::WhenOp>(op)) return lowerWhen(w);
     if (auto w = dyn_cast<kir::WhileOp>(op)) return lowerWhile(w);
     return fail("an op " + op.getName().getStringRef());
@@ -724,6 +890,37 @@ struct Lowering {
         }
         return fail("a call of " + n + " with the wrong number of arguments");
       }
+    }
+    // a call through a function value: dispatch on the closure's class id among the lowered lambdas of this signature
+    if (head.ends_with(".invoke") && lambdas && !lambdas->empty() && !a.empty() && a[0].getType() == ptr()) {
+      SmallVector<std::pair<unsigned, func::FuncOp>> table;
+      for (auto &e : *lambdas) {
+        func::FuncOp f = e.second.second;
+        FunctionType ft = f.getFunctionType();
+        if (ft.getNumInputs() != a.size()) continue;
+        bool same = true;
+        for (unsigned i = 0; i < a.size(); ++i) if (ft.getInput(i) != a[i].getType()) same = false;
+        if (rt) same = same && ft.getNumResults() == 1 && ft.getResult(0) == rt;
+        else same = same && ft.getNumResults() == 0;
+        if (same) table.push_back(e.second);
+      }
+      if (!table.empty()) {
+        llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
+        func::FuncOp target = table.size() == 1 ? table[0].second : makeDispatch(table, a, rt, loc);
+        auto c = b.create<func::CallOp>(loc, target, a);
+        if (c.getNumResults() == 1) map.map(call.getResult(), c.getResult(0));
+        return true;
+      }
+    }
+    // a member call on a class of the module: the one implementation, or a dispatch on the receiver's class id
+    func::FuncOp member;
+    if (!resolveMember(call, a, rt, member)) return false;
+    if (member) {
+      if (coroutines) if (auto kn = member->getAttrOfType<StringAttr>("kir.name"); kn && coroutines->contains(kn.getValue()))
+        return fail("a suspend member call is not lowered yet: " + n);
+      auto c = b.create<func::CallOp>(loc, member, a);
+      if (c.getNumResults() == 1) map.map(call.getResult(), c.getResult(0));
+      return true;
     }
     // a call of another function of the module being written; one that is a coroutine takes this coroutine's
     // continuation as its last argument, and suspends here when it does
@@ -917,15 +1114,23 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     // the module's classes: each instance's fields, inherited ones first, from byte 16 (class id at 0, key at 8)
     ClassTable classes;
     {
-      struct Raw { std::string superclass; std::vector<std::pair<std::string, Type>> own; unsigned id; };
+      struct Raw { std::string superclass; std::vector<std::string> supertypes; std::vector<std::pair<std::string, Type>> own; unsigned id; bool concrete; };
       llvm::StringMap<Raw> raw;
       unsigned nextId = 2;
       m.walk([&](kir::ClassOp c) {
-        Raw r; r.id = nextId++;
+        Raw r; r.id = 0;
         if (auto sc = c.getSuperclass()) r.superclass = sc->str();
+        if (auto sups = c.getSupertypesAttr()) for (Attribute s : sups) r.supertypes.push_back(cast<StringAttr>(s).getValue().str());
         for (kir::FieldOp f : c.getBody().front().getOps<kir::FieldOp>()) r.own.emplace_back(f.getName().str(), f.getType());
+        StringRef kind = c.getKind().value_or("");
+        r.concrete = (kind == "CLASS" || kind == "OBJECT") && !c.getAbstract();
         raw[c.getSymName()] = std::move(r);
       });
+      // class ids in name order, so the lowered IR does not depend on hash order
+      SmallVector<std::string> names;
+      for (auto &e : raw) names.push_back(e.first().str());
+      llvm::sort(names);
+      for (std::string &name : names) raw.find(name)->second.id = nextId++;
       for (auto &e : raw) {
         std::vector<std::string> chain;
         std::string cur = e.first().str();
@@ -940,11 +1145,31 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         info.name = e.first().str();
         info.id = e.second.id;
         info.superclass = e.second.superclass;
+        info.concrete = e.second.concrete;
         int count = 0;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
           for (auto &f : raw.find(*it)->second.own) info.fieldOffsets[*it + "." + f.first] = 16 + 8 * count++;
         info.size = 16 + 8 * count;
         classes[e.first()] = std::move(info);
+      }
+      // each class's chain: itself, then its supertypes that are the module's, breadth first
+      for (auto &e : raw) {
+        ClassInfo &info = classes[e.first()];
+        info.chain.push_back(info.name);
+        for (size_t at = 0; at < info.chain.size(); ++at) {
+          auto r = raw.find(info.chain[at]);
+          if (r == raw.end()) continue;
+          for (StringRef base : [&] {
+                 SmallVector<StringRef> bases;
+                 if (!r->second.superclass.empty()) bases.push_back(r->second.superclass);
+                 for (auto &t : r->second.supertypes) bases.push_back(t);
+                 return bases;
+               }()) {
+            std::string b = base.split('<').first.str();
+            if (b == info.name || llvm::is_contained(info.chain, b)) continue;
+            if (raw.find(b) != raw.end()) { info.chain.push_back(b); info.ancestors.push_back(b); }
+          }
+        }
       }
     }
     // every kir.func, those inside kir.class too
@@ -992,6 +1217,10 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     llvm::StringSet<> objectsWanted;
     unsigned stringCounter = 0;
     unsigned blockCounter = 0;
+    unsigned lambdaCounter = 0;
+    unsigned dispatchCounter = 0;
+    unsigned nextClassId = 2 + classes.size();
+    llvm::DenseMap<Operation *, std::pair<unsigned, func::FuncOp>> lambdas;
     bool usedMalloc = false;
     bool anyCoroutine = false;
     llvm::StringMap<func::FuncOp> out;
@@ -1037,6 +1266,10 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         l.anyCoroutine = &anyCoroutine;
         l.coroutines = &coroutines;
         l.blockCounter = &blockCounter;
+        l.lambdas = &lambdas;
+        l.nextClassId = &nextClassId;
+        l.lambdaCounter = &lambdaCounter;
+        l.dispatchCounter = &dispatchCounter;
         l.coroutine = isCoro;
         Block *entry = fn.addEntryBlock();
         for (auto [ka, fa] : llvm::zip(k.getBody().front().getArguments(), entry->getArguments())) l.map.map(ka, fa);

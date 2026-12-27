@@ -313,13 +313,18 @@ Steps:
    - The other end is TrikeShed's: its build imports K2's IR of a package to kir with the compiler plugin
      (src/kirPlugin), mlnix schedules it, and the kir JVM backend writes the classes; the TypeScript front end
      (src/tsKir, tsgo) imports to the same kir.
-   - Not done: a type_op for a type the IR computes at run time; lambdas as values (a lambda is lowered only where it
-     is called, in a `startCoroutine` block); virtual dispatch; exceptions; static fields and enum entries; boxing
+   - Virtual dispatch: a member call on an interface or supertype with more than one implementation in the module
+     dispatches on the receiver's class id (`__kir_dispatch_N`, `llvm.unreachable` on an unknown id); with one
+     implementation it is a direct call.  Lambdas as values: `kir.lambda` is lifted to a function taking its closure
+     pointer first (class id at 0, captures from byte 16) and `FunctionN.invoke` dispatches on the closure's class
+     id.  Run: test/mlir/kir-dispatch.mlir (Shape with Square and Rect, areaOf through the interface, 9 and 10) and
+     test/mlir/kir-lambda.mlir (two `(Int) -> Int` lambdas, 42 and 42), both the JVM's answers.
+   - Not done: a type_op for a type the IR computes at run time; exceptions; static fields and enum entries; boxing
      (a suspend function's result must be a reference or Unit); `==` on two references other than strings compares
      identity (equals() is not dispatched on a class yet); a `Continuation.resumeWith` call on an arbitrary
-     completion object (the startCoroutine completion's `resumeWith` is called when the block completes after
-     suspending, but the object is not called through a virtual interface); `String` operations beyond a constant and
-     its printing; and suspension across threads (single-threaded synchronous resume only).
+     completion object (the startCoroutine completion's `resumeWith` is called directly, not through a virtual
+     interface); `String` operations beyond a constant, its printing and equality; and suspension across threads
+     (single-threaded synchronous resume only).
 
 8. kursive: regular expressions as TrikeShed's parser combinators.
    - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a
@@ -468,6 +473,14 @@ Steps:
      after `--canonicalize`; a bound that is a parameter, an unsigned bound, and a loop that counts by 2 and stays a
      loop; and the squares below 5 summed over a series, 30, from a graph that holds neither a loop nor an index.
      lang 488/488 on both schedules after the changes to the lowering and to fold.
+   - `son.graph @fun` (Son.td) projects the graph as TrikeShed's cursor and edge series: `nodes` is
+     `!trikeshed.cursor<"SonNode", [i32, i32, i32]>` (TrikeShed.td's `SonNodeCol`: kind, inputs, users) and
+     `from`, `to` are `!trikeshed.series<i32>` of node row indices.  The kinds are Son.td's `NodeKind` (start 0,
+     xctrl 1, if 2, region 3, loop 4, phi 5, return 6, data 7).  It lowers in `trikeshed-lower-cursors` through
+     CursorLoweringInterface (`SonDialect.cpp`) to private constant columns, so the stable trikeshed ops project it:
+     `trikeshed.column` reads a column, `trikeshed.adjacency` each node's successors, `trikeshed.closure` its
+     ancestors.  Run: test/mlir/son-graph.mlir prints the three columns and the adjacency ends; `son-invalid.mlir`
+     holds the refusals (a graph of no `son.fun`, a cursor of another schema).
    - Not done: a loop that carries more than one value, or none; a counter that does not start at 0 or step by 1; a
      loop that reads memory (the graph has no memory edges: its data nodes are pure); a loop that appends (a lane's
      fill); a region's phi as an Either or a select; the same idioms over `scf` and `cf` that did not come through the

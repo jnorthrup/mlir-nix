@@ -32,16 +32,25 @@ LOWER="--ownership-based-buffer-deallocation --canonicalize --buffer-deallocatio
   --convert-arith-to-llvm --convert-index-to-llvm --convert-cf-to-llvm --convert-func-to-llvm=use-bare-ptr-memref-call-conv=1 \
   --reconcile-unrealized-casts"
 
-# the kir module with the kir runtime
-{
-  echo 'module {'
-  cat "$ROOT/lowered/kir/CcekRuntime.mlir" "$ROOT/lowered/kir/CoroutineRuntime.mlir" "$ROOT/lowered/kir/MetalRuntime.mlir"
-  sed -n '/^module {$/,/^}$/p' "$MODULE" | sed '1d;$d'
-  echo '}'
-} > "$WORK/kir.mlir"
+# the kir module with the kir runtime; CoroutineRuntime.mlir only when the lowering used a coroutine (a module with
+# no coroutine and llvm.coro.resume fails LLVM's codegen)
+compose() {
+  {
+    echo 'module {'
+    cat "$ROOT/lowered/kir/CcekRuntime.mlir" "$ROOT/lowered/kir/MetalRuntime.mlir"
+    [ "${1:-}" = coro ] && cat "$ROOT/lowered/kir/CoroutineRuntime.mlir"
+    sed -n '/^module {$/,/^}$/p' "$MODULE" | sed '1d;$d'
+    echo '}'
+  }
+}
+compose > "$WORK/kir.mlir"
 
 # kir -> the shared dialects -> the llvm dialect -> LLVM IR
 $MLNIX_OPT "$WORK/kir.mlir" --kir-to-std="drop-kept=true" -o "$WORK/kernel.lowered.mlir"
+if grep -q '__kir_cont_' "$WORK/kernel.lowered.mlir"; then
+  compose coro > "$WORK/kir.mlir"
+  $MLNIX_OPT "$WORK/kir.mlir" --kir-to-std="drop-kept=true" -o "$WORK/kernel.lowered.mlir"
+fi
 $LLVM_BIN/mlir-opt "$WORK/kernel.lowered.mlir" --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts -o "$WORK/kernel.llvm.mlir"
 $LLVM_BIN/mlir-translate --mlir-to-llvmir "$WORK/kernel.llvm.mlir" -o "$WORK/kernel.ll"
 $CC -c "$WORK/kernel.ll" -o "$WORK/kernel.o"

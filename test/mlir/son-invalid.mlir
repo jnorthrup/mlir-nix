@@ -32,3 +32,29 @@ son.pool @bodies {
     nix.return %x
   }
 }
+
+// -----
+
+son.fun @graph_fun : () -> i64 {
+  %s = son.start
+  %c = arith.constant 1 : i64
+  son.return %s, %c : i64
+}
+func.func @graph_no_fun() {
+  // expected-error @+1 {{projects a son.fun: @nowhere is no son.fun of this module}}
+  %nodes, %from, %to = son.graph @nowhere : -> !trikeshed.cursor<"SonNode", [i32, i32, i32]>, !trikeshed.series<i32>, !trikeshed.series<i32>
+  return
+}
+
+// -----
+
+son.fun @graph_fun : () -> i64 {
+  %s = son.start
+  %c = arith.constant 1 : i64
+  son.return %s, %c : i64
+}
+func.func @graph_bad_schema() {
+  // expected-error @+1 {{gives the nodes as !trikeshed.cursor<"SonNode", [i32, i32, i32]>}}
+  %nodes, %from, %to = son.graph @graph_fun : -> !trikeshed.cursor<"Other", [i32]>, !trikeshed.series<i32>, !trikeshed.series<i32>
+  return
+}

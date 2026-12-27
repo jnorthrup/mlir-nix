@@ -62,6 +62,8 @@ mlir_tablegen(SonDialect.h.inc -gen-dialect-decls -dialect=son)
 mlir_tablegen(SonDialect.cpp.inc -gen-dialect-defs -dialect=son)
 mlir_tablegen(SonTypes.h.inc -gen-typedef-decls -typedefs-dialect=son)
 mlir_tablegen(SonTypes.cpp.inc -gen-typedef-defs -typedefs-dialect=son)
+mlir_tablegen(SonEnums.h.inc -gen-enum-decls)
+mlir_tablegen(SonEnums.cpp.inc -gen-enum-defs)
 
 # TrikeShed's Confix scanner (Confix.td): the dialect over lowered/confix/ConfixCore.mlir
 set(LLVM_TARGET_DEFINITIONS Confix.td)

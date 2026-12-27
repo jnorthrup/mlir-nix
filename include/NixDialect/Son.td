@@ -54,6 +54,7 @@
 
 include "mlir/IR/OpBase.td"
 include "mlir/IR/AttrTypeBase.td"
+include "mlir/IR/EnumAttr.td"
 include "mlir/IR/RegionKindInterface.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
@@ -72,6 +73,21 @@ class Son_Op<string mnemonic, list<Trait> traits = []> : Op<Son_Dialect, mnemoni
 def Son_CtrlType : TypeDef<Son_Dialect, "Ctrl"> {
   let mnemonic = "ctrl";
   let summary = "control: a point the program reaches (Simple's Type.CONTROL)";
+}
+
+// The kind of a node of a son graph (TrikeShed.td's SonNodeCol::Kind)
+def Son_NodeKind_Start : I32EnumAttrCase<"Start", 0, "start">;
+def Son_NodeKind_XCtrl : I32EnumAttrCase<"XCtrl", 1, "xctrl">;
+def Son_NodeKind_If : I32EnumAttrCase<"If", 2, "if">;
+def Son_NodeKind_Region : I32EnumAttrCase<"Region", 3, "region">;
+def Son_NodeKind_Loop : I32EnumAttrCase<"Loop", 4, "loop">;
+def Son_NodeKind_Phi : I32EnumAttrCase<"Phi", 5, "phi">;
+def Son_NodeKind_Return : I32EnumAttrCase<"Return", 6, "return">;
+def Son_NodeKind_Data : I32EnumAttrCase<"Data", 7, "data">;
+def Son_NodeKind : I32EnumAttr<"NodeKind", "the kind of a node of a son graph", [
+    Son_NodeKind_Start, Son_NodeKind_XCtrl, Son_NodeKind_If, Son_NodeKind_Region,
+    Son_NodeKind_Loop, Son_NodeKind_Phi, Son_NodeKind_Return, Son_NodeKind_Data]> {
+  let cppNamespace = "::mlir::son";
 }
 
 def Son_FunOp : Son_Op<"fun", [Symbol, IsolatedFromAbove, SingleBlock, NoTerminator,
@@ -140,6 +156,22 @@ def Son_ReturnOp : Son_Op<"return", [HasParent<"FunOp">]> {
   let arguments = (ins Son_CtrlType:$ctrl, Variadic<AnyType>:$values);
   let assemblyFormat = "$ctrl (`,` $values^ `:` type($values))? attr-dict";
   let hasCanonicalizeMethod = 1;
+}
+
+def Son_GraphOp : Son_Op<"graph", [Pure]> {
+  let summary = "a son.fun's graph projected as TrikeShed's cursor of its nodes and series of its edges";
+  let description = [{
+    The nodes of `fun`'s graph as a `!trikeshed.cursor<"SonNode", [i32, i32, i32]>` (TrikeShed.td's SonNodeCol:
+    kind, inputs, users), in the order the graph holds them (a nested region's ops after their owner), and the graph's
+    edges as two `!trikeshed.series<i32>` of node row indices (from, to): one per use of a node's result by another
+    node.  Feed the series to `trikeshed.adjacency` for each node's successors, to `trikeshed.closure` for its
+    ancestors, or project the cursor with `trikeshed.column`.  Lowered in trikeshed-lower-cursors, through
+    CursorLoweringInterface (lib/Dialect/SonDialect.cpp), to constant columns of the module.
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$fun);
+  let results = (outs AnyType:$nodes, AnyType:$from, AnyType:$to);
+  let assemblyFormat = "$fun attr-dict `:` `->` type($nodes) `,` type($from) `,` type($to)";
+  let hasVerifier = 1;
 }
 
 def Son_PoolOp : Son_Op<"pool", [Symbol, SymbolTable, SingleBlock, NoTerminator, IsolatedFromAbove]> {

@@ -15,9 +15,14 @@
 #include "mlir/Transforms/RegionUtils.h"
 #include "llvm/Support/JSON.h"
 
+#include "Composite/CursorLowering.h"
 #include "Composite/Mutable.h"
 #include "Composite/TrikeShed.h"
 #include "Composite/Vocab.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Transforms/DialectConversion.h"
 
 #include "NixDialect/SonDialect.cpp.inc"
 
@@ -36,6 +41,8 @@ static void printSonResult(mlir::OpAsmPrinter &p, mlir::Operation *, mlir::Type 
   p.printType(t);
 }
 
+#include "NixDialect/SonEnums.cpp.inc"
+
 #define GET_TYPEDEF_CLASSES
 #include "NixDialect/SonTypes.cpp.inc"
 
@@ -43,6 +50,92 @@ static void printSonResult(mlir::OpAsmPrinter &p, mlir::Operation *, mlir::Type 
 #include "NixDialect/Son.cpp.inc"
 
 namespace mlir::son {
+
+namespace {
+/// The kind of a node of a son graph (Son.td's NodeKind; TrikeShed.td's SonNodeCol::Kind).
+int32_t nodeKind(Operation *op) {
+  if (isa<StartOp>(op)) return int32_t(NodeKind::Start);
+  if (isa<XCtrlOp>(op)) return int32_t(NodeKind::XCtrl);
+  if (isa<IfOp>(op)) return int32_t(NodeKind::If);
+  if (isa<RegionOp>(op)) return int32_t(NodeKind::Region);
+  if (isa<LoopOp>(op)) return int32_t(NodeKind::Loop);
+  if (isa<PhiOp>(op)) return int32_t(NodeKind::Phi);
+  if (isa<ReturnOp>(op)) return int32_t(NodeKind::Return);
+  return int32_t(NodeKind::Data);
+}
+
+/// `data` as a constant of the module, seen as a series' buffer.
+Value constant(ConversionPatternRewriter &rw, Operation *op, DenseElementsAttr data, StringRef prefix) {
+  auto module = op->getParentOfType<ModuleOp>();
+  auto type = MemRefType::get(data.getType().getShape(), data.getElementType());
+  unsigned k = 0;
+  auto name = SymbolTable::generateSymbolName<64>(prefix, [&](StringRef n) { return module.lookupSymbol(n) != nullptr; }, k);
+  {
+    OpBuilder::InsertionGuard g(rw);
+    rw.setInsertionPointToStart(module.getBody());
+    memref::GlobalOp::create(rw, module.getLoc(), name, rw.getStringAttr("private"), type, data, /*constant=*/true, IntegerAttr());
+  }
+  Value whole = memref::GetGlobalOp::create(rw, op->getLoc(), type, name);
+  return memref::CastOp::create(rw, op->getLoc(), composite::seriesBuffer(data.getElementType()), whole);
+}
+
+/// son.graph: the nodes' three columns (kind, inputs, users) and the edges (from, to) as constants of the module.
+struct GraphLowering : OpConversionPattern<GraphOp> {
+  using OpConversionPattern<GraphOp>::OpConversionPattern;
+  LogicalResult matchAndRewrite(GraphOp op, OpAdaptor a, ConversionPatternRewriter &rw) const override {
+    auto fun = SymbolTable::lookupNearestSymbolFrom<FunOp>(op, op.getFunAttr());
+    if (!fun) return failure();
+    SmallVector<Operation *> nodes;
+    llvm::DenseMap<Operation *, int32_t> index;
+    std::function<void(Region &)> add = [&](Region &r) {
+      for (Block &blk : r)
+        for (Operation &o : blk) {
+          index[&o] = int32_t(nodes.size());
+          nodes.push_back(&o);
+          for (Region &child : o.getRegions()) add(child);
+        }
+    };
+    add(fun.getGraph());
+    SmallVector<int32_t> kinds, inputs;
+    SmallVector<int32_t> from, to;
+    for (Operation *node : nodes) {
+      kinds.push_back(nodeKind(node));
+      inputs.push_back(int32_t(node->getNumOperands()));
+    }
+    SmallVector<int32_t> users(nodes.size(), 0);
+    for (auto [i, node] : llvm::enumerate(nodes)) {
+      for (Value operand : node->getOperands()) {
+        Operation *def = operand.getDefiningOp();
+        if (!def) continue;
+        auto it = index.find(def);
+        if (it == index.end()) continue;
+        from.push_back(it->second);
+        to.push_back(int32_t(i));
+        users[it->second]++;
+      }
+    }
+    auto i32 = rw.getI32Type();
+    auto shaped = [&](size_t n) { return RankedTensorType::get({int64_t(n)}, i32); };
+    auto data = [&](const SmallVector<int32_t> &xs) { return DenseElementsAttr::get(shaped(xs.size()), ArrayRef<int32_t>(xs)); };
+    Value kindCol = constant(rw, op, data(kinds), "son_graph_kind");
+    Value inputCol = constant(rw, op, data(inputs), "son_graph_inputs");
+    Value userCol = constant(rw, op, data(users), "son_graph_users");
+    Value fromCol = constant(rw, op, data(from), "son_graph_from");
+    Value toCol = constant(rw, op, data(to), "son_graph_to");
+    SmallVector<SmallVector<Value>> results{{kindCol, inputCol, userCol}, {fromCol}, {toCol}};
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return success();
+  }
+};
+
+struct SonCursorLowering : composite::CursorLoweringInterface {
+  using CursorLoweringInterface::CursorLoweringInterface;
+  void populateCursorLowering(const TypeConverter &types, RewritePatternSet &patterns, ConversionTarget &target) const override {
+    patterns.add<GraphLowering>(types, patterns.getContext());
+    target.addIllegalOp<GraphOp>();
+  }
+};
+} // namespace
 
 void SonDialect::initialize() {
   addTypes<
@@ -53,6 +146,21 @@ void SonDialect::initialize() {
 #define GET_OP_LIST
 #include "NixDialect/Son.cpp.inc"
       >();
+  addInterfaces<SonCursorLowering>();
+}
+
+/// A son.fun as TrikeShed's cursor of its nodes (SonNodeCol: kind, inputs, users) and its edge series (from, to).
+LogicalResult GraphOp::verify() {
+  if (!SymbolTable::lookupNearestSymbolFrom<FunOp>(*this, getFunAttr()))
+    return emitOpError("projects a son.fun: ") << getFunAttr() << " is no son.fun of this module";
+  auto cursor = dyn_cast<composite::CursorType>(getNodes().getType());
+  if (!cursor || cursor.getSchema().getValue() != "SonNode" || cursor.getColumns().size() != 3 ||
+      !llvm::all_of(cursor.getColumns(), [](Type t) { return t.isSignlessInteger(32); }))
+    return emitOpError("gives the nodes as !trikeshed.cursor<\"SonNode\", [i32, i32, i32]>");
+  auto isI32Series = [](Type t) { auto s = dyn_cast<composite::SeriesType>(t); return s && s.getElement().isSignlessInteger(32); };
+  if (!isI32Series(getFrom().getType()) || !isI32Series(getTo().getType()))
+    return emitOpError("gives the edges as two !trikeshed.series<i32>");
+  return success();
 }
 
 RegionKind BodyOp::getRegionKind(unsigned) { return RegionKind::Graph; }

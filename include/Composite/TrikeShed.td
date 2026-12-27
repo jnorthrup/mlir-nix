@@ -629,4 +629,14 @@ def TS_BindColumns : I32EnumAttr<"BindCol", "the columns of the parser's binding
   let genSpecializedAttr = 0;
 }
 
+// The graph of a son.fun (Son.td's son.graph), one row a node of the graph in the order it stands in the graph.
+def TS_SonNodeColumns : I32EnumAttr<"SonNodeCol", "the columns of a son graph's node cursor", [
+    TS_Column<"Kind", 0, "kind">,     // the node's kind (Son.td's NodeKind: start, xctrl, if, region, loop, phi, return, data)
+    TS_Column<"Inputs", 1, "inputs">, // the node's operands
+    TS_Column<"Users", 2, "users">    // the edges that leave the node in the graph's edge series
+  ]> {
+  let cppNamespace = "::mlir::son";
+  let genSpecializedAttr = 0;
+}
+
 #endif // TRIKESHED_TD

@@ -543,6 +543,26 @@ same. fib makes no closure in its loop. The gain is more than a map lookup costs
 reason is that compiled code no longer goes through the HashMap's code, so the body's fields are constants where the
 closure is made and the code around it compiles as one.
 
+## The graph as TrikeShed's cursor: `son.graph`
+
+`son.graph @fun` (Son.td, `lib/Dialect/SonDialect.cpp`) projects a `son.fun`'s graph into TrikeShed's dialect:
+
+    %nodes, %from, %to = son.graph @fun : -> !trikeshed.cursor<"SonNode", [i32, i32, i32]>, !trikeshed.series<i32>, !trikeshed.series<i32>
+
+- `nodes` is a cursor of the graph's nodes in the order the graph holds them (a nested region's ops after their owner),
+  with the columns of TrikeShed.td's `SonNodeCol`: `Kind` (Son.td's `NodeKind`: start 0, xctrl 1, if 2, region 3,
+  loop 4, phi 5, return 6, data 7), `Inputs` (operand count) and `Users` (edges leaving the node).
+- `from` and `to` are the graph's edges as node row indices: one per use of a node's result by another node.
+- It lowers in `trikeshed-lower-cursors` through `CursorLoweringInterface`, as confix's index does: the columns
+  become private constant columns of the module (`@son_graph_kind_N`, `@son_graph_inputs_N`, `@son_graph_users_N`,
+  `@son_graph_from_N`, `@son_graph_to_N`).  The stable TrikeShed ops then project it: `trikeshed.column` reads a
+  column, `trikeshed.adjacency` each node's successors as (first, count) into edge order, `trikeshed.closure` a
+  node's ancestors.
+- Run: `test/mlir/son-graph.mlir` (the 12 nodes of a loop summing 0, 1, 2: kinds, inputs, users, and the adjacency
+  ends) and `test/mlir/son-invalid.mlir` (a graph of no `son.fun`, a cursor of another schema).
+- Not built: edges of other kinds (control against data are not separated), function arguments and block arguments as
+  nodes, and a scheduled projection (the block each node is placed in).
+
 ## Not built, with the number that gates it
 
 Type pools for every node (the whole AST as `Cursor`s of typed instances, Confix mapping a tree to rows)
