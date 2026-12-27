@@ -338,7 +338,7 @@ A try with `finally` is not lowered yet.
      `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
      `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (21 tests).
+     to-std for the core, an int and a call (22 tests).
      test/mlir/kir-kernel-require.mlir is TrikeShed's own KernelTaxonomy.kt imported with the plugin: KernelExecution,
      KernelId, KernelCapability and the suspend member function KernelExecution.Key.require(KernelCapability), which
      reads the execution from currentCoroutineContext() by its Key, checks the capability and calls
@@ -376,6 +376,14 @@ A try with `finally` is not lowered yet.
      completion object (the startCoroutine completion's `resumeWith` is called directly, not through a virtual
      interface); String operations beyond concatenation, byte length, isNotBlank, `toString()`, printing and equality;
      and suspension across threads (single-threaded synchronous resume only).
+   - External kernel functions: a call to a function of the runtime by its last name is lowered to `func.call @name`
+     and declared by the pass when the module does not already define it. The known names are `await`, `machine_start`,
+     `tick`, `ticks`, `sleep`, `irqs_off`, `irqs_on`, `putchar`, `virtio_mmio`, `malloc` and `free`. On QEMU
+     `utils/mach/runtime.mlir` and `utils/mach/<arch>/machine.mlir` define them; a hosted run splices
+     `lowered/kir/HostRuntime.mlir`. Run: test/mlir/kir-await.mlir (`external fun await(): Long`, `println("arming")`,
+     two `await()` calls, `println(one + two)`): `arming`, `1`, `2`. `scripts/kir-boot.sh aarch64 test/mlir/kir-await.mlir irq`
+     boots it and requires at least one interrupt in QEMU's `-d int` log; both aarch64 and riscv64 take two timer
+     interrupts (the boot's summary says `interrupts 2`) and print the same three lines as hosted.
 
 8. kursive: regular expressions as TrikeShed's parser combinators.
    - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a

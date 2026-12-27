@@ -3,18 +3,21 @@
 # mlnix-opt --kir-to-std, converted to LLVM dialect and LLVM IR, linked freestanding with utils/mach's start code,
 # serial line and arena runtime, and run.  The serial line must equal the same module run hosted by mlir-runner.
 #
-#   scripts/kir-boot.sh [ARCH] [MODULE]
+#   scripts/kir-boot.sh [ARCH] [MODULE] [irq]
 #     ARCH    aarch64 (default) or riscv64
 #     MODULE  a test/mlir file holding a `module {` with kir and its runtime calls (default test/mlir/kir-ccek-context.mlir)
+#     irq     require that the boot took at least one interrupt (the QEMU -d int log)
 #
 # The module is put together with the kir runtime: lowered/kir/CcekRuntime.mlir and, on the metal, MetalRuntime.mlir
 # (abort, exit); CoroutineRuntime.mlir only when the lowering used a coroutine (a module with no coroutine and
 # llvm.coro.resume fails LLVM's codegen).  utils/mach/runtime.mlir gives malloc and free, utils/mach/<arch>/machine.mlir
-# gives putchar and the interrupt, utils/mach/<arch>/start.S is the image's first words.
+# gives putchar and the interrupt, utils/mach/<arch>/start.S is the image's first words.  A hosted run splices
+# lowered/kir/HostRuntime.mlir (one tick, no machine) instead of the mach runtime.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ARCH=${1:-aarch64}
 MODULE=${2:-$ROOT/test/mlir/kir-ccek-context.mlir}
+WANT_IRQ=${3:-}
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 MLNIX_OPT=${MLNIX_OPT:-$ROOT/build/bin/mlnix-opt}
 LLD=${LLD:-ld.lld}
@@ -23,8 +26,8 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 case "$ARCH" in
-  aarch64) TARGET="--target=aarch64-none-elf"; QEMU="qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a57" ;;
-  riscv64) TARGET="--target=riscv64-none-elf -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany"; QEMU="qemu-system-riscv64 -M virt -bios none" ;;
+  aarch64) TARGET="--target=aarch64-none-elf"; QEMU="qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a57"; TAKEN="IRQ" ;;
+  riscv64) TARGET="--target=riscv64-none-elf -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany"; QEMU="qemu-system-riscv64 -M virt -bios none"; TAKEN="async:1" ;;
   *) echo "unknown arch: $ARCH" >&2; exit 2 ;;
 esac
 CC="$LLVM_BIN/clang $TARGET -ffreestanding -fno-builtin -nostdlib -nostdinc -O2 -Wall -Wextra -Wno-override-module"
@@ -39,7 +42,7 @@ compose() {
   {
     echo 'module {'
     cat "$ROOT/lowered/kir/CcekRuntime.mlir"
-    [ "$metal" = metal ] && cat "$ROOT/lowered/kir/MetalRuntime.mlir"
+    if [ "$metal" = metal ]; then cat "$ROOT/lowered/kir/MetalRuntime.mlir"; else cat "$ROOT/lowered/kir/HostRuntime.mlir"; fi
     [ "$coro" = coro ] && cat "$ROOT/lowered/kir/CoroutineRuntime.mlir"
     sed -n '/^module {$/,/^}$/p' "$MODULE" | sed '1d;$d'
     echo '}'
@@ -87,7 +90,7 @@ set -e
 
 # the boot; start.S turns the machine off when @main returns
 set +e
-timeout 25 $QEMU -m 64 -nographic -no-reboot -kernel "$WORK/kernel.img" > "$WORK/booted.txt" 2> "$WORK/qemu.err"
+timeout 25 $QEMU -m 64 -nographic -no-reboot -d int -D "$WORK/interrupts.txt" -kernel "$WORK/kernel.img" > "$WORK/booted.txt" 2> "$WORK/qemu.err"
 status=$?
 set -e
 if [ "$status" -ne 0 ]; then
@@ -105,5 +108,10 @@ if [ ! -s "$WORK/booted.txt" ]; then
   echo "$ARCH: the boot printed nothing" >&2
   exit 1
 fi
-echo "$ARCH: booted = hosted: $(wc -l < "$WORK/booted.txt" | tr -d ' ') lines, hosted exit $hosted"
+taken=$(grep -c "$TAKEN" "$WORK/interrupts.txt" 2>/dev/null || true)
+if [ "$WANT_IRQ" = irq ] && [ "$taken" -eq 0 ]; then
+  echo "$ARCH: no interrupt was taken" >&2
+  exit 1
+fi
+echo "$ARCH: booted = hosted: $(wc -l < "$WORK/booted.txt" | tr -d ' ') lines, hosted exit $hosted, interrupts $taken"
 cat "$WORK/booted.txt"

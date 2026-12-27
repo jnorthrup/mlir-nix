@@ -128,6 +128,8 @@ struct Lowering {
   const llvm::StringSet<> *coroutines = nullptr;
   /// the module's statics by the name kir gives them ("demo.Mode.FAST", "demo.counter")
   const llvm::StringMap<StaticInfo> *statics = nullptr;
+  /// external functions of the runtime called by leaf name, with their lowered signatures, to declare after lowering
+  llvm::StringMap<FunctionType> *externals = nullptr;
   /// the static-initializer guard of each class that has one, by class name
   const llvm::StringMap<std::string> *clinitGuards = nullptr;
   /// this function is lowered as an LLVM coroutine: its completion is the last argument, its result is !llvm.ptr
@@ -461,6 +463,7 @@ struct Lowering {
     ll.stringCounter = stringCounter; ll.coroutines = coroutines; ll.blockCounter = blockCounter;
     ll.usedMalloc = usedMalloc; ll.anyCoroutine = anyCoroutine;
     ll.statics = statics; ll.clinitGuards = clinitGuards;
+    ll.externals = externals;
     ll.lambdas = lambdas; ll.nextClassId = nextClassId; ll.lambdaCounter = lambdaCounter; ll.dispatchCounter = dispatchCounter;
     ll.entry = false;
     ll.coroutine = true;
@@ -690,6 +693,7 @@ struct Lowering {
     ll.stringCounter = stringCounter; ll.usedMalloc = usedMalloc; ll.anyCoroutine = anyCoroutine;
     ll.coroutines = coroutines; ll.blockCounter = blockCounter;
     ll.statics = statics; ll.clinitGuards = clinitGuards;
+    ll.externals = externals;
     ll.lambdas = lambdas; ll.nextClassId = nextClassId; ll.lambdaCounter = lambdaCounter; ll.dispatchCounter = dispatchCounter;
     ll.b.setInsertionPointToEnd(entry);
     for (auto [i, cap] : llvm::enumerate(caps)) {
@@ -1509,6 +1513,34 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
       return true;
     }
+    // an external function of the kernel runtime, by the last name of the call: `external fun await(): Long` is
+    // @await; utils/mach/runtime.mlir defines it on the metal, HostRuntime.mlir in a hosted run
+    if (module) {
+      StringRef leaf = head.rsplit('.').second;
+      static const llvm::StringSet<> known = {"await", "machine_start", "tick", "ticks", "sleep", "irqs_off", "irqs_on",
+                                               "putchar", "virtio_mmio", "malloc", "free"};
+      if (known.contains(leaf)) {
+        func::FuncOp f = module.lookupSymbol<func::FuncOp>(leaf);
+        SmallVector<Type> want;
+        if (f) for (Type t : f.getFunctionType().getInputs()) want.push_back(t);
+        else for (Value x : a) want.push_back(x.getType());
+        SmallVector<Value> args(a.begin(), a.end());
+        if (!coerceArgs(args, want, loc, n)) return false;
+        if (f) {
+          auto c = b.create<func::CallOp>(loc, f, args);
+          checkException(loc);
+          if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
+          return true;
+        }
+        SmallVector<Type> outs;
+        if (rt) outs.push_back(rt);
+        if (externals) (*externals)[leaf] = FunctionType::get(b.getContext(), want, outs);
+        auto c = b.create<func::CallOp>(loc, leaf, outs, args);
+        checkException(loc);
+        if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
+        return true;
+      }
+    }
     // a Float's or Double's bits, as the JVM's floatToRawIntBits / doubleToRawLongBits
     if ((n == "kotlin.toRawBits(kotlin.Float)" || n == "kotlin.toRawBits(kotlin.Double)") && rt && a.size() == 1) {
       map.map(call.getResult(), b.create<arith::BitcastOp>(loc, rt, a[0])); return true;
@@ -1828,6 +1860,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     unsigned dispatchCounter = 0;
     unsigned nextClassId = 2 + classes.size();
     llvm::DenseMap<Operation *, std::pair<unsigned, func::FuncOp>> lambdas;
+    llvm::StringMap<FunctionType> externals;
     bool usedMalloc = false;
     bool anyCoroutine = false;
     llvm::StringMap<func::FuncOp> out;
@@ -1878,6 +1911,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         l.blockCounter = &blockCounter;
         l.statics = &statics;
         l.clinitGuards = &clinitGuards;
+        l.externals = &externals;
         l.lambdas = &lambdas;
         l.nextClassId = &nextClassId;
         l.lambdaCounter = &lambdaCounter;
@@ -1955,6 +1989,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     if (called.contains("__kir_exception_matches")) declare("__kir_exception_matches", {ptrType, ptrType}, {IntegerType::get(cx, 1)});
     if (called.contains("__kir_uncaught")) declare("__kir_uncaught", {}, {});
     if (called.contains("exit")) declare("exit", {i32Type}, {});
+    for (auto &e : externals) declare(e.first(), e.second.getInputs(), e.second.getResults());
     if (!hasSymbol("__kir_exception")) {
       OpBuilder ob(cx);
       ob.setInsertionPointToStart(m.getBody());
