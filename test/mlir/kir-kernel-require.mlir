@@ -25,7 +25,7 @@
 //       })
 //   }
 //
-// CHECK: module attributes {kir.to_std = "50 written, 10 kept as kir"}
+// CHECK: module attributes {kir.to_std = "53 written, 7 kept as kir"}
 // CHECK-LABEL: func.func @main()
 // CHECK: call @__kir_block_{{[0-9]+}}(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK-LABEL: func.func @require(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr

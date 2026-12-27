@@ -80,18 +80,20 @@ func.func private @__kir_put_chars(%p: !llvm.ptr) attributes {llvm.passthrough =
 }
 
 // The worst-case conversion: a String copied into a NUL-terminated buffer of its own, for a C function.
+// The cstr projection of a String: null projects as the empty series (the empty C string), any other String
+// as the address of its characters at byte 8, already NUL-terminated.  No copy is made.
 func.func private @__kir_to_cstr(%p: !llvm.ptr) -> !llvm.ptr {
-  %lenp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
-  %len32 = llvm.load %lenp : !llvm.ptr -> i32
-  %len = arith.extui %len32 : i32 to i64
-  %c1 = arith.constant 1 : i64
-  %sz = arith.addi %len, %c1 : i64
-  %buf = func.call @malloc(%sz) : (i64) -> !llvm.ptr
+  %null = llvm.mlir.zero : !llvm.ptr
+  %isnull = llvm.icmp "eq" %p, %null : !llvm.ptr
+  cf.cond_br %isnull, ^bb_null, ^bb_some
+^bb_null:
+  %empty = llvm.mlir.addressof @__kir_empty_cstr : !llvm.ptr
+  cf.br ^bb_ret(%empty : !llvm.ptr)
+^bb_some:
   %text = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
-  %end = func.call @__kir_copy(%buf, %text, %len) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
-  %z = arith.constant 0 : i8
-  llvm.store %z, %end : i8, !llvm.ptr
-  return %buf : !llvm.ptr
+  cf.br ^bb_ret(%text : !llvm.ptr)
+^bb_ret(%r: !llvm.ptr):
+  return %r : !llvm.ptr
 }
 
 // C's puts: the raw bytes, then a newline (for cf.assert's message, a bare string constant)
@@ -102,7 +104,8 @@ func.func @puts(%p: !llvm.ptr) {
   return
 }
 
-llvm.mlir.global internal constant @__kir_null("\20\00\00\40\04\00\00\00null") : !llvm.array<12 x i8>
+llvm.mlir.global internal constant @__kir_empty_cstr("\00") : !llvm.array<1 x i8>
+llvm.mlir.global internal constant @__kir_null("\20\00\00\40\04\00\00\00null\00") : !llvm.array<13 x i8>
 
 func.func private @__kir_ctx_node(%key: !llvm.ptr, %element: !llvm.ptr, %next: !llvm.ptr) -> !llvm.ptr {
   %c32 = arith.constant 32 : i64
@@ -210,14 +213,14 @@ func.func private @__kir_ctx_minus(%ctx: !llvm.ptr, %key: !llvm.ptr) -> !llvm.pt
 // exception is the module's @__kir_exception (null when none: see KirToStd.cpp).  __kir_exception_is matches a catch
 // type: the class name, or the catch-all names of Throwable, Exception and RuntimeException.
 llvm.mlir.global internal @__kir_exception() : !llvm.ptr
-llvm.mlir.global internal constant @__kir_exc_prefix("\20\00\00\40\1B\00\00\00Exception in thread \22main\22 ") : !llvm.array<35 x i8>
-llvm.mlir.global internal constant @__kir_exc_sep("\20\00\00\40\02\00\00\00: ") : !llvm.array<10 x i8>
-llvm.mlir.global internal constant @__kir_throwable_java("\20\00\00\40\13\00\00\00java.lang.Throwable") : !llvm.array<27 x i8>
-llvm.mlir.global internal constant @__kir_throwable_kotlin("\20\00\00\40\10\00\00\00kotlin.Throwable") : !llvm.array<24 x i8>
-llvm.mlir.global internal constant @__kir_exception_java("\20\00\00\40\13\00\00\00java.lang.Exception") : !llvm.array<27 x i8>
-llvm.mlir.global internal constant @__kir_exception_kotlin("\20\00\00\40\10\00\00\00kotlin.Exception") : !llvm.array<24 x i8>
-llvm.mlir.global internal constant @__kir_runtime_java("\20\00\00\40\1A\00\00\00java.lang.RuntimeException") : !llvm.array<34 x i8>
-llvm.mlir.global internal constant @__kir_runtime_kotlin("\20\00\00\40\17\00\00\00kotlin.RuntimeException") : !llvm.array<31 x i8>
+llvm.mlir.global internal constant @__kir_exc_prefix("\20\00\00\40\1B\00\00\00Exception in thread \22main\22 \00") : !llvm.array<36 x i8>
+llvm.mlir.global internal constant @__kir_exc_sep("\20\00\00\40\02\00\00\00: \00") : !llvm.array<11 x i8>
+llvm.mlir.global internal constant @__kir_throwable_java("\20\00\00\40\13\00\00\00java.lang.Throwable\00") : !llvm.array<28 x i8>
+llvm.mlir.global internal constant @__kir_throwable_kotlin("\20\00\00\40\10\00\00\00kotlin.Throwable\00") : !llvm.array<25 x i8>
+llvm.mlir.global internal constant @__kir_exception_java("\20\00\00\40\13\00\00\00java.lang.Exception\00") : !llvm.array<28 x i8>
+llvm.mlir.global internal constant @__kir_exception_kotlin("\20\00\00\40\10\00\00\00kotlin.Exception\00") : !llvm.array<25 x i8>
+llvm.mlir.global internal constant @__kir_runtime_java("\20\00\00\40\1A\00\00\00java.lang.RuntimeException\00") : !llvm.array<35 x i8>
+llvm.mlir.global internal constant @__kir_runtime_kotlin("\20\00\00\40\17\00\00\00kotlin.RuntimeException\00") : !llvm.array<32 x i8>
 
 func.func private @__kir_make_exception(%name: !llvm.ptr, %message: !llvm.ptr) -> !llvm.ptr {
   %c24 = arith.constant 24 : i64
@@ -303,8 +306,8 @@ func.func @__kir_uncaught() {
 }
 
 // Boxes: [i32 class id][4 bytes][8 bytes][value at 16].  Ids 0x40000001 Int, 0x40000002 Long, 0x40000003 Boolean.
-llvm.mlir.global internal constant @__kir_true("\20\00\00\40\04\00\00\00true") : !llvm.array<12 x i8>
-llvm.mlir.global internal constant @__kir_false("\20\00\00\40\05\00\00\00false") : !llvm.array<13 x i8>
+llvm.mlir.global internal constant @__kir_true("\20\00\00\40\04\00\00\00true\00") : !llvm.array<13 x i8>
+llvm.mlir.global internal constant @__kir_false("\20\00\00\40\05\00\00\00false\00") : !llvm.array<14 x i8>
 
 func.func private @__kir_box_int(%x: i32) -> !llvm.ptr {
   %c24 = arith.constant 24 : i64
@@ -397,8 +400,8 @@ func.func private @__kir_str_concat(%a: !llvm.ptr, %b: !llvm.ptr) -> !llvm.ptr {
   %la = func.call @__kir_str_len_bytes(%a) : (!llvm.ptr) -> i64
   %lb = func.call @__kir_str_len_bytes(%b) : (!llvm.ptr) -> i64
   %sum = arith.addi %la, %lb : i64
-  %c8 = arith.constant 8 : i64
-  %total = arith.addi %sum, %c8 : i64
+  %c9 = arith.constant 9 : i64
+  %total = arith.addi %sum, %c9 : i64
   %buf = func.call @malloc(%total) : (i64) -> !llvm.ptr
   %id = arith.constant 1073741856 : i32
   llvm.store %id, %buf : i32, !llvm.ptr
@@ -410,6 +413,8 @@ func.func private @__kir_str_concat(%a: !llvm.ptr, %b: !llvm.ptr) -> !llvm.ptr {
   %bt = llvm.getelementptr %b[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %m1 = func.call @__kir_copy(%dst, %at, %la) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
   %m2 = func.call @__kir_copy(%m1, %bt, %lb) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  %z = arith.constant 0 : i8
+  llvm.store %z, %m2 : i8, !llvm.ptr
   return %buf : !llvm.ptr
 }
 
@@ -500,6 +505,9 @@ func.func private @__kir_long_to_str(%x: i64) -> !llvm.ptr {
   %len32 = arith.trunci %len : i64 to i32
   %lenp = llvm.getelementptr %base[4] : (!llvm.ptr) -> !llvm.ptr, i8
   llvm.store %len32, %lenp : i32, !llvm.ptr
+  %nulp = llvm.getelementptr %text[%len] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %z = arith.constant 0 : i8
+  llvm.store %z, %nulp : i8, !llvm.ptr
   return %base : !llvm.ptr
 }
 

@@ -224,13 +224,14 @@ struct Lowering {
   }
 
   /// A Kotlin String constant as a global: the String object's header (i32 class id 0x40000020, then its i32 length),
-  /// its characters (a CharSeries window, no terminator), and its address.  The id is what lets `__kir_eq` tell a
-  /// String from another object; the length is what the runtime walks.
+  /// its characters (a CharSeries window) and the NUL that terminates it, so `__kir_to_cstr` is the characters' address.
+  /// The id is what lets `__kir_eq` tell a String from another object; the length is what the runtime walks.
   Value stringConstant(Location loc, llvm::StringRef s) {
     std::string bytes("\x20\x00\x00\x40", 4);
     uint32_t n = uint32_t(s.size());
     for (unsigned i = 0; i < 4; ++i) bytes.push_back(char((n >> (8 * i)) & 0xff));
     bytes += s.str();
+    bytes.push_back('\0'); // the window's terminator, so the cstr projection is the characters at byte 8
     std::string name = "__kir_str_" + std::to_string((*stringCounter)++);
     LLVM::GlobalOp global;
     {
@@ -719,10 +720,141 @@ struct Lowering {
     return true;
   }
 
+  /// A kir type's name without its nullable mark.
+  static StringRef baseName(StringRef n) { return n.ends_with('?') ? n.drop_back() : n; }
+  static StringRef kotlinTypeName(Value v) {
+    if (auto t = dyn_cast<kir::TypeType>(v.getType())) return t.getName().getValue();
+    return {};
+  }
+
+  /// The lowered function implementing `methodAndArgs` for a class: its own, or the nearest module ancestor's.
+  func::FuncOp resolveMethod(StringRef className, StringRef methodAndArgs) const {
+    if (!classes || !callees) return func::FuncOp();
+    auto it = classes->find(className);
+    if (it == classes->end()) return func::FuncOp();
+    for (const std::string &c : it->second.chain) {
+      auto f = callees->find((c + "." + methodAndArgs).str());
+      if (f != callees->end()) return f->second;
+    }
+    return func::FuncOp();
+  }
+
+  /// `x is T`: x is not null and its class id is T's, or a module subclass's.  For a primitive T on a
+  /// reference, the box's id.  Null when T names no class the image knows.
+  Value instanceof(Value x, StringRef typeName, Location loc) {
+    if (!isa<LLVM::LLVMPointerType>(x.getType())) return Value();
+    typeName = baseName(typeName);
+    SmallVector<unsigned> ids;
+    if (classes) for (auto &e : *classes) {
+      const ClassInfo &ci = e.second;
+      if (!ci.concrete) continue;
+      if (ci.name == typeName.str() || llvm::is_contained(ci.ancestors, typeName.str())) ids.push_back(ci.id);
+    }
+    if (ids.empty()) {
+      if (typeName == "kotlin.String") ids.push_back(0x40000020u);
+      else if (typeName == "kotlin.Int") ids.push_back(0x40000001u);
+      else if (typeName == "kotlin.Long") ids.push_back(0x40000002u);
+      else if (typeName == "kotlin.Boolean") ids.push_back(0x40000003u);
+      else if (typeName == "kotlin.Any") return LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, x, nullPtr(loc));
+      else if (classes && classes->contains(typeName)) return arith::ConstantOp::create(b, loc, b.getBoolAttr(false));
+      else return Value();
+    }
+    Value notNull = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, x, nullPtr(loc));
+    Block *then = new Block(), *els = new Block(), *join = new Block();
+    fn.getBody().push_back(then); fn.getBody().push_back(els); fn.getBody().push_back(join);
+    join->addArgument(b.getI1Type(), loc);
+    b.create<cf::CondBranchOp>(loc, notNull, then, ValueRange{}, els, ValueRange{});
+    b.setInsertionPointToEnd(then);
+    Value id = LLVM::LoadOp::create(b, loc, b.getI32Type(), x);
+    Value acc;
+    for (unsigned cid : ids) {
+      Value c = arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(int32_t(cid)));
+      Value eq = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::eq, id, c);
+      acc = acc ?
+Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
+    }
+    b.create<cf::BranchOp>(loc, join, ValueRange{acc});
+    b.setInsertionPointToEnd(els);
+    Value no = arith::ConstantOp::create(b, loc, b.getBoolAttr(false));
+    b.create<cf::BranchOp>(loc, join, ValueRange{no});
+    b.setInsertionPointToEnd(join);
+    return join->getArgument(0);
+  }
+
+  /// A function for Kotlin's == on references of a type whose classes override equals(kotlin.Any?): true when the two
+  /// are the same object, false when the left is null, else the left's class id picks its equals, and a class with
+  /// none falls back to __kir_eq (Strings by bytes, boxes by value).
+  func::FuncOp makeEqualsDispatch(ArrayRef<std::pair<unsigned, func::FuncOp>> table, Location loc) {
+    std::string name = "__kir_equals_" + std::to_string((*dispatchCounter)++);
+    func::FuncOp d;
+    {
+      OpBuilder::InsertionGuard g(b);
+      b.setInsertionPointToEnd(module.getBody());
+      d = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), {ptr(), ptr()}, {b.getI1Type()}));
+    }
+    Block *entry = d.addEntryBlock();
+    Block *same = new Block(), *notsame = new Block(), *ret = new Block();
+    d.getBody().push_back(same); d.getBody().push_back(notsame); d.getBody().push_back(ret);
+    ret->addArgument(b.getI1Type(), loc);
+    OpBuilder db = OpBuilder::atBlockEnd(entry);
+    Value left = entry->getArgument(0), right = entry->getArgument(1);
+    Value null = db.create<LLVM::ZeroOp>(loc, ptr());
+    Value identical = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, left, right);
+    db.create<cf::CondBranchOp>(loc, identical, same, ValueRange{}, notsame, ValueRange{});
+    db.setInsertionPointToEnd(same);
+    Value trueV = db.create<arith::ConstantOp>(loc, db.getBoolAttr(true));
+    db.create<cf::BranchOp>(loc, ret, ValueRange{trueV});
+    db.setInsertionPointToEnd(notsame);
+    Value isnull = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, left, null);
+    Block *dispatch = new Block(), *nullret = new Block();
+    d.getBody().push_back(dispatch); d.getBody().push_back(nullret);
+    db.create<cf::CondBranchOp>(loc, isnull, nullret, ValueRange{}, dispatch, ValueRange{});
+    db.setInsertionPointToEnd(nullret);
+    Value falseV = db.create<arith::ConstantOp>(loc, db.getBoolAttr(false));
+    db.create<cf::BranchOp>(loc, ret, ValueRange{falseV});
+    db.setInsertionPointToEnd(dispatch);
+    Value id = db.create<LLVM::LoadOp>(loc, db.getI32Type(), left);
+    for (auto &[cid, f] : table) {
+      Value c = db.create<arith::ConstantOp>(loc, db.getI32IntegerAttr(int32_t(cid)));
+      Value eq = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, id, c);
+      Block *hit = new Block(), *next = new Block();
+      d.getBody().push_back(hit); d.getBody().push_back(next);
+      db.create<cf::CondBranchOp>(loc, eq, hit, ValueRange{}, next, ValueRange{});
+      db.setInsertionPointToEnd(hit);
+      auto c1 = db.create<func::CallOp>(loc, f, ValueRange{left, right});
+      db.create<cf::BranchOp>(loc, ret, ValueRange{c1.getResult(0)});
+      db.setInsertionPointToEnd(next);
+    }
+    auto fallback = db.create<func::CallOp>(loc, "__kir_eq", TypeRange{db.getI1Type()}, ValueRange{left, right});
+    db.create<cf::BranchOp>(loc, ret, ValueRange{fallback.getResult(0)});
+    db.setInsertionPointToEnd(ret);
+    db.create<func::ReturnOp>(loc, ret->getArgument(0));
+    return d;
+  }
+
+  /// Kotlin's == on two references: __kir_eq when no class the left could be has a lowered equals(kotlin.Any?),
+  /// else the dispatch above.
+  Value equalsCall(Value left, Value right, Value kirLeft, Location loc) {
+    SmallVector<std::pair<unsigned, func::FuncOp>> table;
+    StringRef ta = baseName(kotlinTypeName(kirLeft));
+    if (classes && callees && !ta.empty()) {
+      for (auto &e : *classes) {
+        const ClassInfo &ci = e.second;
+        if (!ci.concrete) continue;
+        if (ta != "kotlin.Any" && ci.name != ta.str() && !llvm::is_contained(ci.ancestors, ta.str())) continue;
+        if (func::FuncOp f = resolveMethod(ci.name, "equals(kotlin.Any?)")) table.push_back({ci.id, f});
+      }
+    }
+    if (table.empty())
+      return func::CallOp::create(b, loc, "__kir_eq", TypeRange{b.getI1Type()}, ValueRange{left, right}).getResult(0);
+    llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
+    return func::CallOp::create(b, loc, makeEqualsDispatch(table, loc), ValueRange{left, right}).getResult(0);
+  }
+
   /// Whether a kir type names a class whose supertypes include kotlin.Enum.
   bool isEnumType(StringRef name) const {
     if (!classes) return false;
-    auto it = classes->find(name);
+    auto it = classes->find(baseName(name));
     return it != classes->end() && it->second.enumClass;
   }
 
@@ -763,8 +895,11 @@ struct Lowering {
     if (t.isInteger(32)) return b.create<func::CallOp>(loc, "__kir_int_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
     if (t.isInteger(64)) return b.create<func::CallOp>(loc, "__kir_long_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
     if (t == ptr()) {
-      if (auto kt = dyn_cast<kir::TypeType>(kirValue.getType()); kt && isEnumType(kt.getName().getValue()))
+      StringRef name = baseName(kotlinTypeName(kirValue));
+      if (isEnumType(name))
         return b.create<func::CallOp>(loc, "__kir_enum_name", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+      if (func::FuncOp tos = resolveMethod(name, "toString()"))
+        return b.create<func::CallOp>(loc, tos, ValueRange{x}).getResult(0);
       return b.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
     }
     return Value();
@@ -781,8 +916,12 @@ struct Lowering {
 
   /// The address of the module's @__kir_exception global.
   Value exceptionGlobal(Location loc) {
-    if (!exceptionAddr)
+    if (!exceptionAddr) {
+      // in the entry block, so every block of the function is dominated by it
+      OpBuilder::InsertionGuard g(b);
+      b.setInsertionPointToStart(&fn.getBody().front());
       exceptionAddr = b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), "__kir_exception"));
+    }
     return exceptionAddr;
   }
 
@@ -996,6 +1135,16 @@ struct Lowering {
       if (!x) return fail("a type_op on a value outside the core");
       StringRef kind = t.getKind();
       if (kind == "IMPLICIT_CAST" || kind == "IMPLICIT_NOTNULL" || kind == "CAST") { map.map(t.getResult(), x); return true; }
+      if (kind == "INSTANCEOF" || kind == "NOT_INSTANCEOF") {
+        Value is = instanceof(x, t.getOperandType(), loc);
+        if (!is) return fail("an instanceof of a type the image does not name: " + t.getOperandType());
+        if (kind == "NOT_INSTANCEOF") {
+          Value yes = arith::ConstantOp::create(b, loc, b.getBoolAttr(true));
+          is = arith::XOrIOp::create(b, loc, is, yes);
+        }
+        map.map(t.getResult(), is);
+        return true;
+      }
       return fail("a type_op " + kind);
     }
     if (auto g = dyn_cast<kir::GetFieldOp>(op)) {
@@ -1144,9 +1293,12 @@ struct Lowering {
             .Case("EQEQ", arith::CmpIPredicate::eq).Case("EQEQEQ", arith::CmpIPredicate::eq).Default(std::nullopt);
         if (p) r = b.create<arith::CmpIOp>(loc, *p, a[0], a[1]);
       } else if (isa<LLVM::LLVMPointerType>(t)) {
-        // Kotlin's == on references: the same object, or equal by content (the runtime's, for strings)
-        if (op == "EQEQ" || op == "EQEQEQ")
+        // Kotlin's == on references: identity, Strings by bytes, boxes by value, and equals(kotlin.Any?) where a class
+        // of the module lowers it; === is identity only
+        if (op == "EQEQEQ")
           r = b.create<func::CallOp>(loc, "__kir_eq", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0);
+        else if (op == "EQEQ")
+          r = equalsCall(a[0], a[1], call.getArgs()[0], loc);
       }
       if (!r) return fail("a call of " + n);
       map.map(call.getResult(), r); return true;
@@ -1192,10 +1344,9 @@ struct Lowering {
     // printing: the runtime's, by the argument's type
     if (a.size() == 1 && n.starts_with("kotlin.io.println(")) {
       if (a[0].getType() == ptr()) {
-        Value x = a[0];
-        if (auto kt = dyn_cast<kir::TypeType>(call.getArgs()[0].getType()); kt && isEnumType(kt.getName().getValue()))
-          x = b.create<func::CallOp>(loc, "__kir_enum_name", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-        b.create<func::CallOp>(loc, "__kir_print_any", TypeRange{}, ValueRange{x});
+        Value text = asString(a[0], call.getArgs()[0], loc);
+        if (!text) return fail("a call of " + n);
+        b.create<func::CallOp>(loc, "__kir_print_any", TypeRange{}, ValueRange{text});
       }
       else if (a[0].getType().isInteger(1)) {
         Value text = b.create<func::CallOp>(loc, "__kir_bool_to_str", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0);

@@ -286,8 +286,10 @@ Steps:
      lowered/kir/CcekRuntime.mlir; `==` on two references is `__kir_eq` (the same object, two Strings with the same
      bytes, or two boxes of one kind with equal values). A String is a CharSeries window: an object with class id
      `0x40000020`, its length as an i32 at byte 4, and its characters from byte 8, not NUL-terminated. The runtime
-     reads a String by its length; `__kir_to_cstr` is the worst-case conversion to a NUL-terminated C string, for a C
-     function. The runtime is freestanding: it writes through `putchar` and allocates with `malloc`
+     reads a String by its length. Every String carries a NUL after its window (captured in constants, written by the
+     allocators), so `__kir_to_cstr` is the worst-case conversion to a C string as a projection: null projects as the
+     empty C string, any other String as the address of its characters at byte 8, with no copy. The runtime is
+     freestanding: it writes through `putchar` and allocates with `malloc`
      (`aligned_alloc` is over `malloc`), so it runs hosted and on bare metal. A suspend function whose body has no
      suspension point is lowered as a plain
      function. A suspend function that may suspend is lowered as an LLVM coroutine (`llvm.coro.id`, `coro.begin`,
@@ -336,7 +338,7 @@ A try with `finally` is not lowered yet.
      `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
      `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (19 tests).
+     to-std for the core, an int and a call (21 tests).
      test/mlir/kir-kernel-require.mlir is TrikeShed's own KernelTaxonomy.kt imported with the plugin: KernelExecution,
      KernelId, KernelCapability and the suspend member function KernelExecution.Key.require(KernelCapability), which
      reads the execution from currentCoroutineContext() by its Key, checks the capability and calls
@@ -358,12 +360,22 @@ A try with `finally` is not lowered yet.
      test/mlir/kir-lambda.mlir (two `(Int) -> Int` lambdas, 42 and 42), both the JVM's answers.
    - Suspend member calls are lowered like top-level suspend calls (the receiver first, then the arguments, the
      continuation and the context).
+   - `is` checks: `kir.type_op "INSTANCEOF"` (and `NOT_INSTANCEOF`) tests the receiver's class id against the target
+     class and its module subclasses, or the box's class id for Int, Long, Boolean and String. `==` on references
+     dispatches on the left operand's class id to the class's lowered `equals(kotlin.Any?)` (generated
+     `__kir_equals_N`, falling back to `__kir_eq`), and a class's lowered `toString()` is called by string
+     concatenation and `println` when the operand's static type has one. Run: test/mlir/kir-equals.mlir (Point with
+     equals and toString, `is Point`, `is Int` on a boxed Int, (Any) == Any and `"point is " + point`: `true`,
+     `false`, `true`, `point`, `int`, `true`, `false`, `point is Point(1, 2)`, the JVM's).
+   - Run: test/mlir/kir-cstr.mlir checks `__kir_to_cstr` on a constant, on null (the same address as
+     `@__kir_empty_cstr`) and on a concatenated String.
    - Not done: a type_op for a type the IR computes at run time; `try` with `finally`; boxing of Float, Double, Short, Byte
-     and Char (and boxing at suspend boundaries); `==` on two references other than strings and boxes compares
-     identity (equals() is not dispatched on a class yet); a `Continuation.resumeWith` call on an arbitrary
+     and Char (and boxing at suspend boundaries); `equals()` on classes whose static type is a supertype is
+     dispatched by class id, but `__kir_eq` still compares non-String non-box objects by identity and a virtual
+     `toString()` on an `Any`-typed value is not dispatched; a `Continuation.resumeWith` call on an arbitrary
      completion object (the startCoroutine completion's `resumeWith` is called directly, not through a virtual
-     interface); String operations beyond concatenation, byte length, isNotBlank, printing and equality; and
-     suspension across threads (single-threaded synchronous resume only).
+     interface); String operations beyond concatenation, byte length, isNotBlank, `toString()`, printing and equality;
+     and suspension across threads (single-threaded synchronous resume only).
 
 8. kursive: regular expressions as TrikeShed's parser combinators.
    - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a
