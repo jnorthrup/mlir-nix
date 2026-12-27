@@ -668,6 +668,15 @@ struct Lowering {
            n.starts_with("kotlin.coroutines.suspendCoroutineUninterceptedOrReturn(");
   }
 
+  /// The lifted function of a lambda argument of a call (a kir.lambda lowered before the call), or null.
+  func::FuncOp lambdaOf(Value kirArg) const {
+    if (!lambdas) return func::FuncOp();
+    Operation *def = kirArg.getDefiningOp();
+    if (!def) return func::FuncOp();
+    auto it = lambdas->find(def);
+    return it == lambdas->end() ? func::FuncOp() : it->second.second;
+  }
+
   /// A lambda as a value: its body lifted to a function (self first, then its parameters), and a closure instance
   /// with its class id at 0 and the values it captures from byte 16, 8 bytes each.
   bool liftLambda(kir::LambdaOp lam, Location loc) {
@@ -1280,6 +1289,7 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       if (!x) return fail("a type_op on a value outside the core");
       StringRef kind = t.getKind();
       if (kind == "IMPLICIT_CAST" || kind == "IMPLICIT_NOTNULL" || kind == "CAST") { map.map(t.getResult(), x); return true; }
+      if (kind == "IMPLICIT_COERCION_TO_UNIT") return true; // the value is discarded; Unit has no lowered value
       if (kind == "INSTANCEOF" || kind == "NOT_INSTANCEOF") {
         Value is = instanceof(x, t.getOperandType(), loc);
         if (!is) return fail("an instanceof of a type the image does not name: " + t.getOperandType());
@@ -1584,6 +1594,73 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     }
     if (head == "kotlin.text.trim" && a.size() == 1 && a[0].getType() == ptr()) {
       map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_trim", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
+    // Kotlin's inline scopes and guards: let, also, apply, run, with, takeIf, takeUnless, requireNotNull,
+    // checkNotNull, error.  Each lambda argument is lowered to a closure before the call; the call here is direct.
+    if ((head == "kotlin.let" || head == "kotlin.also" || head == "kotlin.apply" || head == "kotlin.run" || head == "kotlin.with" ||
+         head == "kotlin.takeIf" || head == "kotlin.takeUnless") && (a.size() == 1 || a.size() == 2) && a.back().getType() == ptr()) {
+      func::FuncOp target = lambdaOf(call.getArgs().back());
+      if (!target) return fail("no lambda for " + n);
+      bool noArg = a.size() == 1;
+      Value result;
+      if (noArg) result = b.create<func::CallOp>(loc, target, ValueRange{a[0]}).getResult(0);
+      else result = b.create<func::CallOp>(loc, target, ValueRange{a[1], a[0]}).getResult(0);
+      checkException(loc);
+      if (head == "kotlin.also" || head == "kotlin.apply" || head == "kotlin.with") {
+        Value mapped = coerce(a[0], rt, loc);
+        if (!mapped) return fail("a call of " + n + " on another type");
+        map.map(call.getResult(), mapped);
+      } else if (head == "kotlin.takeIf" || head == "kotlin.takeUnless") {
+        if (rt != ptr()) return fail("takeIf of a non-reference result: " + n);
+        Value pred = result;
+        if (head == "kotlin.takeUnless")
+          pred = b.create<arith::XOrIOp>(loc, pred, b.create<arith::ConstantOp>(loc, b.getBoolAttr(true)));
+        Value boxed = coerce(a[0], ptr(), loc);
+        if (!boxed) return fail("a call of " + n + " on another type");
+        Block *yes = new Block(), *no = new Block(), *join = new Block();
+        fn.getBody().push_back(yes); fn.getBody().push_back(no); fn.getBody().push_back(join);
+        join->addArgument(ptr(), loc);
+        b.create<cf::CondBranchOp>(loc, pred, yes, ValueRange{}, no, ValueRange{});
+        b.setInsertionPointToEnd(yes);
+        b.create<cf::BranchOp>(loc, join, ValueRange{boxed});
+        b.setInsertionPointToEnd(no);
+        b.create<cf::BranchOp>(loc, join, ValueRange{nullPtr(loc)});
+        b.setInsertionPointToEnd(join);
+        map.map(call.getResult(), join->getArgument(0));
+      } else {
+        if (!mapResult(call, result, rt, loc)) return false;
+      }
+      return true;
+    }
+    if ((head == "kotlin.requireNotNull" || head == "kotlin.checkNotNull") && (a.size() == 1 || a.size() == 2) && a[0].getType() == ptr()) {
+      bool isRequire = head == "kotlin.requireNotNull";
+      StringRef className = isRequire ? "java.lang.IllegalArgumentException" : "java.lang.IllegalStateException";
+      Value notNull = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, a[0], nullPtr(loc));
+      Block *ok = new Block(), *isNull = new Block();
+      fn.getBody().push_back(ok); fn.getBody().push_back(isNull);
+      b.create<cf::CondBranchOp>(loc, notNull, ok, ValueRange{}, isNull, ValueRange{});
+      b.setInsertionPointToEnd(isNull);
+      Value message;
+      if (a.size() == 2) {
+        func::FuncOp target = lambdaOf(call.getArgs()[1]);
+        if (!target) return fail("no lambda for " + n);
+        Value raw = b.create<func::CallOp>(loc, target, ValueRange{a[1]}).getResult(0);
+        message = b.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{raw}).getResult(0);
+      } else message = stringConstant(loc, "Required value was null.");
+      Value nameStr = stringConstant(loc, className);
+      Value obj = b.create<func::CallOp>(loc, "__kir_make_exception", TypeRange{ptr()}, ValueRange{nameStr, message}).getResult(0);
+      b.create<LLVM::StoreOp>(loc, obj, exceptionGlobal(loc));
+      b.create<cf::BranchOp>(loc, exceptionTarget ? exceptionTarget : getExceptionExit(loc));
+      b.setInsertionPointToEnd(ok);
+      if (!mapResult(call, a[0], rt, loc)) return false;
+      return true;
+    }
+    if (head == "kotlin.error" && a.size() == 1 && a[0].getType() == ptr()) {
+      Value nameStr = stringConstant(loc, "java.lang.IllegalStateException");
+      Value obj = b.create<func::CallOp>(loc, "__kir_make_exception", TypeRange{ptr()}, ValueRange{nameStr, a[0]}).getResult(0);
+      b.create<LLVM::StoreOp>(loc, obj, exceptionGlobal(loc));
+      b.create<cf::BranchOp>(loc, exceptionTarget ? exceptionTarget : getExceptionExit(loc));
       return true;
     }
     // Arrays: [i32 class id 0x40000030][i32 length at 4][elements from byte 8, 8 bytes each]
