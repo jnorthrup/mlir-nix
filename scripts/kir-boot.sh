@@ -59,6 +59,10 @@ lower() {
     compose "$metal" coro > "$prefix.mlir"
     $MLNIX_OPT "$prefix.mlir" --kir-to-std="drop-kept=true" -o "$prefix.lowered.mlir"
   fi
+  if grep -q 'mach\.' "$prefix.lowered.mlir"; then
+    $MLNIX_OPT "$prefix.lowered.mlir" --mach-to-trikeshed --trikeshed-lower-cursors -o "$prefix.lowered2.mlir"
+    mv "$prefix.lowered2.mlir" "$prefix.lowered.mlir"
+  fi
 }
 lower metal "$WORK/kernel"
 lower hosted "$WORK/hosted"

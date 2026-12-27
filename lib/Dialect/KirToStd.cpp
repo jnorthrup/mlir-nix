@@ -2187,6 +2187,14 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
       LLVM::GlobalOp::create(ob, m.getLoc(), LLVM::LLVMArrayType::get(ob.getI8Type(), 1), /*isConstant=*/true,
                               LLVM::Linkage::Internal, "__kir_suspended", ob.getStringAttr(StringRef("\0", 1)));
     }
+    // a declaration of a function that the lowering defines (a mixed MLIR/kir module, like a mach kernel whose
+    // subscriber is Kotlin) gives way to the definition
+    SmallVector<StringRef> defined;
+    for (auto &e : out) defined.push_back(e.second.getSymName());
+    for (Operation &op : llvm::make_early_inc_range(m.getBody()->getOperations())) {
+      auto f = dyn_cast<func::FuncOp>(op);
+      if (f && f.isDeclaration() && llvm::is_contained(defined, f.getSymName())) f.erase();
+    }
     // a class's static initializer, run once: the guard that the first read or write of its statics calls
     for (auto &e : clinitOf) {
       auto it = out.find(e.second);

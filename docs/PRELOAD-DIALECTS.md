@@ -340,7 +340,7 @@ A `finally` region runs after the body or a matching catch, and also when an exc
      `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
      `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (27 tests).
+     to-std for the core, an int and a call (28 tests).
      test/mlir/kir-finally.mlir runs the normal, caught and pending-exception paths of try/finally (the last one
      exits 1 with the uncaught IllegalArgumentException); test/mlir/kir-suspend-int.mlir returns an Int from a
      suspend function (boxed across the suspension, unboxed at the use), printing `14` as the JVM does.
@@ -389,6 +389,12 @@ A `finally` region runs after the body or a matching catch, and also when an exc
      two `await()` calls, `println(one + two)`): `arming`, `1`, `2`. `scripts/kir-boot.sh aarch64 test/mlir/kir-await.mlir irq`
      boots it and requires at least one interrupt in QEMU's `-d int` log; both aarch64 and riscv64 take two timer
      interrupts (the boot's summary says `interrupts 2`) and print the same three lines as hosted.
+   - Mixed MLIR and kir modules: a `func.func` declaration of a function the kir lowering defines gives way to the
+     definition. test/mlir/kir-mach.mlir is a mach kernel (a port of 4 rows of i64 wired to @deliver, sent 7 and 42 and
+     flushed) whose subscriber calls @handle, the kir-lowered Kotlin `fun handle(value: Long) { println(value) }`.
+     kir-to-std defines @handle and erases the declaration, mach-to-trikeshed and trikeshed-lower-cursors turn the port
+     and its fire into TrikeShed rings, and the output is `7`, `42`, hosted and booted (aarch64 and riscv64).
+
    - A device: test/mlir/kir-virtio.mlir declares `external fun nic_mac(i: Int): Int` and prints the six bytes of a
      virtio-net device's MAC. Hosted they are the scripted MAC of `HostRuntime.mlir` (`52:54:00:12:34:56`). Booted
      with `QEMU_OPTIONS="-netdev user,id=n0 -device virtio-net-device,netdev=n0,mac=52:54:00:12:34:56"
