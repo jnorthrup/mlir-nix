@@ -340,7 +340,7 @@ A `finally` region runs after the body or a matching catch, and also when an exc
      `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
      `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (25 tests).
+     to-std for the core, an int and a call (26 tests).
      test/mlir/kir-finally.mlir runs the normal, caught and pending-exception paths of try/finally (the last one
      exits 1 with the uncaught IllegalArgumentException); test/mlir/kir-suspend-int.mlir returns an Int from a
      suspend function (boxed across the suspension, unboxed at the use), printing `14` as the JVM does.
@@ -369,18 +369,17 @@ A `finally` region runs after the body or a matching catch, and also when an exc
      class and its module subclasses, or the box's class id for Int, Long, Boolean and String. `==` on references
      dispatches on the left operand's class id to the class's lowered `equals(kotlin.Any?)` (generated
      `__kir_equals_N`, falling back to `__kir_eq`), and a class's lowered `toString()` is called by string
-     concatenation and `println` when the operand's static type has one. Run: test/mlir/kir-equals.mlir (Point with
+     concatenation and `println` when the operand's static type has one. When the static type is
+     `Any` or a supertype, a generated `__kir_tostring_N` dispatches on the receiver's class id to its `toString()`, an
+     enum's name, or the runtime's `__kir_to_str` (Strings and boxes); null becomes `"null"`. Run: test/mlir/kir-equals.mlir (Point with
      equals and toString, `is Point`, `is Int` on a boxed Int, (Any) == Any and `"point is " + point`: `true`,
      `false`, `true`, `point`, `int`, `true`, `false`, `point is Point(1, 2)`, the JVM's).
    - Run: test/mlir/kir-cstr.mlir checks `__kir_to_cstr` on a constant, on null (the same address as
      `@__kir_empty_cstr`) and on a concatenated String.
-   - Not done: a type_op for a type the IR computes at run time; `try` with `finally`; boxing of Float, Double, Short, Byte
-     and Char; `equals()` on classes whose static type is a supertype is
-     dispatched by class id, but `__kir_eq` still compares non-String non-box objects by identity and a virtual
-     `toString()` on an `Any`-typed value is not dispatched; a `Continuation.resumeWith` call on an arbitrary
-     completion object (the startCoroutine completion's `resumeWith` is called directly, not through a virtual
-     interface); String operations beyond concatenation, byte length, isNotBlank, `toString()`, printing and equality;
-     and suspension across threads (single-threaded synchronous resume only).
+   - Not done: a type_op for a type the IR computes at run time; boxing of Float, Double, Short, Byte and Char;
+     `resumeWith` through a virtual interface (the startCoroutine completion's `resumeWith` is called directly);
+     String operations beyond concatenation, byte length, isNotBlank, `toString()`, printing and equality; and
+     suspension across threads (single-threaded synchronous resume only).
    - External kernel functions: a call to a function of the runtime by its last name is lowered to `func.call @name`
      and declared by the pass when the module does not already define it. The known names are `await`, `machine_start`,
      `tick`, `ticks`, `sleep`, `irqs_off`, `irqs_on`, `putchar`, `virtio_mmio`, `malloc`, `free`, `nic_mac`,
