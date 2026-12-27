@@ -22,7 +22,7 @@
 //
 // The JVM run prints: 1, 2, 1, 2, 2, 7
 //
-// CHECK: module attributes {kir.to_std = "10 written, 2 kept as kir"}
+// CHECK: module attributes {kir.to_std = "11 written, 1 kept as kir"}
 // CHECK-DAG: llvm.mlir.global internal @__kir_clinit_done_demo_Demo10Kt(0 : i8)
 // CHECK-DAG: llvm.mlir.global internal @__kir_clinit_done_demo_Mode(0 : i8)
 // CHECK-DAG: func.func @__kir_clinit_demo_Demo10Kt()

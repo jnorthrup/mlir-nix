@@ -23,7 +23,7 @@
 //
 // The JVM run prints: 42, 7, text, x1, yFAST, n=3!
 //
-// CHECK: module attributes {kir.to_std = "8 written, 2 kept as kir"}
+// CHECK: module attributes {kir.to_std = "9 written, 1 kept as kir"}
 // CHECK-LABEL: func.func @main()
 // CHECK: call @__kir_print_int(%{{.*}}) : (i32) -> ()
 // CHECK: call @__kir_box_int(%{{.*}}) : (i32) -> !llvm.ptr

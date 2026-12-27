@@ -523,6 +523,48 @@ func.func private @__kir_str_trim(%s: !llvm.ptr) -> !llvm.ptr attributes {llvm.p
   return %r : !llvm.ptr
 }
 
+// Arrays: [i32 class id 0x40000030][i32 length at byte 4][elements from byte 8, 8 bytes each], zero-filled.
+func.func private @__kir_new_array(%n: i32) -> !llvm.ptr attributes {llvm.passthrough = ["noinline", "optnone"]} {
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %c8 = arith.constant 8 : i64
+  %n64 = arith.extui %n : i32 to i64
+  %scaled = arith.muli %n64, %c8 : i64
+  %total = arith.addi %scaled, %c8 : i64
+  %p = func.call @malloc(%total) : (i64) -> !llvm.ptr
+  %id = arith.constant 1073741872 : i32
+  llvm.store %id, %p : i32, !llvm.ptr
+  %lp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %n, %lp : i32, !llvm.ptr
+  %z = arith.constant 0 : i64
+  cf.br ^bb1(%c0 : i64)
+^bb1(%i: i64):
+  %more = arith.cmpi slt, %i, %n64 : i64
+  cf.cond_br %more, ^bb2, ^bb3
+^bb2:
+  %off = arith.muli %i, %c8 : i64
+  %at = llvm.getelementptr %p[%off] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %at8 = llvm.getelementptr %at[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %z, %at8 : i64, !llvm.ptr
+  %i1 = arith.addi %i, %c1 : i64
+  cf.br ^bb1(%i1 : i64)
+^bb3:
+  return %p : !llvm.ptr
+}
+
+// a copy of an array, for Array.clone
+func.func private @__kir_array_clone(%p: !llvm.ptr) -> !llvm.ptr {
+  %c8 = arith.constant 8 : i64
+  %lp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %n = llvm.load %lp : !llvm.ptr -> i32
+  %n64 = arith.extui %n : i32 to i64
+  %scaled = arith.muli %n64, %c8 : i64
+  %total = arith.addi %scaled, %c8 : i64
+  %q = func.call @malloc(%total) : (i64) -> !llvm.ptr
+  %end = func.call @__kir_copy(%q, %p, %total) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  return %q : !llvm.ptr
+}
+
 // Boxes: [i32 class id][4 bytes][8 bytes][value at 16].  Ids 0x40000001 Int, 0x40000002 Long, 0x40000003 Boolean.
 llvm.mlir.global internal constant @__kir_true("\20\00\00\40\04\00\00\00true\00") : !llvm.array<13 x i8>
 llvm.mlir.global internal constant @__kir_false("\20\00\00\40\05\00\00\00false\00") : !llvm.array<14 x i8>

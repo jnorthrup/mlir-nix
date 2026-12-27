@@ -1152,6 +1152,28 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     return true;
   }
 
+  /// The element type of a Kotlin array type name (IntArray, ByteArray, Array<T>, ...), or null.
+  Type arrayElementType(StringRef name) {
+    name = baseName(name);
+    if (name == "kotlin.BooleanArray") return b.getI1Type();
+    if (name == "kotlin.ByteArray") return b.getI8Type();
+    if (name == "kotlin.CharArray" || name == "kotlin.ShortArray") return b.getI16Type();
+    if (name == "kotlin.IntArray") return b.getI32Type();
+    if (name == "kotlin.LongArray") return b.getI64Type();
+    if (name == "kotlin.FloatArray") return b.getF32Type();
+    if (name == "kotlin.DoubleArray") return b.getF64Type();
+    if (name.starts_with("kotlin.Array")) return ptr();
+    return Type();
+  }
+
+  /// The address of element `index` of an array: byte 8 + 8 * index.
+  Value arrayElementAddress(Value array, Value index, Location loc) {
+    Value idx64 = arith::ExtSIOp::create(b, loc, b.getI64Type(), index);
+    Value c8 = arith::ConstantOp::create(b, loc, b.getI64IntegerAttr(8));
+    Value off = arith::AddIOp::create(b, loc, arith::MulIOp::create(b, loc, idx64, c8), c8);
+    return LLVM::GEPOp::create(b, loc, ptr(), b.getI8Type(), array, ArrayRef<LLVM::GEPArg>{off});
+  }
+
   bool lower(Operation &op) {
     Location loc = op.getLoc();
     if (auto c = dyn_cast<kir::ConstOp>(op)) {
@@ -1218,16 +1240,20 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       b.create<LLVM::StoreOp>(loc, x, addr);
       return true;
     }
-    // an array of the elements, 8 bytes each (the array type is a reference)
+    // an array of the elements: [class id 0x40000030][length][elements from byte 8, 8 bytes each]
     if (auto va = dyn_cast<kir::VarargOp>(op)) {
       SmallVector<Value> els;
       for (Value x : va.getElements()) { if (!v(x)) return fail("a vararg of a value outside the core"); els.push_back(v(x)); }
-      if (els.empty()) return fail("a vararg of no elements");
       if (usedMalloc) *usedMalloc = true;
-      Value bytes = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(8 * els.size()));
+      Value bytes = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(8 + 8 * els.size()));
       Value buf = b.create<func::CallOp>(loc, "malloc", TypeRange{ptr()}, ValueRange{bytes}).getResult(0);
+      Value id = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(0x40000030));
+      b.create<LLVM::StoreOp>(loc, id, buf);
+      Value len = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(int32_t(els.size())));
+      Value lp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), buf, ArrayRef<LLVM::GEPArg>{4});
+      b.create<LLVM::StoreOp>(loc, len, lp);
       for (auto [i, x] : llvm::enumerate(els)) {
-        Value at = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), buf, ArrayRef<LLVM::GEPArg>{8 * int(i)});
+        Value at = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), buf, ArrayRef<LLVM::GEPArg>{8 + 8 * int(i)});
         b.create<LLVM::StoreOp>(loc, x, at);
       }
       map.map(va.getResult(), buf);
@@ -1558,6 +1584,42 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     }
     if (head == "kotlin.text.trim" && a.size() == 1 && a[0].getType() == ptr()) {
       map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_trim", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
+    // Arrays: [i32 class id 0x40000030][i32 length at 4][elements from byte 8, 8 bytes each]
+    if (head.starts_with("kotlin.") && head.ends_with("Array.<init>") && a.size() == 1 && a[0].getType().isInteger(32)) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_new_array", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
+    if ((head == "kotlin.intArrayOf" || head == "kotlin.longArrayOf" || head == "kotlin.byteArrayOf" || head == "kotlin.shortArrayOf" ||
+         head == "kotlin.charArrayOf" || head == "kotlin.booleanArrayOf" || head == "kotlin.floatArrayOf" || head == "kotlin.doubleArrayOf" ||
+         head == "kotlin.arrayOf") && a.size() == 1) {
+      map.map(call.getResult(), a[0]);
+      return true;
+    }
+    if (head.starts_with("kotlin.") && head.ends_with("Array.<get-size>") && a.size() == 1 && a[0].getType() == ptr()) {
+      Value lp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), a[0], ArrayRef<LLVM::GEPArg>{4});
+      map.map(call.getResult(), Value(b.create<LLVM::LoadOp>(loc, b.getI32Type(), lp)));
+      return true;
+    }
+    if (head.starts_with("kotlin.") && head.ends_with("Array.get") && a.size() == 2 && a[0].getType() == ptr() && a[1].getType().isInteger(32)) {
+      Type elem = arrayElementType(kotlinTypeName(call.getArgs()[0]));
+      if (!elem) return fail("an array of another element type: " + n);
+      Value at = arrayElementAddress(a[0], a[1], loc);
+      map.map(call.getResult(), Value(b.create<LLVM::LoadOp>(loc, elem, at)));
+      return true;
+    }
+    if (head.starts_with("kotlin.") && head.ends_with("Array.set") && a.size() == 3 && a[0].getType() == ptr() && a[1].getType().isInteger(32)) {
+      Type elem = arrayElementType(kotlinTypeName(call.getArgs()[0]));
+      if (!elem) return fail("an array of another element type: " + n);
+      Value value = coerce(a[2], elem, loc);
+      if (!value) return fail("a store into an array of another type: " + n);
+      Value at = arrayElementAddress(a[0], a[1], loc);
+      b.create<LLVM::StoreOp>(loc, value, at);
+      return true;
+    }
+    if (head.starts_with("kotlin.") && head.ends_with("Array.clone") && a.size() == 1 && a[0].getType() == ptr()) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_array_clone", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
       return true;
     }
     if (n == "kotlin.Any.<init>()") return true;
