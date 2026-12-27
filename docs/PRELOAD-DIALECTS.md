@@ -299,7 +299,11 @@ Steps:
      properties are private llvm.mlir.globals named `__kir_static_<name>`; the first read or write of a class's
      static calls its guard (`__kir_clinit_<class>`), which runs its `<clinit>` once. `kir.vararg` allocates an
      array of its elements, `kotlin.enums.enumEntries` is that array, and `kotlin.Enum.<init>` keeps the enum's name
-     at byte 8.
+     at byte 8. Boxing happens where a primitive crosses into a reference slot of a lowered function: `Int`, `Long`
+     and `Boolean` are boxed on the way in and unboxed on the way out; `__kir_eq` compares two boxes of one kind by
+     their values. Strings: `kir.string_concat` and `String.plus(Any?)` concatenate the parts as text (Int, Long,
+     Boolean, String, an enum's name, or a box's text at run time), `String.<get-length>()` is the byte length and
+     `kotlin.text.isNotBlank` reads the ASCII whitespace.
    - Run: test/mlir/kir-ccek.mlir takes a Kotlin program as TrikeShed's kir plugin imports it (a class with a
      companion Key, an Element added to the context, a suspend function that finds it by Key, started by
      `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM.
@@ -309,8 +313,10 @@ Steps:
      context it took from the completion's `context` (`EmptyCoroutineContext + Seat("ring0")`), finds the Seat by
      Seat.Key and prints `ring0`, the JVM's output. test/mlir/kir-statics.mlir has an enum with a property, a
      top-level var and a constant: its `<clinit>` runs once behind its guard, and the output `1`, `2`, `1`, `2`, `2`,
-     `7` is the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects,
-     invalid, and to-std for the core, an int and a call (14 tests).
+     `7` is the JVM's. test/mlir/kir-boxing.mlir boxes an Int in `Box<Int>`, unboxes it on return, prints boxed
+     values, and concatenates strings with an Int, an enum and a Boolean: `42`, `7`, `text`, `x1`, `yFAST`, `n=3!`,
+     the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
+     to-std for the core, an int and a call (17 tests).
    - Booted: `scripts/kir-boot.sh [aarch64|riscv64] [module]` lowers a kir test with the runtime
      (lowered/kir/CcekRuntime.mlir, CoroutineRuntime.mlir and MetalRuntime.mlir), converts to LLVM IR, links it
      freestanding with utils/mach's start.S, machine.mlir and runtime.mlir (malloc/free/putchar), boots it on
@@ -325,12 +331,12 @@ Steps:
      pointer first (class id at 0, captures from byte 16) and `FunctionN.invoke` dispatches on the closure's class
      id.  Run: test/mlir/kir-dispatch.mlir (Shape with Square and Rect, areaOf through the interface, 9 and 10) and
      test/mlir/kir-lambda.mlir (two `(Int) -> Int` lambdas, 42 and 42), both the JVM's answers.
-   - Not done: a type_op for a type the IR computes at run time; exceptions; boxing
-     (a suspend function's result must be a reference or Unit); `==` on two references other than strings compares
+   - Not done: a type_op for a type the IR computes at run time; exceptions; boxing of Float, Double, Short, Byte
+     and Char (and boxing at suspend boundaries); `==` on two references other than strings and boxes compares
      identity (equals() is not dispatched on a class yet); a `Continuation.resumeWith` call on an arbitrary
      completion object (the startCoroutine completion's `resumeWith` is called directly, not through a virtual
-     interface); `String` operations beyond a constant, its printing and equality; and suspension across threads
-     (single-threaded synchronous resume only).
+     interface); String operations beyond concatenation, byte length, isNotBlank, printing and equality; and
+     suspension across threads (single-threaded synchronous resume only).
 
 8. kursive: regular expressions as TrikeShed's parser combinators.
    - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a

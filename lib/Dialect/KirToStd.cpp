@@ -68,6 +68,7 @@ struct ClassInfo {
   bool concrete = true;              // can have instances: kind CLASS or OBJECT, not abstract
   std::vector<std::string> chain;    // itself, then its supertypes of the module, breadth first
   std::vector<std::string> ancestors; // chain without itself
+  bool enumClass = false;            // kotlin.Enum is one of its supertypes
 };
 using ClassTable    = llvm::StringMap<ClassInfo>;
 
@@ -692,6 +693,66 @@ struct Lowering {
     return true;
   }
 
+  /// Whether a kir type names a class whose supertypes include kotlin.Enum.
+  bool isEnumType(StringRef name) const {
+    if (!classes) return false;
+    auto it = classes->find(name);
+    return it != classes->end() && it->second.enumClass;
+  }
+
+  /// Convert a value to another lowered type across a boxing boundary: a primitive to its box (a reference), or a
+  /// box back to its primitive.  Returns null when there is no such conversion.
+  Value coerce(Value x, Type to, Location loc) {
+    Type from = x.getType();
+    if (from == to) return x;
+    if (to == ptr()) {
+      if (from.isInteger(1)) return b.create<func::CallOp>(loc, "__kir_box_bool", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+      if (from.isInteger(32)) return b.create<func::CallOp>(loc, "__kir_box_int", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+      if (from.isInteger(64)) return b.create<func::CallOp>(loc, "__kir_box_long", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+    }
+    if (from == ptr()) {
+      if (to.isInteger(1)) return b.create<func::CallOp>(loc, "__kir_unbox_bool", TypeRange{to}, ValueRange{x}).getResult(0);
+      if (to.isInteger(32)) return b.create<func::CallOp>(loc, "__kir_unbox_int", TypeRange{to}, ValueRange{x}).getResult(0);
+      if (to.isInteger(64)) return b.create<func::CallOp>(loc, "__kir_unbox_long", TypeRange{to}, ValueRange{x}).getResult(0);
+    }
+    return Value();
+  }
+
+  /// Coerce call arguments to the callee's lowered input types; false when one has no coercion.
+  bool coerceArgs(SmallVectorImpl<Value> &args, TypeRange to, Location loc, StringRef what) {
+    if (to.size() != args.size()) return fail("a call of " + what + " with the wrong number of arguments");
+    for (auto [i, t] : llvm::enumerate(to)) {
+      Value y = coerce(args[i], t, loc);
+      if (!y) return fail("a call of " + what + " on another type");
+      args[i] = y;
+    }
+    return true;
+  }
+
+  /// A value as a string pointer: an integer or a Boolean by its digits, an enum by its name, a reference as it is
+  /// (a String, or a box turned into its text at run time by __kir_to_str).
+  Value asString(Value x, Value kirValue, Location loc) {
+    Type t = x.getType();
+    if (t.isInteger(1)) return b.create<func::CallOp>(loc, "__kir_bool_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+    if (t.isInteger(32)) return b.create<func::CallOp>(loc, "__kir_int_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+    if (t.isInteger(64)) return b.create<func::CallOp>(loc, "__kir_long_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+    if (t == ptr()) {
+      if (auto kt = dyn_cast<kir::TypeType>(kirValue.getType()); kt && isEnumType(kt.getName().getValue()))
+        return b.create<func::CallOp>(loc, "__kir_enum_name", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+      return b.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+    }
+    return Value();
+  }
+
+  /// Map a call's lowered result to its kir result, converting it back to the caller's type when it is boxed.
+  bool mapResult(kir::CallOp call, Value result, Type rt, Location loc) {
+    if (!rt) return true;
+    Value res = coerce(result, rt, loc);
+    if (!res) return fail("a call of " + call.getCallee() + " on another type");
+    map.map(call.getResult(), res);
+    return true;
+  }
+
   bool lower(Operation &op) {
     Location loc = op.getLoc();
     if (auto c = dyn_cast<kir::ConstOp>(op)) {
@@ -771,6 +832,22 @@ struct Lowering {
         b.create<LLVM::StoreOp>(loc, x, at);
       }
       map.map(va.getResult(), buf);
+      return true;
+    }
+    if (auto sc = dyn_cast<kir::StringConcatOp>(op)) {
+      if (sc.getParts().empty()) return fail("a string_concat of no parts");
+      Value first = v(sc.getParts()[0]);
+      if (!first) return fail("a string_concat of a value outside the core");
+      Value acc = asString(first, sc.getParts()[0], loc);
+      if (!acc) return fail("a string_concat of a type not made text yet");
+      for (Value part : llvm::drop_begin(sc.getParts())) {
+        Value y = v(part);
+        if (!y) return fail("a string_concat of a value outside the core");
+        Value text = asString(y, part, loc);
+        if (!text) return fail("a string_concat of a type not made text yet");
+        acc = b.create<func::CallOp>(loc, "__kir_str_concat", TypeRange{ptr()}, ValueRange{acc, text}).getResult(0);
+      }
+      map.map(sc.getResult(), acc);
       return true;
     }
     if (auto t = dyn_cast<kir::TypeOp>(op)) {
@@ -925,10 +1002,34 @@ struct Lowering {
     }
     // printing: the runtime's, by the argument's type
     if (a.size() == 1 && n.starts_with("kotlin.io.println(")) {
-      if (a[0].getType() == ptr()) b.create<func::CallOp>(loc, "__kir_print_any", TypeRange{}, ValueRange{a[0]});
+      if (a[0].getType() == ptr()) {
+        Value x = a[0];
+        if (auto kt = dyn_cast<kir::TypeType>(call.getArgs()[0].getType()); kt && isEnumType(kt.getName().getValue()))
+          x = b.create<func::CallOp>(loc, "__kir_enum_name", TypeRange{ptr()}, ValueRange{x}).getResult(0);
+        b.create<func::CallOp>(loc, "__kir_print_any", TypeRange{}, ValueRange{x});
+      }
+      else if (a[0].getType().isInteger(1)) {
+        Value text = b.create<func::CallOp>(loc, "__kir_bool_to_str", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0);
+        b.create<func::CallOp>(loc, "__kir_print_any", TypeRange{}, ValueRange{text});
+      }
       else if (a[0].getType().isInteger(32)) b.create<func::CallOp>(loc, "__kir_print_int", TypeRange{}, ValueRange{a[0]});
       else if (a[0].getType().isInteger(64)) b.create<func::CallOp>(loc, "__kir_print_long", TypeRange{}, ValueRange{a[0]});
       else return fail("a call of " + n);
+      return true;
+    }
+    // String operations: + as concatenation, length, isNotBlank
+    if (head == "kotlin.String.plus" && a.size() == 2 && a[0].getType() == ptr()) {
+      Value text = asString(a[1], call.getArgs()[1], loc);
+      if (!text) return fail("a String plus a type not made text yet: " + n);
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_concat", TypeRange{ptr()}, ValueRange{a[0], text}).getResult(0));
+      return true;
+    }
+    if (head == "kotlin.String.<get-length>" && a.size() == 1 && a[0].getType() == ptr()) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_len", TypeRange{b.getI32Type()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
+    if (head == "kotlin.text.isNotBlank" && a.size() == 1 && a[0].getType() == ptr()) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_not_blank", TypeRange{b.getI1Type()}, ValueRange{a[0]}).getResult(0));
       return true;
     }
     if (n == "kotlin.Any.<init>()") return true;
@@ -957,14 +1058,15 @@ struct Lowering {
           Value obj = allocate(ci->second, loc);
           SmallVector<Value> args{obj};
           args.append(a.begin(), a.end());
-          for (auto [x, t] : llvm::zip(args, ct.getInputs())) if (x.getType() != t) return fail("a call of " + n + " on another type");
+          if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
           b.create<func::CallOp>(loc, ctor, args);
           map.map(call.getResult(), obj);
           return true;
         }
         if (ct.getNumInputs() == a.size()) {
-          for (auto [x, t] : llvm::zip(a, ct.getInputs())) if (x.getType() != t) return fail("a call of " + n + " on another type");
-          auto c = b.create<func::CallOp>(loc, ctor, a);
+          SmallVector<Value> args(a.begin(), a.end());
+          if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
+          auto c = b.create<func::CallOp>(loc, ctor, args);
           if (c.getNumResults() == 1) map.map(call.getResult(), c.getResult(0));
           return true;
         }
@@ -987,8 +1089,10 @@ struct Lowering {
       if (!table.empty()) {
         llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
         func::FuncOp target = table.size() == 1 ? table[0].second : makeDispatch(table, a, rt, loc);
-        auto c = b.create<func::CallOp>(loc, target, a);
-        if (c.getNumResults() == 1) map.map(call.getResult(), c.getResult(0));
+        SmallVector<Value> args(a.begin(), a.end());
+        if (!coerceArgs(args, target.getFunctionType().getInputs(), loc, n)) return false;
+        auto c = b.create<func::CallOp>(loc, target, args);
+        if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
         return true;
       }
     }
@@ -998,8 +1102,10 @@ struct Lowering {
     if (member) {
       if (coroutines) if (auto kn = member->getAttrOfType<StringAttr>("kir.name"); kn && coroutines->contains(kn.getValue()))
         return fail("a suspend member call is not lowered yet: " + n);
-      auto c = b.create<func::CallOp>(loc, member, a);
-      if (c.getNumResults() == 1) map.map(call.getResult(), c.getResult(0));
+      SmallVector<Value> args(a.begin(), a.end());
+      if (!coerceArgs(args, member.getFunctionType().getInputs(), loc, n)) return false;
+      auto c = b.create<func::CallOp>(loc, member, args);
+      if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
       return true;
     }
     // a call of another function of the module being written; one that is a coroutine takes this coroutine's
@@ -1014,6 +1120,7 @@ struct Lowering {
         Value slot = entrySlot(ptr(), loc);
         Value cont = b.create<func::CallOp>(loc, "__kir_cont_new", TypeRange{ptr()}, ValueRange{coroHandle, slot}).getResult(0);
         SmallVector<Value> args(a.begin(), a.end());
+        if (!coerceArgs(args, ct.getInputs().drop_back(2), loc, n)) return false;
         args.push_back(cont);
         args.push_back(coroutineContext);
         Value r = b.create<func::CallOp>(loc, callee, args).getResult(0);
@@ -1029,13 +1136,13 @@ struct Lowering {
         suspendHere(loc, after, cont);
         b.setInsertionPointToEnd(after);
         Value value = b.create<LLVM::LoadOp>(loc, ptr(), slot);
-        if (!unitResult) map.map(call.getResult(), value);
+        if (!unitResult && !mapResult(call, value, rt, loc)) return false;
         return true;
       }
-      if (ct.getNumInputs() != a.size()) return fail("a call of " + n + " with its defaults");
-      for (auto [x, t] : llvm::zip(a, ct.getInputs())) if (x.getType() != t) return fail("a call of " + n + " on another type");
-      auto c = b.create<func::CallOp>(loc, callee, a);
-      if (c.getNumResults() == 1) map.map(call.getResult(), c.getResult(0));
+      SmallVector<Value> args(a.begin(), a.end());
+      if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
+      auto c = b.create<func::CallOp>(loc, callee, args);
+      if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
       return true;
     }
     // a Float's or Double's bits, as the JVM's floatToRawIntBits / doubleToRawLongBits
@@ -1194,13 +1301,18 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     // the module's classes: each instance's fields, inherited ones first, from byte 16 (class id at 0, key at 8)
     ClassTable classes;
     {
-      struct Raw { std::string superclass; std::vector<std::string> supertypes; std::vector<std::pair<std::string, Type>> own; unsigned id; bool concrete; };
+      struct Raw { std::string superclass; std::vector<std::string> supertypes; std::vector<std::pair<std::string, Type>> own; unsigned id; bool concrete; bool enumClass = false; };
       llvm::StringMap<Raw> raw;
       unsigned nextId = 2;
       m.walk([&](kir::ClassOp c) {
         Raw r; r.id = 0;
         if (auto sc = c.getSuperclass()) r.superclass = sc->str();
-        if (auto sups = c.getSupertypesAttr()) for (Attribute s : sups) r.supertypes.push_back(cast<StringAttr>(s).getValue().str());
+        if (auto sups = c.getSupertypesAttr()) for (Attribute s : sups) {
+          std::string base = cast<StringAttr>(s).getValue().split('<').first.str();
+          r.supertypes.push_back(base);
+          if (base == "kotlin.Enum") r.enumClass = true;
+        }
+        if (r.superclass == "kotlin.Enum") r.enumClass = true;
         for (kir::FieldOp f : c.getBody().front().getOps<kir::FieldOp>()) r.own.emplace_back(f.getName().str(), f.getType());
         StringRef kind = c.getKind().value_or("");
         r.concrete = (kind == "CLASS" || kind == "OBJECT") && !c.getAbstract();
@@ -1226,6 +1338,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         info.id = e.second.id;
         info.superclass = e.second.superclass;
         info.concrete = e.second.concrete;
+        info.enumClass = e.second.enumClass;
         int count = 0;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
           for (auto &f : raw.find(*it)->second.own) info.fieldOffsets[*it + "." + f.first] = 16 + 8 * count++;

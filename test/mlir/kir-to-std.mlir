@@ -1,9 +1,9 @@
 // RUN: mlnix-opt %s --kir-to-std 2>&1 | FileCheck %s
 
 // kir's numeric core in MLIR's shared dialects: an f64 function with a var, a loop and a conditional is a func.func in
-// func, cf, arith and memref; one that reaches outside the core (here a call of a String's length) stays kir, named.
+// func, cf, arith and memref; one that reaches outside the core (here a call of a String's trim) stays kir, named.
 //   fun sum(n: Double): Double { var s = 0.0; var i = 0.0; while (i < n) { s += if (i > 2.0) i else -i; i += 1.0 }; return s }
-// CHECK: stays kir: a call of kotlin.String.<get-length>()
+// CHECK: stays kir: a call of kotlin.String.trim()
 // CHECK-LABEL: func.func @sum(%{{.*}}: f64) -> f64
 // CHECK: memref.alloca() : memref<f64>
 // CHECK: arith.cmpf olt
@@ -53,8 +53,9 @@ module {
   }
   kir.func @"t.len(kotlin.String)" (!kir.type<"kotlin.String">) -> !kir.type<"kotlin.Double"> {
   ^bb0(%x: !kir.type<"kotlin.String">):
-    %n = kir.call "kotlin.String.<get-length>()"(%x) : (!kir.type<"kotlin.String">) -> !kir.type<"kotlin.Int">
-    %f = kir.call "kotlin.Int.toDouble()"(%n) : (!kir.type<"kotlin.Int">) -> !kir.type<"kotlin.Double">
-    kir.return %f : !kir.type<"kotlin.Double">
+    %n = kir.call "kotlin.String.trim()"(%x) : (!kir.type<"kotlin.String">) -> !kir.type<"kotlin.String">
+    %f = kir.call "kotlin.String.<get-length>()"(%n) : (!kir.type<"kotlin.String">) -> !kir.type<"kotlin.Int">
+    %d = kir.call "kotlin.Int.toDouble()"(%f) : (!kir.type<"kotlin.Int">) -> !kir.type<"kotlin.Double">
+    kir.return %d : !kir.type<"kotlin.Double">
   }
 }
