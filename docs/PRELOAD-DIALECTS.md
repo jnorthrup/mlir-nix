@@ -322,7 +322,9 @@ Every lowered call is
      `kotlin.*Exception.<init>` make an exception object (0 or 1 String argument), `Throwable.<get-message>()` reads
      byte 16, and `kotlin.check` / `kotlin.require` with an optional lazy-message lambda make an
      IllegalStateException / IllegalArgumentException.
-A try with `finally` is not lowered yet.
+A `finally` region runs after the body or a matching catch, and also when an exception is pending: the pending
+     exception is stashed, the finally region runs with the outer exception target, then the stashed exception is
+     restored and propagated (or replaced by what finally threw).
    - Run: test/mlir/kir-ccek.mlir takes a Kotlin program as TrikeShed's kir plugin imports it (a class with a
      companion Key, an Element added to the context, a suspend function that finds it by Key, started by
      `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM.
@@ -338,7 +340,10 @@ A try with `finally` is not lowered yet.
      `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
      `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (22 tests).
+     to-std for the core, an int and a call (24 tests).
+     test/mlir/kir-finally.mlir runs the normal, caught and pending-exception paths of try/finally (the last one
+     exits 1 with the uncaught IllegalArgumentException); test/mlir/kir-suspend-int.mlir returns an Int from a
+     suspend function (boxed across the suspension, unboxed at the use), printing `14` as the JVM does.
      test/mlir/kir-kernel-require.mlir is TrikeShed's own KernelTaxonomy.kt imported with the plugin: KernelExecution,
      KernelId, KernelCapability and the suspend member function KernelExecution.Key.require(KernelCapability), which
      reads the execution from currentCoroutineContext() by its Key, checks the capability and calls
@@ -370,7 +375,7 @@ A try with `finally` is not lowered yet.
    - Run: test/mlir/kir-cstr.mlir checks `__kir_to_cstr` on a constant, on null (the same address as
      `@__kir_empty_cstr`) and on a concatenated String.
    - Not done: a type_op for a type the IR computes at run time; `try` with `finally`; boxing of Float, Double, Short, Byte
-     and Char (and boxing at suspend boundaries); `equals()` on classes whose static type is a supertype is
+     and Char; `equals()` on classes whose static type is a supertype is
      dispatched by class id, but `__kir_eq` still compares non-String non-box objects by identity and a virtual
      `toString()` on an `Any`-typed value is not dispatched; a `Continuation.resumeWith` call on an arbitrary
      completion object (the startCoroutine completion's `resumeWith` is called directly, not through a virtual

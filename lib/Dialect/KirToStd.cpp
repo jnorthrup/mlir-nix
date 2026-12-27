@@ -381,6 +381,12 @@ struct Lowering {
   /// the lifted block's completion resumeWith), free the frame, then llvm.coro.end and return.
   bool coroutineReturn(Location loc, Value result) {
     if (!result) result = nullPtr(loc);
+    else if (result.getType() != ptr()) {
+      // a suspend function's result crosses as a boxed reference
+      Value boxed = coerce(result, ptr(), loc);
+      if (!boxed) return fail("a suspend function with a result that is not a reference");
+      result = boxed;
+    }
     Block *notify = new Block(), *freeIt = new Block(), *ret = getCoroReturn(loc);
     fn.getBody().push_back(notify);
     fn.getBody().push_back(freeIt);
@@ -540,7 +546,11 @@ struct Lowering {
     suspendHere(loc, after, cont);
     b.setInsertionPointToEnd(after);
     Value result = b.create<LLVM::LoadOp>(loc, ptr(), slot);
-    if (!unit(call.getResult().getType())) map.map(call.getResult(), result);
+    if (!unit(call.getResult().getType())) {
+      Value res = coerce(result, ty(call.getResult().getType()), loc);
+      if (!res) return fail("suspendCoroutine of a type not lowered: " + call.getCallee());
+      map.map(call.getResult(), res);
+    }
     return true;
   }
 
@@ -980,25 +990,29 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
   }
 
   /// kir.try: the body runs with the catches as its exception target; a catch whose type matches clears the exception,
-  /// binds kir.catch_param and runs; a catch that matches none re-propagates.  No finally yet.
+  /// binds kir.catch_param and runs.  A finally region runs after the body or a catch, also when an exception is
+  /// pending: the pending exception is stashed while it runs, and restored (or replaced by what finally threw) after.
   bool lowerTry(kir::TryOp tr) {
     Location loc = tr.getLoc();
-    if (!tr.getFinally().empty()) return fail("a try with finally is not lowered yet");
+    if (tr.getFinally().size() > 1) return fail("a try with more than one finally region");
+    bool hasFinally = tr.getFinally().size() == 1;
     auto kt = dyn_cast<kir::TypeType>(tr.getResult().getType());
     bool noResult = !kt || kt.getName() == "kotlin.Unit" || kt.getName() == "kotlin.Nothing" || kt.getName() == "kotlin.Nothing?";
     Type rt = noResult ? Type() : ty(tr.getResult().getType());
     if (!noResult && !rt) return fail("a try of another type");
     Value resultSlot = rt ? slot(rt, loc) : Value();
-    Block *catchStart = new Block(), *after = new Block();
+    Block *catchStart = new Block(), *finallyStart = new Block(), *after = new Block();
     fn.getBody().push_back(catchStart);
+    if (hasFinally) fn.getBody().push_back(finallyStart);
     fn.getBody().push_back(after);
     Block *savedTarget = exceptionTarget;
+    Block *normal = hasFinally ? finallyStart : after;
     exceptionTarget = catchStart;
     Value yielded;
     if (!region(tr.getBody(), yielded)) return false;
     if (!ended()) {
       if (resultSlot && yielded) store(resultSlot, yielded, loc);
-      b.create<cf::BranchOp>(loc, after);
+      b.create<cf::BranchOp>(loc, normal);
     }
     exceptionTarget = savedTarget;
     // at the catch blocks: load the exception once and test each catch type in order
@@ -1006,8 +1020,9 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     Value excAddr = exceptionGlobal(loc);
     Value exc = b.create<LLVM::LoadOp>(loc, ptr(), excAddr);
     SmallVector<kir::CatchOp> catches;
-    for (Operation &c : tr.getCatches().front())
-      if (auto co = dyn_cast<kir::CatchOp>(c)) catches.push_back(co);
+    if (!tr.getCatches().empty())
+      for (Operation &c : tr.getCatches().front())
+        if (auto co = dyn_cast<kir::CatchOp>(c)) catches.push_back(co);
     for (kir::CatchOp co : catches) {
       Value typeName = stringConstant(loc, co.getType());
       Value matched = b.create<func::CallOp>(loc, "__kir_exception_matches", TypeRange{b.getI1Type()}, ValueRange{exc, typeName}).getResult(0);
@@ -1025,12 +1040,41 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       currentException = savedExc;
       if (!ended()) {
         if (resultSlot && caught) store(resultSlot, caught, loc);
-        b.create<cf::BranchOp>(loc, after);
+        b.create<cf::BranchOp>(loc, normal);
       }
       b.setInsertionPointToEnd(next);
     }
-    // no catch matched: propagate
-    b.create<cf::BranchOp>(loc, exceptionTarget ? exceptionTarget : getExceptionExit(loc));
+    // no catch matched: the exception stays pending; run finally, then propagate
+    b.create<cf::BranchOp>(loc, hasFinally ? finallyStart : (savedTarget ? savedTarget : getExceptionExit(loc)));
+    if (hasFinally) {
+      b.setInsertionPointToEnd(finallyStart);
+      Value pending = b.create<LLVM::LoadOp>(loc, ptr(), excAddr);
+      b.create<LLVM::StoreOp>(loc, nullPtr(loc), excAddr);
+      exceptionTarget = savedTarget;
+      Value fy;
+      if (!region(tr.getFinally().front(), fy)) return false;
+      if (!ended()) {
+        Value now = b.create<LLVM::LoadOp>(loc, ptr(), excAddr);
+        Value threw = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, now, nullPtr(loc));
+        Value isPending = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, pending, nullPtr(loc));
+        Block *threwBlock = new Block(), *notThrew = new Block(), *pendingBlock = new Block(), *done = new Block();
+        fn.getBody().push_back(threwBlock);
+        fn.getBody().push_back(notThrew);
+        fn.getBody().push_back(pendingBlock);
+        fn.getBody().push_back(done);
+        b.create<cf::CondBranchOp>(loc, threw, threwBlock, ValueRange{}, notThrew, ValueRange{});
+        b.setInsertionPointToEnd(threwBlock);
+        b.create<cf::BranchOp>(loc, savedTarget ? savedTarget : getExceptionExit(loc));
+        b.setInsertionPointToEnd(notThrew);
+        b.create<cf::CondBranchOp>(loc, isPending, pendingBlock, ValueRange{}, done, ValueRange{});
+        b.setInsertionPointToEnd(pendingBlock);
+        b.create<LLVM::StoreOp>(loc, pending, excAddr);
+        b.create<cf::BranchOp>(loc, savedTarget ? savedTarget : getExceptionExit(loc));
+        b.setInsertionPointToEnd(done);
+        b.create<cf::BranchOp>(loc, after);
+      }
+      exceptionTarget = savedTarget;
+    }
     b.setInsertionPointToEnd(after);
     if (after->hasNoPredecessors()) b.create<LLVM::UnreachableOp>(loc);
     if (resultSlot) map.map(tr.getResult(), load(resultSlot, rt, loc));
@@ -1217,7 +1261,6 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     StringRef n = call.getCallee();
     if (!coroutine || !coroHandle) return fail("a suspend call outside a coroutine: " + n);
     bool unitResult = unit(call.getResult().getType());
-    if (!unitResult && rt != ptr()) return fail("a suspend function with a result that is not a reference: " + n);
     FunctionType ct = callee.getFunctionType();
     if (ct.getNumInputs() != a.size() + 2) return fail("a call of " + n + " with its defaults");
     Value slot = entrySlot(ptr(), loc);
@@ -1333,8 +1376,9 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       return true;
     }
     if (a.size() == 2 && n.starts_with("kotlin.coroutines.resume(")) {
-      if (a[1].getType() != ptr()) return fail("a resume of a value that is not a reference: " + n);
-      b.create<func::CallOp>(loc, "__kir_cont_resume", TypeRange{}, ValueRange{a[0], a[1]});
+      Value x = coerce(a[1], ptr(), loc);
+      if (!x) return fail("a resume of a type not lowered: " + n);
+      b.create<func::CallOp>(loc, "__kir_cont_resume", TypeRange{}, ValueRange{a[0], x});
       return true;
     }
     // `x!!`: the null check, and the value
