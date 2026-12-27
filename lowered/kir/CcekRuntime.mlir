@@ -523,6 +523,135 @@ func.func private @__kir_str_trim(%s: !llvm.ptr) -> !llvm.ptr attributes {llvm.p
   return %r : !llvm.ptr
 }
 
+// StringBuilder: [i32 class id 0x40000040][i32 length at 4][i32 capacity at 8][4 bytes][ptr data at 16].
+func.func private @__kir_sb_new() -> !llvm.ptr {
+  %c24 = arith.constant 24 : i64
+  %c64 = arith.constant 64 : i64
+  %sb = func.call @malloc(%c24) : (i64) -> !llvm.ptr
+  %id = arith.constant 1073741888 : i32
+  llvm.store %id, %sb : i32, !llvm.ptr
+  %z = arith.constant 0 : i32
+  %lp = llvm.getelementptr %sb[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %z, %lp : i32, !llvm.ptr
+  %cap = arith.constant 64 : i32
+  %cp = llvm.getelementptr %sb[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %cap, %cp : i32, !llvm.ptr
+  %data = func.call @malloc(%c64) : (i64) -> !llvm.ptr
+  %dp = llvm.getelementptr %sb[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %data, %dp : !llvm.ptr, !llvm.ptr
+  return %sb : !llvm.ptr
+}
+
+// grows the buffer until length + extra fits
+func.func private @__kir_sb_ensure(%sb: !llvm.ptr, %extra: i32) {
+  %lenp = llvm.getelementptr %sb[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len = llvm.load %lenp : !llvm.ptr -> i32
+  %need = arith.addi %len, %extra : i32
+  %capp = llvm.getelementptr %sb[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %cap = llvm.load %capp : !llvm.ptr -> i32
+  %fits = arith.cmpi sle, %need, %cap : i32
+  cf.cond_br %fits, ^bb_done, ^bb_grow
+^bb_grow:
+  cf.br ^bb1(%cap : i32)
+^bb1(%c: i32):
+  %enough = arith.cmpi sge, %c, %need : i32
+  cf.cond_br %enough, ^bb2(%c : i32), ^bb3
+^bb3:
+  %two = arith.constant 2 : i32
+  %c2 = arith.muli %c, %two : i32
+  cf.br ^bb1(%c2 : i32)
+^bb2(%cap2: i32):
+  %cap64 = arith.extsi %cap2 : i32 to i64
+  %newdata = func.call @malloc(%cap64) : (i64) -> !llvm.ptr
+  %oldp = llvm.getelementptr %sb[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %olddata = llvm.load %oldp : !llvm.ptr -> !llvm.ptr
+  %len64 = arith.extsi %len : i32 to i64
+  %end = func.call @__kir_copy(%newdata, %olddata, %len64) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  llvm.store %newdata, %oldp : !llvm.ptr, !llvm.ptr
+  llvm.store %cap2, %capp : i32, !llvm.ptr
+  cf.br ^bb_done
+^bb_done:
+  return
+}
+
+func.func private @__kir_sb_append_bytes(%sb: !llvm.ptr, %src: !llvm.ptr, %n: i32) -> !llvm.ptr {
+  func.call @__kir_sb_ensure(%sb, %n) : (!llvm.ptr, i32) -> ()
+  %lenp = llvm.getelementptr %sb[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len = llvm.load %lenp : !llvm.ptr -> i32
+  %dpp = llvm.getelementptr %sb[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %data = llvm.load %dpp : !llvm.ptr -> !llvm.ptr
+  %len64 = arith.extsi %len : i32 to i64
+  %dst = llvm.getelementptr %data[%len64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %n64 = arith.extsi %n : i32 to i64
+  %end = func.call @__kir_copy(%dst, %src, %n64) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  %newlen = arith.addi %len, %n : i32
+  llvm.store %newlen, %lenp : i32, !llvm.ptr
+  return %sb : !llvm.ptr
+}
+
+func.func private @__kir_sb_append_str(%sb: !llvm.ptr, %s: !llvm.ptr) -> !llvm.ptr {
+  %n = func.call @__kir_str_len(%s) : (!llvm.ptr) -> i32
+  %src = llvm.getelementptr %s[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %r = func.call @__kir_sb_append_bytes(%sb, %src, %n) : (!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
+  return %r : !llvm.ptr
+}
+
+func.func private @__kir_sb_append_int(%sb: !llvm.ptr, %x: i32) -> !llvm.ptr {
+  %s = func.call @__kir_int_to_str(%x) : (i32) -> !llvm.ptr
+  %r = func.call @__kir_sb_append_str(%sb, %s) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+  return %r : !llvm.ptr
+}
+
+func.func private @__kir_sb_append_long(%sb: !llvm.ptr, %x: i64) -> !llvm.ptr {
+  %s = func.call @__kir_long_to_str(%x) : (i64) -> !llvm.ptr
+  %r = func.call @__kir_sb_append_str(%sb, %s) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+  return %r : !llvm.ptr
+}
+
+func.func private @__kir_sb_append_bool(%sb: !llvm.ptr, %x: i1) -> !llvm.ptr {
+  %s = func.call @__kir_bool_to_str(%x) : (i1) -> !llvm.ptr
+  %r = func.call @__kir_sb_append_str(%sb, %s) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+  return %r : !llvm.ptr
+}
+
+func.func private @__kir_sb_append_char(%sb: !llvm.ptr, %x: i16) -> !llvm.ptr {
+  %c1 = arith.constant 1 : i64
+  %c1x = arith.constant 1 : i32
+  %slot = llvm.alloca %c1 x i8 : (i64) -> !llvm.ptr
+  %c = arith.trunci %x : i16 to i8
+  llvm.store %c, %slot : i8, !llvm.ptr
+  %r = func.call @__kir_sb_append_bytes(%sb, %slot, %c1x) : (!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
+  return %r : !llvm.ptr
+}
+
+func.func private @__kir_sb_to_string(%sb: !llvm.ptr) -> !llvm.ptr {
+  %lenp = llvm.getelementptr %sb[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len = llvm.load %lenp : !llvm.ptr -> i32
+  %len64 = arith.extui %len : i32 to i64
+  %c8 = arith.constant 8 : i64
+  %c1 = arith.constant 1 : i64
+  %plus1 = arith.addi %len64, %c1 : i64
+  %total = arith.addi %plus1, %c8 : i64
+  %out = func.call @malloc(%total) : (i64) -> !llvm.ptr
+  %id = arith.constant 1073741856 : i32
+  llvm.store %id, %out : i32, !llvm.ptr
+  %newlenp = llvm.getelementptr %out[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %len, %newlenp : i32, !llvm.ptr
+  %dst = llvm.getelementptr %out[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %dpp = llvm.getelementptr %sb[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %data = llvm.load %dpp : !llvm.ptr -> !llvm.ptr
+  %end = func.call @__kir_copy(%dst, %data, %len64) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  %z = arith.constant 0 : i8
+  llvm.store %z, %end : i8, !llvm.ptr
+  return %out : !llvm.ptr
+}
+
+func.func private @__kir_sb_length(%sb: !llvm.ptr) -> i32 {
+  %lenp = llvm.getelementptr %sb[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len = llvm.load %lenp : !llvm.ptr -> i32
+  return %len : i32
+}
+
 // Arrays: [i32 class id 0x40000030][i32 length at byte 4][elements from byte 8, 8 bytes each], zero-filled.
 func.func private @__kir_new_array(%n: i32) -> !llvm.ptr attributes {llvm.passthrough = ["noinline", "optnone"]} {
   %c0 = arith.constant 0 : i64

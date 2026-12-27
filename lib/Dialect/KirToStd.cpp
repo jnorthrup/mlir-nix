@@ -1663,6 +1663,44 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       b.create<cf::BranchOp>(loc, exceptionTarget ? exceptionTarget : getExceptionExit(loc));
       return true;
     }
+    // StringBuilder: [i32 class id 0x40000040][i32 length at 4][i32 capacity at 8][4 bytes][ptr data at 16]
+    if (head == "java.lang.StringBuilder.<init>") {
+      if (a.empty() || (a.size() == 1 && a[0].getType().isInteger(32))) {
+        map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_sb_new", TypeRange{ptr()}, ValueRange{}).getResult(0));
+        return true;
+      }
+      if (a.size() == 1 && a[0].getType() == ptr()) {
+        Value sb = b.create<func::CallOp>(loc, "__kir_sb_new", TypeRange{ptr()}, ValueRange{}).getResult(0);
+        Value text = asString(a[0], call.getArgs()[0], loc);
+        if (!text) return fail("StringBuilder of a type not made text yet: " + n);
+        map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_sb_append_str", TypeRange{ptr()}, ValueRange{sb, text}).getResult(0));
+        return true;
+      }
+      return fail("StringBuilder of another shape: " + n);
+    }
+    if (head == "java.lang.StringBuilder.append" && a.size() == 2 && a[0].getType() == ptr()) {
+      Type t = a[1].getType();
+      Value res;
+      if (t == ptr()) {
+        Value text = asString(a[1], call.getArgs()[1], loc);
+        if (!text) return fail("StringBuilder.append of a type not made text yet: " + n);
+        res = b.create<func::CallOp>(loc, "__kir_sb_append_str", TypeRange{ptr()}, ValueRange{a[0], text}).getResult(0);
+      } else if (t.isInteger(32)) res = b.create<func::CallOp>(loc, "__kir_sb_append_int", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0);
+      else if (t.isInteger(64)) res = b.create<func::CallOp>(loc, "__kir_sb_append_long", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0);
+      else if (t.isInteger(1)) res = b.create<func::CallOp>(loc, "__kir_sb_append_bool", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0);
+      else if (t.isInteger(16)) res = b.create<func::CallOp>(loc, "__kir_sb_append_char", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0);
+      else return fail("StringBuilder.append of another type: " + n);
+      map.map(call.getResult(), res);
+      return true;
+    }
+    if (head == "java.lang.StringBuilder.toString" && a.size() == 1 && a[0].getType() == ptr()) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_sb_to_string", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
+    if (head == "java.lang.StringBuilder.<get-length>" && a.size() == 1 && a[0].getType() == ptr()) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_sb_length", TypeRange{b.getI32Type()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
     // Arrays: [i32 class id 0x40000030][i32 length at 4][elements from byte 8, 8 bytes each]
     if (head.starts_with("kotlin.") && head.ends_with("Array.<init>") && a.size() == 1 && a[0].getType().isInteger(32)) {
       map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_new_array", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
