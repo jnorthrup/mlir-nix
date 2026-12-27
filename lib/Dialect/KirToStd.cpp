@@ -15,6 +15,10 @@
 // from 16, 8 bytes each.  A reference type is !llvm.ptr.  A suspend function whose body has no suspension point is
 // lowered as a plain function: Kotlin returns its value directly when nothing suspends.
 //
+// A static field or property is an llvm.mlir.global named __kir_static_<name>.  The first read or write of a class's
+// static calls the class's guard (__kir_clinit_<class>), which runs its <clinit> once.  An enum instance keeps its
+// name at byte 8; `kir.vararg` allocates an array of its elements; `kotlin.enums.enumEntries` is the array itself.
+//
 // A suspend function that may suspend is lowered as an LLVM coroutine (llvm.coro.id, coro.begin, coro.save,
 // coro.suspend, coro.end; the frame is aligned_alloc'd and freed at completion).  Its completion is a trailing
 // !llvm.ptr argument and its result is !llvm.ptr: the value, or the address of @__kir_suspended.  A continuation is
@@ -67,6 +71,13 @@ struct ClassInfo {
 };
 using ClassTable    = llvm::StringMap<ClassInfo>;
 
+/// A static field or top-level property: its lowered type and the class initializer that runs before it is read.
+struct StaticInfo {
+  Type type;
+  std::string clinit;      // full kir name of the class's static initializer, or empty
+  std::string clinitGuard; // the guard function that runs it once
+};
+
 /// A valid MLIR bare identifier for a Kotlin name: alphanumerics and '_', anything else '_'.
 static std::string ident(llvm::StringRef s) {
   std::string o;
@@ -74,6 +85,9 @@ static std::string ident(llvm::StringRef s) {
   if (o.empty() || llvm::isDigit(o[0])) o.insert(o.begin(), '_');
   return o;
 }
+
+/// The symbol of a static field or property in the lowered module.
+static std::string staticSymbol(llvm::StringRef name) { return "__kir_static_" + ident(name); }
 
 /// One kir.func's body into one func.func: the builder walks kir's regions in order, each region's ops into the current
 /// block, a when's branches and a while's condition and body into blocks of their own.
@@ -106,6 +120,10 @@ struct Lowering {
   bool *anyCoroutine = nullptr;
   /// the kir functions lowered as LLVM coroutines, by full kir name
   const llvm::StringSet<> *coroutines = nullptr;
+  /// the module's statics by the name kir gives them ("demo.Mode.FAST", "demo.counter")
+  const llvm::StringMap<StaticInfo> *statics = nullptr;
+  /// the static-initializer guard of each class that has one, by class name
+  const llvm::StringMap<std::string> *clinitGuards = nullptr;
   /// this function is lowered as an LLVM coroutine: its completion is the last argument, its result is !llvm.ptr
   bool coroutine = false;
   /// the completion argument of a coroutine (a !llvm.ptr)
@@ -495,6 +513,20 @@ struct Lowering {
     return true;
   }
 
+  /// Resolve a static by the name kir gives it, running its class's initializer guard first when it has one.
+  bool staticOf(Location loc, StringRef name, const StaticInfo *&info) {
+    info = nullptr;
+    if (!statics) return fail("a static outside the module's: " + name);
+    auto it = statics->find(name);
+    if (it == statics->end()) return fail("a static of no class of the module: " + name);
+    if (!it->second.clinit.empty()) {
+      if (!callees || !callees->contains(it->second.clinit)) return fail("a static whose class initializer stays kir: " + name);
+      b.create<func::CallOp>(loc, it->second.clinitGuard, TypeRange{}, ValueRange{});
+    }
+    info = &it->second;
+    return true;
+  }
+
   /// A region's ops; what its kir.yield gives (null for none, or a Unit).
   bool region(Region &r, Value &yielded) {
     yielded = {};
@@ -629,6 +661,7 @@ struct Lowering {
     ll.callees = callees; ll.classes = classes; ll.module = module; ll.objectsWanted = objectsWanted;
     ll.stringCounter = stringCounter; ll.usedMalloc = usedMalloc; ll.anyCoroutine = anyCoroutine;
     ll.coroutines = coroutines; ll.blockCounter = blockCounter;
+    ll.statics = statics; ll.clinitGuards = clinitGuards;
     ll.lambdas = lambdas; ll.nextClassId = nextClassId; ll.lambdaCounter = lambdaCounter; ll.dispatchCounter = dispatchCounter;
     for (auto [i, cap] : llvm::enumerate(caps)) {
       Type t = capVals[i].getType();
@@ -709,6 +742,37 @@ struct Lowering {
       if (!v(r.getValues()[0])) return fail("a return of no core value");
       b.create<func::ReturnOp>(loc, v(r.getValues()[0])); return true;
     }
+    if (auto g = dyn_cast<kir::GetStaticOp>(op)) {
+      const StaticInfo *info = nullptr;
+      if (!staticOf(loc, g.getField(), info)) return false;
+      Value addr = b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), staticSymbol(g.getField())));
+      map.map(g.getResult(), b.create<LLVM::LoadOp>(loc, info->type, addr));
+      return true;
+    }
+    if (auto s = dyn_cast<kir::SetStaticOp>(op)) {
+      const StaticInfo *info = nullptr;
+      if (!staticOf(loc, s.getField(), info)) return false;
+      Value x = v(s.getValue());
+      if (!x) return fail("a static write of a value outside the core");
+      Value addr = b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), staticSymbol(s.getField())));
+      b.create<LLVM::StoreOp>(loc, x, addr);
+      return true;
+    }
+    // an array of the elements, 8 bytes each (the array type is a reference)
+    if (auto va = dyn_cast<kir::VarargOp>(op)) {
+      SmallVector<Value> els;
+      for (Value x : va.getElements()) { if (!v(x)) return fail("a vararg of a value outside the core"); els.push_back(v(x)); }
+      if (els.empty()) return fail("a vararg of no elements");
+      if (usedMalloc) *usedMalloc = true;
+      Value bytes = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(8 * els.size()));
+      Value buf = b.create<func::CallOp>(loc, "malloc", TypeRange{ptr()}, ValueRange{bytes}).getResult(0);
+      for (auto [i, x] : llvm::enumerate(els)) {
+        Value at = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), buf, ArrayRef<LLVM::GEPArg>{8 * int(i)});
+        b.create<LLVM::StoreOp>(loc, x, at);
+      }
+      map.map(va.getResult(), buf);
+      return true;
+    }
     if (auto t = dyn_cast<kir::TypeOp>(op)) {
       Value x = v(t.getOperand());
       if (!x) return fail("a type_op on a value outside the core");
@@ -739,6 +803,11 @@ struct Lowering {
       // the empty context is the null pointer
       if (name == "kotlin.coroutines.EmptyCoroutineContext") { map.map(o.getResult(), Value(b.create<LLVM::ZeroOp>(loc, ptr()))); return true; }
       if (!classes || !classes->count(name)) return fail("an object of a class not in the module: " + name);
+      if (clinitGuards) if (auto g = clinitGuards->find(name); g != clinitGuards->end()) {
+        std::string full = (name + ".<clinit>()").str();
+        if (!callees || !callees->contains(full)) return fail("an object whose class initializer stays kir: " + name);
+        b.create<func::CallOp>(loc, g->second, TypeRange{}, ValueRange{});
+      }
       objectsWanted->insert(name);
       Value r = b.create<func::CallOp>(loc, "__kir_object_" + ident(name), TypeRange{ptr()}, ValueRange{}).getResult(0);
       map.map(o.getResult(), r); return true;
@@ -863,6 +932,17 @@ struct Lowering {
       return true;
     }
     if (n == "kotlin.Any.<init>()") return true;
+    // an enum's base constructor: its name at byte 8 (where an Element keeps its Key)
+    if (head == "kotlin.Enum.<init>" && a.size() == 3 && a[0].getType() == ptr()) {
+      Value np = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), a[0], ArrayRef<LLVM::GEPArg>{8});
+      b.create<LLVM::StoreOp>(loc, a[1], np);
+      return true;
+    }
+    // enumEntries(array): the array itself (values() and entries() are not lowered yet)
+    if (head == "kotlin.enums.enumEntries" && a.size() == 1) {
+      map.map(call.getResult(), a[0]);
+      return true;
+    }
     // a constructor of a class of the module: with the receiver first it is a call on an instance (super/this); without
     // it, it makes an instance
     if (head.ends_with(".<init>") && classes) {
@@ -1175,6 +1255,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     // every kir.func, those inside kir.class too
     SmallVector<kir::FuncOp> fns;
     m.walk([&](kir::FuncOp f) { fns.push_back(f); });
+    Lowering lw(cx, func::FuncOp{});
     // which suspend functions are coroutines: one that calls suspendCoroutine, or calls a coroutine (fixed point).
     // A lambda's body does not count for the function around it; a startCoroutine block is decided at its call.
     llvm::StringSet<> coroutines;
@@ -1188,11 +1269,57 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         if (Lowering::maySuspendIn(k, &coroutines, /*lambdas=*/false)) { coroutines.insert(k.getSymName()); changed = true; }
       }
     }
+    // the classes' static initializers, by the class they initialize
+    llvm::StringMap<std::string> clinitOf;
+    for (kir::FuncOp k : fns)
+      if (k->hasAttr("static_init")) {
+        StringRef full = k.getSymName();
+        clinitOf[full.substr(0, full.find('(')).rsplit('.').first] = full.str();
+      }
+    llvm::StringMap<std::string> clinitGuards;
+    for (auto &e : clinitOf) clinitGuards[e.first()] = "__kir_clinit_" + ident(e.first());
+    // the module's statics: each class's static fields and each top-level property (kir.static)
+    llvm::StringMap<StaticInfo> statics;
+    auto staticInfo = [&](StringRef owner) -> StaticInfo {
+      auto c = clinitOf.find(owner);
+      return c == clinitOf.end() ? StaticInfo{} : StaticInfo{Type{}, c->second, clinitGuards[owner]};
+    };
+    m.walk([&](kir::ClassOp c) {
+      for (kir::FieldOp f : c.getBody().front().getOps<kir::FieldOp>()) {
+        if (!f.getIsStatic()) continue;
+        Type t = lw.ty(f.getType());
+        if (!t) continue;
+        StaticInfo info = staticInfo(c.getSymName());
+        info.type = t;
+        statics[c.getSymName().str() + "." + f.getName().str()] = std::move(info);
+      }
+    });
+    for (Operation &op : m.getBody()->getOperations()) {
+      auto s = dyn_cast<kir::StaticOp>(op);
+      if (!s) continue;
+      Type t = lw.ty(s.getType());
+      if (!t) continue;
+      std::string owner = s.getFacade().str();
+      std::replace(owner.begin(), owner.end(), '/', '.');
+      StaticInfo info = staticInfo(owner);
+      info.type = t;
+      statics[s.getName().str()] = std::move(info);
+    }
+    // one llvm.mlir.global per static, zeroed
+    for (auto &e : statics) {
+      OpBuilder ob(cx);
+      ob.setInsertionPointToStart(m.getBody());
+      Type t = e.second.type;
+      Attribute init;
+      if (auto it = dyn_cast<IntegerType>(t)) init = ob.getIntegerAttr(it, 0);
+      else if (auto ft = dyn_cast<FloatType>(t)) init = ob.getFloatAttr(ft, 0.0);
+      else if (isa<LLVM::LLVMPointerType>(t)) init = LLVM::ZeroAttr::get(cx);
+      LLVM::GlobalOp::create(ob, m.getLoc(), t, /*isConstant=*/false, LLVM::Linkage::Internal, staticSymbol(e.first()), init);
+    }
     llvm::StringMap<std::string> why; // the functions that stay kir, and why
     llvm::StringMap<std::string> sym; // the candidates' func.func names
     llvm::StringMap<unsigned> taken;
     SmallVector<kir::FuncOp> live;
-    Lowering lw(cx, func::FuncOp{});
     for (kir::FuncOp k : fns) {
       if (k.getBody().front().empty()) continue;
       StringRef full = k.getSymName();
@@ -1266,6 +1393,8 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         l.anyCoroutine = &anyCoroutine;
         l.coroutines = &coroutines;
         l.blockCounter = &blockCounter;
+        l.statics = &statics;
+        l.clinitGuards = &clinitGuards;
         l.lambdas = &lambdas;
         l.nextClassId = &nextClassId;
         l.lambdaCounter = &lambdaCounter;
@@ -1327,6 +1456,34 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
       ob.setInsertionPointToStart(m.getBody());
       LLVM::GlobalOp::create(ob, m.getLoc(), LLVM::LLVMArrayType::get(ob.getI8Type(), 1), /*isConstant=*/true,
                               LLVM::Linkage::Internal, "__kir_suspended", ob.getStringAttr(StringRef("\0", 1)));
+    }
+    // a class's static initializer, run once: the guard that the first read or write of its statics calls
+    for (auto &e : clinitOf) {
+      auto it = out.find(e.second);
+      if (it == out.end()) continue; // the initializer stays kir: the statics of this class stay kir too
+      std::string guard = "__kir_clinit_" + ident(e.first());
+      std::string slotName = "__kir_clinit_done_" + ident(e.first());
+      OpBuilder ob(cx);
+      ob.setInsertionPointToStart(m.getBody());
+      Location loc = m.getLoc();
+      auto slot = LLVM::GlobalOp::create(ob, loc, ob.getI8Type(), /*isConstant=*/false, LLVM::Linkage::Internal, slotName, ob.getI8IntegerAttr(0));
+      auto guardFn = func::FuncOp::create(ob, loc, guard, FunctionType::get(cx, {}, {}));
+      Block *entry = guardFn.addEntryBlock(), *init = new Block(), *done = new Block();
+      guardFn.getBody().push_back(init);
+      guardFn.getBody().push_back(done);
+      OpBuilder hb = OpBuilder::atBlockBegin(entry);
+      Value slotAddr = hb.create<LLVM::AddressOfOp>(loc, slot);
+      Value v = hb.create<LLVM::LoadOp>(loc, hb.getI8Type(), slotAddr);
+      Value zero = hb.create<arith::ConstantOp>(loc, hb.getI8IntegerAttr(0));
+      Value isZero = hb.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, v, zero);
+      hb.create<cf::CondBranchOp>(loc, isZero, init, ValueRange{}, done, ValueRange{});
+      hb.setInsertionPointToEnd(init);
+      Value one = hb.create<arith::ConstantOp>(loc, hb.getI8IntegerAttr(1));
+      hb.create<LLVM::StoreOp>(loc, one, slotAddr);
+      hb.create<func::CallOp>(loc, it->second, ValueRange{});
+      hb.create<cf::BranchOp>(loc, done);
+      hb.setInsertionPointToEnd(done);
+      hb.create<func::ReturnOp>(loc);
     }
     // a singleton object's instance: its slot, a global pointer, is made on first use; its no-argument constructor runs
     // once, then

@@ -295,7 +295,11 @@ Steps:
      `kotlin.coroutines.startCoroutine` is lifted to its own coroutine function. A coroutine's
      CoroutineContext is a second trailing `!llvm.ptr` argument after its completion (a startCoroutine block's is
      its completion's `context`); inside a coroutine `kotlinx.coroutines.currentCoroutineContext()` answers that
-     argument, so the context and its Elements travel across a suspension point.
+     argument, so the context and its Elements travel across a suspension point. Static fields and top-level
+     properties are private llvm.mlir.globals named `__kir_static_<name>`; the first read or write of a class's
+     static calls its guard (`__kir_clinit_<class>`), which runs its `<clinit>` once. `kir.vararg` allocates an
+     array of its elements, `kotlin.enums.enumEntries` is that array, and `kotlin.Enum.<init>` keeps the enum's name
+     at byte 8.
    - Run: test/mlir/kir-ccek.mlir takes a Kotlin program as TrikeShed's kir plugin imports it (a class with a
      companion Key, an Element added to the context, a suspend function that finds it by Key, started by
      `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM.
@@ -303,8 +307,10 @@ Steps:
      continuation to a Gate, `main` resumes it, and the output `started`, `ring0`, `done` is the JVM's.
      test/mlir/kir-ccek-context.mlir suspends first and, after resuming, reads `currentCoroutineContext()`, the
      context it took from the completion's `context` (`EmptyCoroutineContext + Seat("ring0")`), finds the Seat by
-     Seat.Key and prints `ring0`, the JVM's output. The other kir tests are round trip, defer, cell escape, peephole,
-     suspend live, effects, invalid, and to-std for the core, an int and a call (13 tests).
+     Seat.Key and prints `ring0`, the JVM's output. test/mlir/kir-statics.mlir has an enum with a property, a
+     top-level var and a constant: its `<clinit>` runs once behind its guard, and the output `1`, `2`, `1`, `2`, `2`,
+     `7` is the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects,
+     invalid, and to-std for the core, an int and a call (14 tests).
    - Booted: `scripts/kir-boot.sh [aarch64|riscv64] [module]` lowers a kir test with the runtime
      (lowered/kir/CcekRuntime.mlir, CoroutineRuntime.mlir and MetalRuntime.mlir), converts to LLVM IR, links it
      freestanding with utils/mach's start.S, machine.mlir and runtime.mlir (malloc/free/putchar), boots it on
@@ -319,7 +325,7 @@ Steps:
      pointer first (class id at 0, captures from byte 16) and `FunctionN.invoke` dispatches on the closure's class
      id.  Run: test/mlir/kir-dispatch.mlir (Shape with Square and Rect, areaOf through the interface, 9 and 10) and
      test/mlir/kir-lambda.mlir (two `(Int) -> Int` lambdas, 42 and 42), both the JVM's answers.
-   - Not done: a type_op for a type the IR computes at run time; exceptions; static fields and enum entries; boxing
+   - Not done: a type_op for a type the IR computes at run time; exceptions; boxing
      (a suspend function's result must be a reference or Unit); `==` on two references other than strings compares
      identity (equals() is not dispatched on a class yet); a `Continuation.resumeWith` call on an arbitrary
      completion object (the startCoroutine completion's `resumeWith` is called directly, not through a virtual
