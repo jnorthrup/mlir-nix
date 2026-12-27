@@ -308,7 +308,7 @@ Steps:
      and `Boolean` are boxed on the way in and unboxed on the way out; `__kir_eq` compares two boxes of one kind by
      their values. Strings: `kir.string_concat` and `String.plus(Any?)` concatenate the parts as text (Int, Long,
      Boolean, String, an enum's name, or a box's text at run time), `String.<get-length>()` is the byte length and
-     `kotlin.text.isNotBlank` reads the ASCII whitespace.
+     `kotlin.text.isNotBlank` reads the ASCII whitespace. Also lowered: String `hashCode`, `isEmpty`, `isNotEmpty`, `startsWith`, `endsWith`, `contains`, `indexOf` (the `$default` forms with ignoreCase false), `substring` (one or two bounds), `get` (a Char) and `trim`; Int and Enum `hashCode`. test/mlir/kir-strings.mlir runs them: `true`, `true`, `true`, `false`, `world`, `hello`, `6`, `11`, `104`, `hello world`, `120`, the JVM's.
    - Exceptions: the pending exception is the module's `@__kir_exception` (null when none).
 Every lowered call is
      followed by a check; if one is pending, control goes to the catch block of the try it is in, or leaves the
@@ -340,7 +340,7 @@ A `finally` region runs after the body or a matching catch, and also when an exc
      `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
      `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (26 tests).
+     to-std for the core, an int and a call (27 tests).
      test/mlir/kir-finally.mlir runs the normal, caught and pending-exception paths of try/finally (the last one
      exits 1 with the uncaught IllegalArgumentException); test/mlir/kir-suspend-int.mlir returns an Int from a
      suspend function (boxed across the suspension, unboxed at the use), printing `14` as the JVM does.
@@ -378,7 +378,7 @@ A `finally` region runs after the body or a matching catch, and also when an exc
      `@__kir_empty_cstr`) and on a concatenated String.
    - Not done: a type_op for a type the IR computes at run time; boxing of Float, Double, Short, Byte and Char;
      `resumeWith` through a virtual interface (the startCoroutine completion's `resumeWith` is called directly);
-     String operations beyond concatenation, byte length, isNotBlank, `toString()`, printing and equality; and
+     String operations beyond those lowered (no ignoreCase, no regex, no split, no StringBuilder); and
      suspension across threads (single-threaded synchronous resume only).
    - External kernel functions: a call to a function of the runtime by its last name is lowered to `func.call @name`
      and declared by the pass when the module does not already define it. The known names are `await`, `machine_start`,

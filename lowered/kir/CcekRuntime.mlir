@@ -305,6 +305,224 @@ func.func @__kir_uncaught() {
   return
 }
 
+// String operations over the window: the JVM's String.hashCode, isEmpty, startsWith, endsWith, contains, indexOf,
+// substring and charAt, and trim over the ASCII whitespace.
+func.func private @__kir_is_ws(%c: i8) -> i1 {
+  %space = arith.constant 32 : i8
+  %isSpace = arith.cmpi eq, %c, %space : i8
+  %lo = arith.constant 9 : i8
+  %hi = arith.constant 13 : i8
+  %ge = arith.cmpi sge, %c, %lo : i8
+  %le = arith.cmpi sle, %c, %hi : i8
+  %ctl = arith.andi %ge, %le : i1
+  %ws = arith.ori %isSpace, %ctl : i1
+  return %ws : i1
+}
+
+func.func private @__kir_str_hash(%p: !llvm.ptr) -> i32 attributes {llvm.passthrough = ["noinline", "optnone"]} {
+  %lenp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len32 = llvm.load %lenp : !llvm.ptr -> i32
+  %len = arith.extui %len32 : i32 to i64
+  %text = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %z32 = arith.constant 0 : i32
+  cf.br ^bb1(%c0, %z32 : i64, i32)
+^bb1(%i: i64, %h: i32):
+  %more = arith.cmpi slt, %i, %len : i64
+  cf.cond_br %more, ^bb2, ^bb3(%h : i32)
+^bb2:
+  %cp = llvm.getelementptr %text[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %c8 = llvm.load %cp : !llvm.ptr -> i8
+  %c = arith.extui %c8 : i8 to i32
+  %c31 = arith.constant 31 : i32
+  %hm = arith.muli %h, %c31 : i32
+  %h1 = arith.addi %hm, %c : i32
+  %i1 = arith.addi %i, %c1 : i64
+  cf.br ^bb1(%i1, %h1 : i64, i32)
+^bb3(%r: i32):
+  return %r : i32
+}
+
+func.func private @__kir_str_is_empty(%p: !llvm.ptr) -> i1 {
+  %lenp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len32 = llvm.load %lenp : !llvm.ptr -> i32
+  %zero = arith.constant 0 : i32
+  %empty = arith.cmpi eq, %len32, %zero : i32
+  return %empty : i1
+}
+
+// the first m bytes at a and b are equal
+func.func private @__kir_bytes_eq(%a: !llvm.ptr, %b: !llvm.ptr, %m: i64) -> i1 attributes {llvm.passthrough = ["noinline", "optnone"]} {
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  cf.br ^bb1(%c0 : i64)
+^bb1(%i: i64):
+  %more = arith.cmpi slt, %i, %m : i64
+  cf.cond_br %more, ^bb2, ^bb5
+^bb2:
+  %ap = llvm.getelementptr %a[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %bp = llvm.getelementptr %b[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %ca = llvm.load %ap : !llvm.ptr -> i8
+  %cb = llvm.load %bp : !llvm.ptr -> i8
+  %neq = arith.cmpi ne, %ca, %cb : i8
+  cf.cond_br %neq, ^bb4, ^bb3
+^bb3:
+  %i1 = arith.addi %i, %c1 : i64
+  cf.br ^bb1(%i1 : i64)
+^bb4:
+  %false = arith.constant false
+  return %false : i1
+^bb5:
+  %true = arith.constant true
+  return %true : i1
+}
+
+func.func private @__kir_str_starts_with(%s: !llvm.ptr, %prefix: !llvm.ptr) -> i1 {
+  %sn = func.call @__kir_str_len_bytes(%s) : (!llvm.ptr) -> i64
+  %pn = func.call @__kir_str_len_bytes(%prefix) : (!llvm.ptr) -> i64
+  %fits = arith.cmpi sle, %pn, %sn : i64
+  cf.cond_br %fits, ^bb1, ^bb2
+^bb1:
+  %st = llvm.getelementptr %s[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %pt = llvm.getelementptr %prefix[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %ok = func.call @__kir_bytes_eq(%st, %pt, %pn) : (!llvm.ptr, !llvm.ptr, i64) -> i1
+  return %ok : i1
+^bb2:
+  %false = arith.constant false
+  return %false : i1
+}
+
+func.func private @__kir_str_ends_with(%s: !llvm.ptr, %suffix: !llvm.ptr) -> i1 {
+  %sn = func.call @__kir_str_len_bytes(%s) : (!llvm.ptr) -> i64
+  %pn = func.call @__kir_str_len_bytes(%suffix) : (!llvm.ptr) -> i64
+  %fits = arith.cmpi sle, %pn, %sn : i64
+  cf.cond_br %fits, ^bb1, ^bb2
+^bb1:
+  %at = arith.subi %sn, %pn : i64
+  %st = llvm.getelementptr %s[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %sf = llvm.getelementptr %st[%at] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %pt = llvm.getelementptr %suffix[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %ok = func.call @__kir_bytes_eq(%sf, %pt, %pn) : (!llvm.ptr, !llvm.ptr, i64) -> i1
+  return %ok : i1
+^bb2:
+  %false = arith.constant false
+  return %false : i1
+}
+
+// indexOf(sub, start): the first index >= start of sub in s, or -1 (ignoring ignoreCase; see KirToStd.cpp)
+func.func private @__kir_str_index_of(%s: !llvm.ptr, %sub: !llvm.ptr, %start: i32) -> i32 attributes {llvm.passthrough = ["noinline", "optnone"]} {
+  %sn = func.call @__kir_str_len_bytes(%s) : (!llvm.ptr) -> i64
+  %mn = func.call @__kir_str_len_bytes(%sub) : (!llvm.ptr) -> i64
+  %st0 = arith.extsi %start : i32 to i64
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  %st = arith.maxsi %st0, %c0 : i64
+  %stext = llvm.getelementptr %s[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %subtext = llvm.getelementptr %sub[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  cf.br ^bb1(%st : i64)
+^bb1(%i: i64):
+  %end = arith.addi %i, %mn : i64
+  %fits = arith.cmpi sle, %end, %sn : i64
+  cf.cond_br %fits, ^bb2, ^bb4
+^bb2:
+  %at = llvm.getelementptr %stext[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %ok = func.call @__kir_bytes_eq(%at, %subtext, %mn) : (!llvm.ptr, !llvm.ptr, i64) -> i1
+  cf.cond_br %ok, ^bb3(%i : i64), ^bb5
+^bb5:
+  %i1 = arith.addi %i, %c1 : i64
+  cf.br ^bb1(%i1 : i64)
+^bb3(%found: i64):
+  %r = arith.trunci %found : i64 to i32
+  return %r : i32
+^bb4:
+  %minus = arith.constant -1 : i32
+  return %minus : i32
+}
+
+func.func private @__kir_str_contains(%s: !llvm.ptr, %sub: !llvm.ptr) -> i1 {
+  %zero = arith.constant 0 : i32
+  %at = func.call @__kir_str_index_of(%s, %sub, %zero) : (!llvm.ptr, !llvm.ptr, i32) -> i32
+  %found = arith.cmpi sge, %at, %zero : i32
+  return %found : i1
+}
+
+func.func private @__kir_str_substring(%s: !llvm.ptr, %from: i32, %to: i32) -> !llvm.ptr {
+  %f = arith.extsi %from : i32 to i64
+  %t = arith.extsi %to : i32 to i64
+  %len = arith.subi %t, %f : i64
+  %c1 = arith.constant 1 : i64
+  %c8 = arith.constant 8 : i64
+  %withNul = arith.addi %len, %c1 : i64
+  %total = arith.addi %withNul, %c8 : i64
+  %buf = func.call @malloc(%total) : (i64) -> !llvm.ptr
+  %id = arith.constant 1073741856 : i32
+  llvm.store %id, %buf : i32, !llvm.ptr
+  %len32 = arith.trunci %len : i64 to i32
+  %lenp = llvm.getelementptr %buf[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %len32, %lenp : i32, !llvm.ptr
+  %dst = llvm.getelementptr %buf[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %stext = llvm.getelementptr %s[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %src = llvm.getelementptr %stext[%f] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %end = func.call @__kir_copy(%dst, %src, %len) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  %z = arith.constant 0 : i8
+  llvm.store %z, %end : i8, !llvm.ptr
+  return %buf : !llvm.ptr
+}
+
+func.func private @__kir_str_char_at(%s: !llvm.ptr, %i: i32) -> i16 {
+  %stext = llvm.getelementptr %s[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %idx = arith.extsi %i : i32 to i64
+  %at = llvm.getelementptr %stext[%idx] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %c = llvm.load %at : !llvm.ptr -> i8
+  %w = arith.extui %c : i8 to i16
+  return %w : i16
+}
+
+func.func private @__kir_str_trim(%s: !llvm.ptr) -> !llvm.ptr attributes {llvm.passthrough = ["noinline", "optnone"]} {
+  %len = func.call @__kir_str_len_bytes(%s) : (!llvm.ptr) -> i64
+  %text = llvm.getelementptr %s[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  cf.br ^bb1(%c0 : i64)
+^bb1(%i: i64):
+  %lt = arith.cmpi slt, %i, %len : i64
+  cf.cond_br %lt, ^bb2, ^bb3(%i : i64)
+^bb2:
+  %cp = llvm.getelementptr %text[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %c = llvm.load %cp : !llvm.ptr -> i8
+  %ws = func.call @__kir_is_ws(%c) : (i8) -> i1
+  cf.cond_br %ws, ^bb4, ^bb3(%i : i64)
+^bb4:
+  %i1 = arith.addi %i, %c1 : i64
+  cf.br ^bb1(%i1 : i64)
+^bb3(%lo: i64):
+  cf.br ^bb5(%len : i64)
+^bb5(%j: i64):
+  %gt = arith.cmpi sgt, %j, %lo : i64
+  cf.cond_br %gt, ^bb6, ^bb7(%j, %lo : i64, i64)
+^bb6:
+  %jm1 = arith.subi %j, %c1 : i64
+  %cp2 = llvm.getelementptr %text[%jm1] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %c2 = llvm.load %cp2 : !llvm.ptr -> i8
+  %ws2 = func.call @__kir_is_ws(%c2) : (i8) -> i1
+  cf.cond_br %ws2, ^bb8(%jm1 : i64), ^bb7(%j, %lo : i64, i64)
+^bb8(%j1: i64):
+  cf.br ^bb5(%j1 : i64)
+^bb7(%hi: i64, %lo2: i64):
+  %atStart = arith.cmpi eq, %lo2, %c0 : i64
+  %atEnd = arith.cmpi eq, %hi, %len : i64
+  %same = arith.andi %atStart, %atEnd : i1
+  cf.cond_br %same, ^bbret(%s : !llvm.ptr), ^bbcopy
+^bbcopy:
+  %lo32 = arith.trunci %lo2 : i64 to i32
+  %hi32 = arith.trunci %hi : i64 to i32
+  %new = func.call @__kir_str_substring(%s, %lo32, %hi32) : (!llvm.ptr, i32, i32) -> !llvm.ptr
+  cf.br ^bbret(%new : !llvm.ptr)
+^bbret(%r: !llvm.ptr):
+  return %r : !llvm.ptr
+}
+
 // Boxes: [i32 class id][4 bytes][8 bytes][value at 16].  Ids 0x40000001 Int, 0x40000002 Long, 0x40000003 Boolean.
 llvm.mlir.global internal constant @__kir_true("\20\00\00\40\04\00\00\00true\00") : !llvm.array<13 x i8>
 llvm.mlir.global internal constant @__kir_false("\20\00\00\40\05\00\00\00false\00") : !llvm.array<14 x i8>

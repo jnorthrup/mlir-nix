@@ -1491,6 +1491,75 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_not_blank", TypeRange{b.getI1Type()}, ValueRange{a[0]}).getResult(0));
       return true;
     }
+    // String operations: hashCode, isEmpty/isNotEmpty, startsWith, endsWith, contains, indexOf, substring, get, trim
+    if (head == "kotlin.String.hashCode" && a.size() == 1 && a[0].getType() == ptr()) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_hash", TypeRange{b.getI32Type()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
+    if (head == "kotlin.Int.hashCode" && a.size() == 1 && a[0].getType().isInteger(32)) { map.map(call.getResult(), a[0]); return true; }
+    if (head == "kotlin.Long.hashCode" && a.size() == 1 && a[0].getType().isInteger(64)) {
+      Value hi = b.create<arith::ShRUIOp>(loc, a[0], b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(32)));
+      Value x = b.create<arith::XOrIOp>(loc, a[0], hi);
+      map.map(call.getResult(), Value(b.create<arith::TruncIOp>(loc, b.getI32Type(), x)));
+      return true;
+    }
+    if (head == "kotlin.Enum.hashCode" && a.size() == 1 && a[0].getType() == ptr()) {
+      Value p = b.create<LLVM::PtrToIntOp>(loc, b.getI64Type(), a[0]);
+      map.map(call.getResult(), Value(b.create<arith::TruncIOp>(loc, b.getI32Type(), p)));
+      return true;
+    }
+    if (head == "kotlin.text.isEmpty" && a.size() == 1 && a[0].getType() == ptr()) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_is_empty", TypeRange{b.getI1Type()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
+    if (head == "kotlin.text.isNotEmpty" && a.size() == 1 && a[0].getType() == ptr()) {
+      Value e = b.create<func::CallOp>(loc, "__kir_str_is_empty", TypeRange{b.getI1Type()}, ValueRange{a[0]}).getResult(0);
+      map.map(call.getResult(), Value(b.create<arith::XOrIOp>(loc, e, b.create<arith::ConstantOp>(loc, b.getBoolAttr(true)))));
+      return true;
+    }
+    auto isFalseConst = [](Value x) {
+      auto c = x.getDefiningOp<arith::ConstantOp>();
+      return c && isa<BoolAttr>(c.getValue()) && !cast<BoolAttr>(c.getValue()).getValue();
+    };
+    if ((head == "kotlin.text.startsWith" || head == "kotlin.text.startsWith$default") && a.size() >= 2 && a[0].getType() == ptr() && a[1].getType() == ptr()) {
+      if (a.size() > 2 && !isFalseConst(a[2])) return fail("startsWith with ignoreCase not lowered: " + n);
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_starts_with", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0));
+      return true;
+    }
+    if ((head == "kotlin.text.endsWith" || head == "kotlin.text.endsWith$default") && a.size() >= 2 && a[0].getType() == ptr() && a[1].getType() == ptr()) {
+      if (a.size() > 2 && !isFalseConst(a[2])) return fail("endsWith with ignoreCase not lowered: " + n);
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_ends_with", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0));
+      return true;
+    }
+    if ((head == "kotlin.text.contains" || head == "kotlin.text.contains$default") && a.size() >= 2 && a[0].getType() == ptr() && a[1].getType() == ptr()) {
+      if (a.size() > 2 && !isFalseConst(a[2])) return fail("contains with ignoreCase not lowered: " + n);
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_contains", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0));
+      return true;
+    }
+    if ((head == "kotlin.text.indexOf" || head == "kotlin.text.indexOf$default") && a.size() >= 2 && a[0].getType() == ptr() && a[1].getType() == ptr()) {
+      Value start;
+      if (head == "kotlin.text.indexOf$default") {
+        if (a.size() < 6 || !a[2].getType().isInteger(32) || !isFalseConst(a[3])) return fail("indexOf of another shape: " + n);
+        start = a[2];
+      } else if (a.size() == 2) start = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(0));
+      else if (a.size() == 3 && a[2].getType().isInteger(32)) start = a[2];
+      else return fail("indexOf of another shape: " + n);
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_index_of", TypeRange{b.getI32Type()}, ValueRange{a[0], a[1], start}).getResult(0));
+      return true;
+    }
+    if (head == "kotlin.text.substring" && a.size() >= 2 && a.size() <= 3 && a[0].getType() == ptr() && a[1].getType().isInteger(32)) {
+      Value to = a.size() == 3 ? a[2] : b.create<func::CallOp>(loc, "__kir_str_len", TypeRange{b.getI32Type()}, ValueRange{a[0]}).getResult(0);
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_substring", TypeRange{ptr()}, ValueRange{a[0], a[1], to}).getResult(0));
+      return true;
+    }
+    if (head == "kotlin.String.get" && a.size() == 2 && a[0].getType() == ptr() && a[1].getType().isInteger(32)) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_char_at", TypeRange{b.getI16Type()}, ValueRange{a[0], a[1]}).getResult(0));
+      return true;
+    }
+    if (head == "kotlin.text.trim" && a.size() == 1 && a[0].getType() == ptr()) {
+      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_trim", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
+      return true;
+    }
     if (n == "kotlin.Any.<init>()") return true;
     // an enum's base constructor: its name at byte 8 (where an Element keeps its Key)
     if (head == "kotlin.Enum.<init>" && a.size() == 3 && a[0].getType() == ptr()) {
