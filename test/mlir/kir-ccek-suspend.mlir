@@ -31,17 +31,17 @@
 // CHECK: module attributes {kir.to_std = "9 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @ask(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
 // CHECK: llvm.intr.coro.id
-// CHECK: call @__kir_cont_new(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
-// CHECK: llvm.intr.coro.suspend
-// CHECK: llvm.intr.coro.end
+// CHECK-DAG: call @__kir_cont_new(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK-DAG: llvm.intr.coro.suspend
+// CHECK-DAG: llvm.intr.coro.end
 // CHECK-LABEL: func.func @main()
 // CHECK: call @__kir_block_0(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_cont_resume(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> ()
 // CHECK-LABEL: func.func @__kir_block_0(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
 // CHECK: llvm.intr.coro.id
-// CHECK: call @ask(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
-// CHECK: llvm.intr.coro.suspend
-// CHECK: llvm.intr.coro.end
+// CHECK-DAG: call @ask(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK-DAG: llvm.intr.coro.suspend
+// CHECK-DAG: llvm.intr.coro.end
 // OUT: started
 // OUT-NEXT: ring0
 // OUT-NEXT: done

@@ -7,9 +7,10 @@
 #     ARCH    aarch64 (default) or riscv64
 #     MODULE  a test/mlir file holding a `module {` with kir and its runtime calls (default test/mlir/kir-ccek-context.mlir)
 #
-# The module is put together with the kir runtime: lowered/kir/CcekRuntime.mlir, CoroutineRuntime.mlir and
-# MetalRuntime.mlir.  utils/mach/runtime.mlir gives malloc and free, utils/mach/<arch>/machine.mlir gives putchar and
-# the interrupt, utils/mach/<arch>/start.S is the image's first words.
+# The module is put together with the kir runtime: lowered/kir/CcekRuntime.mlir and, on the metal, MetalRuntime.mlir
+# (abort, exit); CoroutineRuntime.mlir only when the lowering used a coroutine (a module with no coroutine and
+# llvm.coro.resume fails LLVM's codegen).  utils/mach/runtime.mlir gives malloc and free, utils/mach/<arch>/machine.mlir
+# gives putchar and the interrupt, utils/mach/<arch>/start.S is the image's first words.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ARCH=${1:-aarch64}
@@ -32,26 +33,36 @@ LOWER="--ownership-based-buffer-deallocation --canonicalize --buffer-deallocatio
   --convert-arith-to-llvm --convert-index-to-llvm --convert-cf-to-llvm --convert-func-to-llvm=use-bare-ptr-memref-call-conv=1 \
   --reconcile-unrealized-casts"
 
-# the kir module with the kir runtime; CoroutineRuntime.mlir only when the lowering used a coroutine (a module with
-# no coroutine and llvm.coro.resume fails LLVM's codegen)
+# compose <metal|hosted> <coro|nocoro>: the module with its runtime
 compose() {
+  local metal=$1 coro=$2
   {
     echo 'module {'
-    cat "$ROOT/lowered/kir/CcekRuntime.mlir" "$ROOT/lowered/kir/MetalRuntime.mlir"
-    [ "${1:-}" = coro ] && cat "$ROOT/lowered/kir/CoroutineRuntime.mlir"
+    cat "$ROOT/lowered/kir/CcekRuntime.mlir"
+    [ "$metal" = metal ] && cat "$ROOT/lowered/kir/MetalRuntime.mlir"
+    [ "$coro" = coro ] && cat "$ROOT/lowered/kir/CoroutineRuntime.mlir"
     sed -n '/^module {$/,/^}$/p' "$MODULE" | sed '1d;$d'
     echo '}'
   }
 }
-compose > "$WORK/kir.mlir"
 
-# kir -> the shared dialects -> the llvm dialect -> LLVM IR
-$MLNIX_OPT "$WORK/kir.mlir" --kir-to-std="drop-kept=true" -o "$WORK/kernel.lowered.mlir"
-if grep -q '__kir_cont_' "$WORK/kernel.lowered.mlir"; then
-  compose coro > "$WORK/kir.mlir"
-  $MLNIX_OPT "$WORK/kir.mlir" --kir-to-std="drop-kept=true" -o "$WORK/kernel.lowered.mlir"
-fi
-$LLVM_BIN/mlir-opt "$WORK/kernel.lowered.mlir" --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts -o "$WORK/kernel.llvm.mlir"
+# lower <metal|hosted> <prefix>: kir -> the shared dialects, written to <prefix>.lowered.mlir
+lower() {
+  local metal=$1 prefix=$2
+  compose "$metal" nocoro > "$prefix.mlir"
+  $MLNIX_OPT "$prefix.mlir" --kir-to-std="drop-kept=true" -o "$prefix.lowered.mlir"
+  if grep -q '__kir_cont_' "$prefix.lowered.mlir"; then
+    compose "$metal" coro > "$prefix.mlir"
+    $MLNIX_OPT "$prefix.mlir" --kir-to-std="drop-kept=true" -o "$prefix.lowered.mlir"
+  fi
+}
+lower metal "$WORK/kernel"
+lower hosted "$WORK/hosted"
+
+# the shared dialects -> the llvm dialect -> LLVM IR
+for side in kernel hosted; do
+  $LLVM_BIN/mlir-opt "$WORK/$side.lowered.mlir" --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts -o "$WORK/$side.llvm.mlir"
+done
 $LLVM_BIN/mlir-translate --mlir-to-llvmir "$WORK/kernel.llvm.mlir" -o "$WORK/kernel.ll"
 $CC -c "$WORK/kernel.ll" -o "$WORK/kernel.o"
 
@@ -67,8 +78,12 @@ $CC -c "$MACH/$ARCH/start.S" -o "$WORK/start.o"
 $LLD -static -T "$MACH/$ARCH/kernel.ld" "$WORK/start.o" "$WORK/kernel.o" "$WORK/runtime.o" "$WORK/machine.o" -o "$WORK/kernel.elf"
 $LLVM_BIN/llvm-objcopy -O binary "$WORK/kernel.elf" "$WORK/kernel.img"
 
-# the same module run hosted
-$LLVM_BIN/mlir-runner -O2 "$WORK/kernel.llvm.mlir" -e main -entry-point-result=void > "$WORK/hosted.txt"
+# the same module run hosted, with the libc-based runtime (a module that ends in an uncaught exception exits 1, as the
+# JVM does: the code is reported, the output compared)
+set +e
+$LLVM_BIN/mlir-runner -O2 "$WORK/hosted.llvm.mlir" -e main -entry-point-result=void > "$WORK/hosted.txt"
+hosted=$?
+set -e
 
 # the boot; start.S turns the machine off when @main returns
 set +e
@@ -90,5 +105,5 @@ if [ ! -s "$WORK/booted.txt" ]; then
   echo "$ARCH: the boot printed nothing" >&2
   exit 1
 fi
-echo "$ARCH: booted = hosted: $(wc -l < "$WORK/booted.txt" | tr -d ' ') lines"
+echo "$ARCH: booted = hosted: $(wc -l < "$WORK/booted.txt" | tr -d ' ') lines, hosted exit $hosted"
 cat "$WORK/booted.txt"

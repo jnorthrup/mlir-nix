@@ -25,18 +25,18 @@
 //
 // CHECK: module attributes {kir.to_std = "8 written, 2 kept as kir"}
 // CHECK-LABEL: func.func @main()
-// CHECK: call @__kir_print_int(%c42_i32) : (i32) -> ()
-// CHECK: call @__kir_box_int(%c7_i32) : (i32) -> !llvm.ptr
+// CHECK: call @__kir_print_int(%{{.*}}) : (i32) -> ()
+// CHECK: call @__kir_box_int(%{{.*}}) : (i32) -> !llvm.ptr
 // CHECK: call @Box__init_(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> ()
 // CHECK: call @Box__get_value_(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_unbox_int(%{{.*}}) : (!llvm.ptr) -> i32
 // CHECK: call @__kir_print_any(%{{.*}}) : (!llvm.ptr) -> ()
-// CHECK: call @__kir_int_to_str(%c1_i32) : (i32) -> !llvm.ptr
+// CHECK: call @__kir_int_to_str(%{{.*}}) : (i32) -> !llvm.ptr
 // CHECK: call @__kir_str_concat(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_clinit_demo_Mode() : () -> ()
 // CHECK: call @__kir_enum_name(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_str_concat(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_int_to_str(%c3_i32) : (i32) -> !llvm.ptr
+// CHECK: call @__kir_int_to_str(%{{.*}}) : (i32) -> !llvm.ptr
 // CHECK: call @__kir_to_str(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // OUT: 42
 // OUT-NEXT: 7

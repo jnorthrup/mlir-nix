@@ -165,6 +165,102 @@ func.func private @__kir_ctx_minus(%ctx: !llvm.ptr, %key: !llvm.ptr) -> !llvm.pt
   return %result : !llvm.ptr
 }
 
+// Exceptions: an object of class id 0x40000010 with its class name at byte 8 and its message at byte 16.  The pending
+// exception is the module's @__kir_exception (null when none: see KirToStd.cpp).  __kir_exception_is matches a catch
+// type: the class name, or the catch-all names of Throwable, Exception and RuntimeException.
+llvm.mlir.global internal @__kir_exception() : !llvm.ptr
+llvm.mlir.global internal constant @__kir_exc_prefix("Exception in thread \22main\22 \00") : !llvm.array<28 x i8>
+llvm.mlir.global internal constant @__kir_exc_sep(": \00") : !llvm.array<3 x i8>
+llvm.mlir.global internal constant @__kir_throwable_java("java.lang.Throwable\00") : !llvm.array<20 x i8>
+llvm.mlir.global internal constant @__kir_throwable_kotlin("kotlin.Throwable\00") : !llvm.array<17 x i8>
+llvm.mlir.global internal constant @__kir_exception_java("java.lang.Exception\00") : !llvm.array<20 x i8>
+llvm.mlir.global internal constant @__kir_exception_kotlin("kotlin.Exception\00") : !llvm.array<17 x i8>
+llvm.mlir.global internal constant @__kir_runtime_java("java.lang.RuntimeException\00") : !llvm.array<27 x i8>
+llvm.mlir.global internal constant @__kir_runtime_kotlin("kotlin.RuntimeException\00") : !llvm.array<24 x i8>
+
+func.func private @__kir_make_exception(%name: !llvm.ptr, %message: !llvm.ptr) -> !llvm.ptr {
+  %c24 = arith.constant 24 : i64
+  %p = func.call @malloc(%c24) : (i64) -> !llvm.ptr
+  %id = arith.constant 1073741840 : i32
+  llvm.store %id, %p : i32, !llvm.ptr
+  %np = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %name, %np : !llvm.ptr, !llvm.ptr
+  %mp = llvm.getelementptr %p[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %message, %mp : !llvm.ptr, !llvm.ptr
+  return %p : !llvm.ptr
+}
+
+func.func private @__kir_exception_matches(%e: !llvm.ptr, %type: !llvm.ptr) -> i1 {
+  %np = llvm.getelementptr %e[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %name = llvm.load %np : !llvm.ptr -> !llvm.ptr
+  %same = func.call @__kir_eq(%name, %type) : (!llvm.ptr, !llvm.ptr) -> i1
+  cf.cond_br %same, ^bb_yes, ^bb_1
+^bb_yes:
+  %true = arith.constant true
+  return %true : i1
+^bb_1:
+  %a1 = llvm.mlir.addressof @__kir_throwable_java : !llvm.ptr
+  %m1 = func.call @__kir_eq(%type, %a1) : (!llvm.ptr, !llvm.ptr) -> i1
+  cf.cond_br %m1, ^bb_yes, ^bb_2
+^bb_2:
+  %a2 = llvm.mlir.addressof @__kir_throwable_kotlin : !llvm.ptr
+  %m2 = func.call @__kir_eq(%type, %a2) : (!llvm.ptr, !llvm.ptr) -> i1
+  cf.cond_br %m2, ^bb_yes, ^bb_3
+^bb_3:
+  %a3 = llvm.mlir.addressof @__kir_exception_java : !llvm.ptr
+  %m3 = func.call @__kir_eq(%type, %a3) : (!llvm.ptr, !llvm.ptr) -> i1
+  cf.cond_br %m3, ^bb_yes, ^bb_4
+^bb_4:
+  %a4 = llvm.mlir.addressof @__kir_exception_kotlin : !llvm.ptr
+  %m4 = func.call @__kir_eq(%type, %a4) : (!llvm.ptr, !llvm.ptr) -> i1
+  cf.cond_br %m4, ^bb_yes, ^bb_5
+^bb_5:
+  %a5 = llvm.mlir.addressof @__kir_runtime_java : !llvm.ptr
+  %m5 = func.call @__kir_eq(%type, %a5) : (!llvm.ptr, !llvm.ptr) -> i1
+  cf.cond_br %m5, ^bb_yes, ^bb_6
+^bb_6:
+  %a6 = llvm.mlir.addressof @__kir_runtime_kotlin : !llvm.ptr
+  %m6 = func.call @__kir_eq(%type, %a6) : (!llvm.ptr, !llvm.ptr) -> i1
+  cf.cond_br %m6, ^bb_yes, ^bb_no
+^bb_no:
+  %false = arith.constant false
+  return %false : i1
+}
+
+// What @main does at its end when an exception was not caught: prints "Exception in thread \"main\" <class>: <message>"
+// and exits with status 1.
+func.func @__kir_uncaught() {
+  %slot = llvm.mlir.addressof @__kir_exception : !llvm.ptr
+  %e = llvm.load %slot : !llvm.ptr -> !llvm.ptr
+  %null = llvm.mlir.zero : !llvm.ptr
+  %none = llvm.icmp "eq" %e, %null : !llvm.ptr
+  cf.cond_br %none, ^bb_done, ^bb_print
+^bb_print:
+  %prefix = llvm.mlir.addressof @__kir_exc_prefix : !llvm.ptr
+  func.call @__kir_put_chars(%prefix) : (!llvm.ptr) -> ()
+  %np = llvm.getelementptr %e[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %name = llvm.load %np : !llvm.ptr -> !llvm.ptr
+  func.call @__kir_put_chars(%name) : (!llvm.ptr) -> ()
+  %mp = llvm.getelementptr %e[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %msg = llvm.load %mp : !llvm.ptr -> !llvm.ptr
+  %msgNone = llvm.icmp "eq" %msg, %null : !llvm.ptr
+  cf.cond_br %msgNone, ^bb_nl, ^bb_msg
+^bb_msg:
+  %sep = llvm.mlir.addressof @__kir_exc_sep : !llvm.ptr
+  func.call @__kir_put_chars(%sep) : (!llvm.ptr) -> ()
+  func.call @__kir_print_any(%msg) : (!llvm.ptr) -> ()
+  cf.br ^bb_clear
+^bb_nl:
+  %nl = arith.constant 10 : i32
+  %r = func.call @putchar(%nl) : (i32) -> i32
+  cf.br ^bb_clear
+^bb_clear:
+  llvm.store %null, %slot : !llvm.ptr, !llvm.ptr
+  cf.br ^bb_done
+^bb_done:
+  return
+}
+
 // Boxes: [i32 class id][4 bytes][8 bytes][value at 16].  Ids 0x40000001 Int, 0x40000002 Long, 0x40000003 Boolean.
 llvm.mlir.global internal constant @__kir_true("true\00") : !llvm.array<5 x i8>
 llvm.mlir.global internal constant @__kir_false("false\00") : !llvm.array<6 x i8>

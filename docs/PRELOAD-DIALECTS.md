@@ -304,6 +304,20 @@ Steps:
      their values. Strings: `kir.string_concat` and `String.plus(Any?)` concatenate the parts as text (Int, Long,
      Boolean, String, an enum's name, or a box's text at run time), `String.<get-length>()` is the byte length and
      `kotlin.text.isNotBlank` reads the ASCII whitespace.
+   - Exceptions: the pending exception is the module's `@__kir_exception` (null when none).
+Every lowered call is
+     followed by a check; if one is pending, control goes to the catch block of the try it is in, or leaves the
+     function (in `@main`, `__kir_uncaught` prints `Exception in thread "main" <class>: <message>` and `exit(1)` runs).
+     An exception object is 24 bytes: class id `0x40000010`, class name at 8, message at 16.
+`kir.throw` sets it.
+     `kir.try` lowers its body with the catch blocks as the exception target; each `kir.catch` type is tested by
+     `__kir_exception_matches` (the class name, or the catch-all names Throwable, Exception, RuntimeException),
+     and a matching catch clears the exception and binds `kir.catch_param`.
+`java.lang.*Exception.<init>` and
+     `kotlin.*Exception.<init>` make an exception object (0 or 1 String argument), `Throwable.<get-message>()` reads
+     byte 16, and `kotlin.check` / `kotlin.require` with an optional lazy-message lambda make an
+     IllegalStateException / IllegalArgumentException.
+A try with `finally` is not lowered yet.
    - Run: test/mlir/kir-ccek.mlir takes a Kotlin program as TrikeShed's kir plugin imports it (a class with a
      companion Key, an Element added to the context, a suspend function that finds it by Key, started by
      `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM.
@@ -315,8 +329,11 @@ Steps:
      top-level var and a constant: its `<clinit>` runs once behind its guard, and the output `1`, `2`, `1`, `2`, `2`,
      `7` is the JVM's. test/mlir/kir-boxing.mlir boxes an Int in `Box<Int>`, unboxes it on return, prints boxed
      values, and concatenates strings with an Int, an enum and a Boolean: `42`, `7`, `text`, `x1`, `yFAST`, `n=3!`,
+     the JVM's. test/mlir/kir-exceptions.mlir throws and catches an IllegalArgumentException, calls
+     `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
+     `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (17 tests).
+     to-std for the core, an int and a call (18 tests).
    - Booted: `scripts/kir-boot.sh [aarch64|riscv64] [module]` lowers a kir test with the runtime
      (lowered/kir/CcekRuntime.mlir, CoroutineRuntime.mlir and MetalRuntime.mlir), converts to LLVM IR, links it
      freestanding with utils/mach's start.S, machine.mlir and runtime.mlir (malloc/free/putchar), boots it on
@@ -331,7 +348,7 @@ Steps:
      pointer first (class id at 0, captures from byte 16) and `FunctionN.invoke` dispatches on the closure's class
      id.  Run: test/mlir/kir-dispatch.mlir (Shape with Square and Rect, areaOf through the interface, 9 and 10) and
      test/mlir/kir-lambda.mlir (two `(Int) -> Int` lambdas, 42 and 42), both the JVM's answers.
-   - Not done: a type_op for a type the IR computes at run time; exceptions; boxing of Float, Double, Short, Byte
+   - Not done: a type_op for a type the IR computes at run time; `try` with `finally`; boxing of Float, Double, Short, Byte
      and Char (and boxing at suspend boundaries); `==` on two references other than strings and boxes compares
      identity (equals() is not dispatched on a class yet); a `Continuation.resumeWith` call on an arbitrary
      completion object (the startCoroutine completion's `resumeWith` is called directly, not through a virtual

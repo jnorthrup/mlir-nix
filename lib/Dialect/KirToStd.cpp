@@ -19,6 +19,11 @@
 // static calls the class's guard (__kir_clinit_<class>), which runs its <clinit> once.  An enum instance keeps its
 // name at byte 8; `kir.vararg` allocates an array of its elements; `kotlin.enums.enumEntries` is the array itself.
 //
+// Exceptions: the pending exception is the module's @__kir_exception (null when none).  After every call a lowered
+// function checks it and goes to the catch block of the try it is in, or leaves the function (in @main, prints it).
+// A try's body runs with that catch as its target; a catch that matches clears the exception and binds its parameter.
+// `throw`, `kotlin.check` and `kotlin.require` set the exception.  A try with finally is not lowered yet.
+//
 // A suspend function that may suspend is lowered as an LLVM coroutine (llvm.coro.id, coro.begin, coro.save,
 // coro.suspend, coro.end; the frame is aligned_alloc'd and freed at completion).  Its completion is a trailing
 // !llvm.ptr argument and its result is !llvm.ptr: the value, or the address of @__kir_suspended.  A continuation is
@@ -140,6 +145,16 @@ struct Lowering {
   /// the `resumeWith` function a lifted startCoroutine block calls when it completes after suspending (empty: it resumes
   /// its completion through __kir_cont_resume)
   std::string completionResumeWith;
+  /// while lowering a try's body: where an exception goes (its catch blocks)
+  Block *exceptionTarget = nullptr;
+  /// where an exception leaves this function (made on first need)
+  Block *exceptionExit = nullptr;
+  /// the value of kir.catch_param inside a catch region
+  Value currentException;
+  /// the address of @__kir_exception, once read
+  Value exceptionAddr;
+  /// this is the image's @main: an uncaught exception is printed
+  bool entry = false;
   unsigned *blockCounter = nullptr;
 
   Lowering(MLIRContext *cx, func::FuncOp fn) : b(cx), fn(fn) {}
@@ -462,6 +477,7 @@ struct Lowering {
     args.push_back(completionObj);
     args.push_back(context);
     Value r = b.create<func::CallOp>(loc, lifted, args).getResult(0);
+    checkException(loc);
     Value sentinel = suspendedValue(loc);
     Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, sentinel);
     Block *notSuspended = new Block(), *after = new Block();
@@ -753,6 +769,105 @@ struct Lowering {
     return true;
   }
 
+  /// The address of the module's @__kir_exception global.
+  Value exceptionGlobal(Location loc) {
+    if (!exceptionAddr)
+      exceptionAddr = b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), "__kir_exception"));
+    return exceptionAddr;
+  }
+
+  /// After a call that may throw: if @__kir_exception is set, branch to the catch block of the try we are in, else
+  /// leave the function (or, in @main, print it).
+  void checkException(Location loc) {
+    Value e = b.create<LLVM::LoadOp>(loc, ptr(), exceptionGlobal(loc));
+    Value thrown = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, e, nullPtr(loc));
+    Block *target = exceptionTarget ? exceptionTarget : getExceptionExit(loc);
+    Block *cont = new Block();
+    fn.getBody().push_back(cont);
+    b.create<cf::CondBranchOp>(loc, thrown, target, ValueRange{}, cont, ValueRange{});
+    b.setInsertionPointToEnd(cont);
+  }
+
+  /// The block an exception leaves this function from: a coroutine resumes its completion, @main prints what was not
+  /// caught, and any other function returns the zero of its result type.
+  Block *getExceptionExit(Location loc) {
+    if (exceptionExit) return exceptionExit;
+    exceptionExit = new Block();
+    fn.getBody().push_back(exceptionExit);
+    OpBuilder::InsertionGuard guard(b);
+    b.setInsertionPointToEnd(exceptionExit);
+    if (coroutine) { coroutineReturn(loc, nullPtr(loc)); return exceptionExit; }
+    if (entry) {
+      b.create<func::CallOp>(loc, "__kir_uncaught", TypeRange{}, ValueRange{});
+      Value one = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(1));
+      b.create<func::CallOp>(loc, "exit", TypeRange{}, ValueRange{one});
+    }
+    if (fn.getFunctionType().getNumResults() == 1) {
+      Type t = fn.getFunctionType().getResult(0);
+      Value z = isa<LLVM::LLVMPointerType>(t) ? Value(nullPtr(loc)) : Value(b.create<arith::ConstantOp>(loc, b.getZeroAttr(t)));
+      b.create<func::ReturnOp>(loc, z);
+    } else b.create<func::ReturnOp>(loc);
+    return exceptionExit;
+  }
+
+  /// kir.try: the body runs with the catches as its exception target; a catch whose type matches clears the exception,
+  /// binds kir.catch_param and runs; a catch that matches none re-propagates.  No finally yet.
+  bool lowerTry(kir::TryOp tr) {
+    Location loc = tr.getLoc();
+    if (!tr.getFinally().empty()) return fail("a try with finally is not lowered yet");
+    auto kt = dyn_cast<kir::TypeType>(tr.getResult().getType());
+    bool noResult = !kt || kt.getName() == "kotlin.Unit" || kt.getName() == "kotlin.Nothing" || kt.getName() == "kotlin.Nothing?";
+    Type rt = noResult ? Type() : ty(tr.getResult().getType());
+    if (!noResult && !rt) return fail("a try of another type");
+    Value resultSlot = rt ? slot(rt, loc) : Value();
+    Block *catchStart = new Block(), *after = new Block();
+    fn.getBody().push_back(catchStart);
+    fn.getBody().push_back(after);
+    Block *savedTarget = exceptionTarget;
+    exceptionTarget = catchStart;
+    Value yielded;
+    if (!region(tr.getBody(), yielded)) return false;
+    if (!ended()) {
+      if (resultSlot && yielded) store(resultSlot, yielded, loc);
+      b.create<cf::BranchOp>(loc, after);
+    }
+    exceptionTarget = savedTarget;
+    // at the catch blocks: load the exception once and test each catch type in order
+    b.setInsertionPointToEnd(catchStart);
+    Value excAddr = exceptionGlobal(loc);
+    Value exc = b.create<LLVM::LoadOp>(loc, ptr(), excAddr);
+    SmallVector<kir::CatchOp> catches;
+    for (Operation &c : tr.getCatches().front())
+      if (auto co = dyn_cast<kir::CatchOp>(c)) catches.push_back(co);
+    for (kir::CatchOp co : catches) {
+      Value typeName = stringConstant(loc, co.getType());
+      Value matched = b.create<func::CallOp>(loc, "__kir_exception_matches", TypeRange{b.getI1Type()}, ValueRange{exc, typeName}).getResult(0);
+      Block *handler = new Block(), *next = new Block();
+      fn.getBody().push_back(handler);
+      fn.getBody().push_back(next);
+      b.create<cf::CondBranchOp>(loc, matched, handler, ValueRange{}, next, ValueRange{});
+      b.setInsertionPointToEnd(handler);
+      b.create<LLVM::StoreOp>(loc, nullPtr(loc), excAddr);
+      Value savedExc = currentException;
+      currentException = exc;
+      exceptionTarget = savedTarget;
+      Value caught;
+      if (!region(co.getBody(), caught)) return false;
+      currentException = savedExc;
+      if (!ended()) {
+        if (resultSlot && caught) store(resultSlot, caught, loc);
+        b.create<cf::BranchOp>(loc, after);
+      }
+      b.setInsertionPointToEnd(next);
+    }
+    // no catch matched: propagate
+    b.create<cf::BranchOp>(loc, exceptionTarget ? exceptionTarget : getExceptionExit(loc));
+    b.setInsertionPointToEnd(after);
+    if (after->hasNoPredecessors()) b.create<LLVM::UnreachableOp>(loc);
+    if (resultSlot) map.map(tr.getResult(), load(resultSlot, rt, loc));
+    return true;
+  }
+
   bool lower(Operation &op) {
     Location loc = op.getLoc();
     if (auto c = dyn_cast<kir::ConstOp>(op)) {
@@ -893,6 +1008,21 @@ struct Lowering {
       if (isInlineBlock(lam)) return true; // lowered where it is called: a startCoroutine or suspendCoroutine block
       return liftLambda(lam, loc);
     }
+    if (auto th = dyn_cast<kir::ThrowOp>(op)) {
+      Value x = v(th.getValue());
+      if (!x) return fail("a throw of a value outside the core");
+      b.create<LLVM::StoreOp>(loc, x, exceptionGlobal(loc));
+      Block *target = exceptionTarget ? exceptionTarget : getExceptionExit(loc);
+      b.create<cf::BranchOp>(loc, target);
+      return true;
+    }
+    if (auto cp = dyn_cast<kir::CatchParamOp>(op)) {
+      if (!currentException) return fail("kir.catch_param outside a catch");
+      map.map(cp.getResult(), currentException);
+      return true;
+    }
+    if (isa<kir::UnreachableOp>(op)) { b.create<LLVM::UnreachableOp>(loc); return true; }
+    if (auto tr = dyn_cast<kir::TryOp>(op)) return lowerTry(tr);
     if (auto w = dyn_cast<kir::WhenOp>(op)) return lowerWhen(w);
     if (auto w = dyn_cast<kir::WhileOp>(op)) return lowerWhile(w);
     return fail("an op " + op.getName().getStringRef());
@@ -1044,6 +1174,51 @@ struct Lowering {
       map.map(call.getResult(), a[0]);
       return true;
     }
+    // an exception being made: java.lang.IllegalArgumentException("...") and its like
+    if (head.ends_with(".<init>") && (head.starts_with("java.lang.") || head.starts_with("kotlin.")) &&
+        (head.contains("Exception") || head.contains("Error"))) {
+      StringRef className = head.drop_back(strlen(".<init>"));
+      Value message = a.empty() ? nullPtr(loc) : (a.size() == 1 && a[0].getType() == ptr() ? a[0] : Value());
+      if (!message) return fail("an exception of another shape: " + n);
+      Value nameStr = stringConstant(loc, className);
+      Value obj = b.create<func::CallOp>(loc, "__kir_make_exception", TypeRange{ptr()}, ValueRange{nameStr, message}).getResult(0);
+      map.map(call.getResult(), obj);
+      return true;
+    }
+    // Throwable.message: the message at byte 16
+    if (head.ends_with(".<get-message>") && (head.starts_with("java.lang.") || head.starts_with("kotlin.")) && a.size() == 1 && a[0].getType() == ptr()) {
+      Value mp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), a[0], ArrayRef<LLVM::GEPArg>{16});
+      map.map(call.getResult(), b.create<LLVM::LoadOp>(loc, ptr(), mp));
+      return true;
+    }
+    // kotlin.check / kotlin.require: if false, an IllegalStateException / IllegalArgumentException; the message is
+    // the second argument, a lambda called here, or the default
+    if ((head == "kotlin.check" || head == "kotlin.require") && a.size() >= 1 && a.size() <= 2 && a[0].getType().isInteger(1)) {
+      bool isCheck = head == "kotlin.check";
+      StringRef className = isCheck ? "java.lang.IllegalStateException" : "java.lang.IllegalArgumentException";
+      StringRef defaultMessage = isCheck ? "Check failed." : "Failed requirement.";
+      Block *ok = new Block(), *failBlock = new Block();
+      fn.getBody().push_back(ok);
+      fn.getBody().push_back(failBlock);
+      b.create<cf::CondBranchOp>(loc, a[0], ok, ValueRange{}, failBlock, ValueRange{});
+      b.setInsertionPointToEnd(failBlock);
+      Value message;
+      if (a.size() == 2) {
+        Operation *def = call.getArgs()[1].getDefiningOp();
+        func::FuncOp target;
+        if (def && lambdas) if (auto it = lambdas->find(def); it != lambdas->end()) target = it->second.second;
+        if (!target) return fail("a lazy message that is not a lambda: " + n);
+        Value raw = b.create<func::CallOp>(loc, target, ValueRange{a[1]}).getResult(0);
+        message = b.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{raw}).getResult(0);
+      } else message = stringConstant(loc, defaultMessage);
+      Value nameStr = stringConstant(loc, className);
+      Value obj = b.create<func::CallOp>(loc, "__kir_make_exception", TypeRange{ptr()}, ValueRange{nameStr, message}).getResult(0);
+      b.create<LLVM::StoreOp>(loc, obj, exceptionGlobal(loc));
+      Block *target = exceptionTarget ? exceptionTarget : getExceptionExit(loc);
+      b.create<cf::BranchOp>(loc, target);
+      b.setInsertionPointToEnd(ok);
+      return true;
+    }
     // a constructor of a class of the module: with the receiver first it is a call on an instance (super/this); without
     // it, it makes an instance
     if (head.ends_with(".<init>") && classes) {
@@ -1060,6 +1235,7 @@ struct Lowering {
           args.append(a.begin(), a.end());
           if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
           b.create<func::CallOp>(loc, ctor, args);
+          checkException(loc);
           map.map(call.getResult(), obj);
           return true;
         }
@@ -1067,6 +1243,7 @@ struct Lowering {
           SmallVector<Value> args(a.begin(), a.end());
           if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
           auto c = b.create<func::CallOp>(loc, ctor, args);
+          checkException(loc);
           if (c.getNumResults() == 1) map.map(call.getResult(), c.getResult(0));
           return true;
         }
@@ -1092,6 +1269,7 @@ struct Lowering {
         SmallVector<Value> args(a.begin(), a.end());
         if (!coerceArgs(args, target.getFunctionType().getInputs(), loc, n)) return false;
         auto c = b.create<func::CallOp>(loc, target, args);
+        checkException(loc);
         if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
         return true;
       }
@@ -1105,6 +1283,7 @@ struct Lowering {
       SmallVector<Value> args(a.begin(), a.end());
       if (!coerceArgs(args, member.getFunctionType().getInputs(), loc, n)) return false;
       auto c = b.create<func::CallOp>(loc, member, args);
+      checkException(loc);
       if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
       return true;
     }
@@ -1124,6 +1303,7 @@ struct Lowering {
         args.push_back(cont);
         args.push_back(coroutineContext);
         Value r = b.create<func::CallOp>(loc, callee, args).getResult(0);
+        checkException(loc);
         Value sentinel = suspendedValue(loc);
         Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, sentinel);
         Block *goSuspend = new Block(), *sync = new Block(), *after = new Block();
@@ -1142,6 +1322,7 @@ struct Lowering {
       SmallVector<Value> args(a.begin(), a.end());
       if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
       auto c = b.create<func::CallOp>(loc, callee, args);
+      checkException(loc);
       if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
       return true;
     }
@@ -1255,7 +1436,10 @@ struct Lowering {
       }
       b.setInsertionPointToEnd(next);
     }
-    b.create<LLVM::UnreachableOp>(loc); // no branch held
+    // no branch held: of a Unit when (Kotlin's `if` without `else`) the path goes on after it; a value when has an
+    // else branch (its last condition is true) and nothing reaches here
+    if (unit(w.getType())) b.create<cf::BranchOp>(loc, after);
+    else b.create<LLVM::UnreachableOp>(loc);
     fn.getBody().push_back(after);
     b.setInsertionPointToEnd(after);
     if (slot) map.map(w.getResult(), load(slot, ty(w.getType()), loc));
@@ -1513,6 +1697,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         l.lambdaCounter = &lambdaCounter;
         l.dispatchCounter = &dispatchCounter;
         l.coroutine = isCoro;
+        l.entry = sym[k.getSymName()] == "main";
         Block *entry = fn.addEntryBlock();
         for (auto [ka, fa] : llvm::zip(k.getBody().front().getArguments(), entry->getArguments())) l.map.map(ka, fa);
         l.b.setInsertionPointToEnd(entry);
@@ -1563,6 +1748,15 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     if (called.contains("__kir_cont_new")) declare("__kir_cont_new", {ptrType, ptrType}, {ptrType});
     if (called.contains("__kir_cont_resume")) declare("__kir_cont_resume", {ptrType, ptrType}, {});
     if (called.contains("__kir_eq")) declare("__kir_eq", {ptrType, ptrType}, {IntegerType::get(cx, 1)});
+    if (called.contains("__kir_make_exception")) declare("__kir_make_exception", {ptrType, ptrType}, {ptrType});
+    if (called.contains("__kir_exception_matches")) declare("__kir_exception_matches", {ptrType, ptrType}, {IntegerType::get(cx, 1)});
+    if (called.contains("__kir_uncaught")) declare("__kir_uncaught", {}, {});
+    if (called.contains("exit")) declare("exit", {i32Type}, {});
+    if (!hasSymbol("__kir_exception")) {
+      OpBuilder ob(cx);
+      ob.setInsertionPointToStart(m.getBody());
+      LLVM::GlobalOp::create(ob, m.getLoc(), ptrType, /*isConstant=*/false, LLVM::Linkage::Internal, "__kir_exception", Attribute());
+    }
     // the COROUTINE_SUSPENDED sentinel: the address of a private global, compared by address only
     if (anyCoroutine && !hasSymbol("__kir_suspended")) {
       OpBuilder ob(cx);

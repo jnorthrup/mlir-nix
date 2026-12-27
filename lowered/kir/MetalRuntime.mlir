@@ -6,3 +6,9 @@ func.func @abort() {
   "llvm.intr.trap"() : () -> ()
   return
 }
+
+// exit(code): there is no process to leave: the trap turns the machine off (start.S's vector table)
+func.func @exit(%code: i32) {
+  "llvm.intr.trap"() : () -> ()
+  return
+}
