@@ -284,9 +284,10 @@ Steps:
      functions, `Unit` results, and the CCEK context: `CoroutineContext.get`, `.plus`, `.minusKey`,
      `AbstractCoroutineContextElement.<init>` and `kotlin.io.println` are calls to the runtime
      lowered/kir/CcekRuntime.mlir; `==` on two references is `__kir_eq` (the same object, two Strings with the same
-     bytes, or two boxes of one kind with equal values). A String is an object with class id `0x40000020` and its
-     bytes at byte 8, so `__kir_eq` can tell it from another object. The runtime is freestanding: it writes through
-     `putchar` and allocates with `malloc`
+     bytes, or two boxes of one kind with equal values). A String is a CharSeries window: an object with class id
+     `0x40000020`, its length as an i32 at byte 4, and its characters from byte 8, not NUL-terminated. The runtime
+     reads a String by its length; `__kir_to_cstr` is the worst-case conversion to a NUL-terminated C string, for a C
+     function. The runtime is freestanding: it writes through `putchar` and allocates with `malloc`
      (`aligned_alloc` is over `malloc`), so it runs hosted and on bare metal. A suspend function whose body has no
      suspension point is lowered as a plain
      function. A suspend function that may suspend is lowered as an LLVM coroutine (`llvm.coro.id`, `coro.begin`,

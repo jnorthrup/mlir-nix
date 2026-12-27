@@ -55,10 +55,43 @@ func.func private @__kir_put_bytes(%p: !llvm.ptr) attributes {llvm.passthrough =
 }
 
 // A String: its bytes start at byte 8 of the object ([i32 class id 0x40000020][4 bytes][bytes...])
-func.func private @__kir_put_chars(%p: !llvm.ptr) {
+// A String is a window: [i32 class id 0x40000020][i32 length at 4][characters from byte 8], no terminator.
+// Printing walks the window, length-delimited.
+func.func private @__kir_put_chars(%p: !llvm.ptr) attributes {llvm.passthrough = ["noinline", "optnone"]} {
+  %lenp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len32 = llvm.load %lenp : !llvm.ptr -> i32
+  %len = arith.extui %len32 : i32 to i64
   %text = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
-  func.call @__kir_put_bytes(%text) : (!llvm.ptr) -> ()
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  cf.br ^bb1(%c0 : i64)
+^bb1(%i: i64):
+  %more = arith.cmpi slt, %i, %len : i64
+  cf.cond_br %more, ^bb2, ^bb3
+^bb2:
+  %cp = llvm.getelementptr %text[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %c = llvm.load %cp : !llvm.ptr -> i8
+  %w = arith.extui %c : i8 to i32
+  %r = func.call @putchar(%w) : (i32) -> i32
+  %i1 = arith.addi %i, %c1 : i64
+  cf.br ^bb1(%i1 : i64)
+^bb3:
   return
+}
+
+// The worst-case conversion: a String copied into a NUL-terminated buffer of its own, for a C function.
+func.func private @__kir_to_cstr(%p: !llvm.ptr) -> !llvm.ptr {
+  %lenp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len32 = llvm.load %lenp : !llvm.ptr -> i32
+  %len = arith.extui %len32 : i32 to i64
+  %c1 = arith.constant 1 : i64
+  %sz = arith.addi %len, %c1 : i64
+  %buf = func.call @malloc(%sz) : (i64) -> !llvm.ptr
+  %text = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %end = func.call @__kir_copy(%buf, %text, %len) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  %z = arith.constant 0 : i8
+  llvm.store %z, %end : i8, !llvm.ptr
+  return %buf : !llvm.ptr
 }
 
 // C's puts: the raw bytes, then a newline (for cf.assert's message, a bare string constant)
@@ -69,7 +102,7 @@ func.func @puts(%p: !llvm.ptr) {
   return
 }
 
-llvm.mlir.global internal constant @__kir_null("\20\00\00\40\00\00\00\00null\00") : !llvm.array<13 x i8>
+llvm.mlir.global internal constant @__kir_null("\20\00\00\40\04\00\00\00null") : !llvm.array<12 x i8>
 
 func.func private @__kir_ctx_node(%key: !llvm.ptr, %element: !llvm.ptr, %next: !llvm.ptr) -> !llvm.ptr {
   %c32 = arith.constant 32 : i64
@@ -177,14 +210,14 @@ func.func private @__kir_ctx_minus(%ctx: !llvm.ptr, %key: !llvm.ptr) -> !llvm.pt
 // exception is the module's @__kir_exception (null when none: see KirToStd.cpp).  __kir_exception_is matches a catch
 // type: the class name, or the catch-all names of Throwable, Exception and RuntimeException.
 llvm.mlir.global internal @__kir_exception() : !llvm.ptr
-llvm.mlir.global internal constant @__kir_exc_prefix("\20\00\00\40\00\00\00\00Exception in thread \22main\22 \00") : !llvm.array<36 x i8>
-llvm.mlir.global internal constant @__kir_exc_sep("\20\00\00\40\00\00\00\00: \00") : !llvm.array<11 x i8>
-llvm.mlir.global internal constant @__kir_throwable_java("\20\00\00\40\00\00\00\00java.lang.Throwable\00") : !llvm.array<28 x i8>
-llvm.mlir.global internal constant @__kir_throwable_kotlin("\20\00\00\40\00\00\00\00kotlin.Throwable\00") : !llvm.array<25 x i8>
-llvm.mlir.global internal constant @__kir_exception_java("\20\00\00\40\00\00\00\00java.lang.Exception\00") : !llvm.array<28 x i8>
-llvm.mlir.global internal constant @__kir_exception_kotlin("\20\00\00\40\00\00\00\00kotlin.Exception\00") : !llvm.array<25 x i8>
-llvm.mlir.global internal constant @__kir_runtime_java("\20\00\00\40\00\00\00\00java.lang.RuntimeException\00") : !llvm.array<35 x i8>
-llvm.mlir.global internal constant @__kir_runtime_kotlin("\20\00\00\40\00\00\00\00kotlin.RuntimeException\00") : !llvm.array<32 x i8>
+llvm.mlir.global internal constant @__kir_exc_prefix("\20\00\00\40\1B\00\00\00Exception in thread \22main\22 ") : !llvm.array<35 x i8>
+llvm.mlir.global internal constant @__kir_exc_sep("\20\00\00\40\02\00\00\00: ") : !llvm.array<10 x i8>
+llvm.mlir.global internal constant @__kir_throwable_java("\20\00\00\40\13\00\00\00java.lang.Throwable") : !llvm.array<27 x i8>
+llvm.mlir.global internal constant @__kir_throwable_kotlin("\20\00\00\40\10\00\00\00kotlin.Throwable") : !llvm.array<24 x i8>
+llvm.mlir.global internal constant @__kir_exception_java("\20\00\00\40\13\00\00\00java.lang.Exception") : !llvm.array<27 x i8>
+llvm.mlir.global internal constant @__kir_exception_kotlin("\20\00\00\40\10\00\00\00kotlin.Exception") : !llvm.array<24 x i8>
+llvm.mlir.global internal constant @__kir_runtime_java("\20\00\00\40\1A\00\00\00java.lang.RuntimeException") : !llvm.array<34 x i8>
+llvm.mlir.global internal constant @__kir_runtime_kotlin("\20\00\00\40\17\00\00\00kotlin.RuntimeException") : !llvm.array<31 x i8>
 
 func.func private @__kir_make_exception(%name: !llvm.ptr, %message: !llvm.ptr) -> !llvm.ptr {
   %c24 = arith.constant 24 : i64
@@ -270,8 +303,8 @@ func.func @__kir_uncaught() {
 }
 
 // Boxes: [i32 class id][4 bytes][8 bytes][value at 16].  Ids 0x40000001 Int, 0x40000002 Long, 0x40000003 Boolean.
-llvm.mlir.global internal constant @__kir_true("\20\00\00\40\00\00\00\00true\00") : !llvm.array<13 x i8>
-llvm.mlir.global internal constant @__kir_false("\20\00\00\40\00\00\00\00false\00") : !llvm.array<14 x i8>
+llvm.mlir.global internal constant @__kir_true("\20\00\00\40\04\00\00\00true") : !llvm.array<12 x i8>
+llvm.mlir.global internal constant @__kir_false("\20\00\00\40\05\00\00\00false") : !llvm.array<13 x i8>
 
 func.func private @__kir_box_int(%x: i32) -> !llvm.ptr {
   %c24 = arith.constant 24 : i64
@@ -322,29 +355,20 @@ func.func private @__kir_unbox_bool(%p: !llvm.ptr) -> i1 {
 }
 
 // The bytes of a NUL-ended string, without the NUL.
-func.func private @__kir_str_len_bytes(%p: !llvm.ptr) -> i64 attributes {llvm.passthrough = ["noinline", "optnone"]} {
-  %zero64 = arith.constant 0 : i64
-  %text = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
-  cf.br ^bb1(%text, %zero64 : !llvm.ptr, i64)
-^bb1(%cur: !llvm.ptr, %n: i64):
-  %c = llvm.load %cur : !llvm.ptr -> i8
-  %zero = arith.constant 0 : i8
-  %end = arith.cmpi eq, %c, %zero : i8
-  cf.cond_br %end, ^bb2(%n : i64), ^bb3
-^bb3:
-  %next = llvm.getelementptr %cur[1] : (!llvm.ptr) -> !llvm.ptr, i8
-  %one = arith.constant 1 : i64
-  %n1 = arith.addi %n, %one : i64
-  cf.br ^bb1(%next, %n1 : !llvm.ptr, i64)
-^bb2(%len: i64):
+// The length of a String's window, from byte 4.
+func.func private @__kir_str_len_bytes(%p: !llvm.ptr) -> i64 {
+  %lenp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len32 = llvm.load %lenp : !llvm.ptr -> i32
+  %len = arith.extui %len32 : i32 to i64
   return %len : i64
 }
 
 // kotlin.String.length (Kotlin's length is in UTF-16 units; these strings are bytes)
+// kotlin.String.length (Kotlin's length is in UTF-16 units; these strings are bytes)
 func.func private @__kir_str_len(%p: !llvm.ptr) -> i32 {
-  %n = func.call @__kir_str_len_bytes(%p) : (!llvm.ptr) -> i64
-  %w = arith.trunci %n : i64 to i32
-  return %w : i32
+  %lenp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len32 = llvm.load %lenp : !llvm.ptr -> i32
+  return %len32 : i32
 }
 
 // n bytes from src to dst; the address after them
@@ -368,37 +392,43 @@ func.func private @__kir_copy(%dst: !llvm.ptr, %src: !llvm.ptr, %n: i64) -> !llv
 }
 
 // A new String of a then b: [class id][4 bytes] then the bytes of a and b and a NUL
+// A new String of a then b: [class id][length][the characters of a then b]
 func.func private @__kir_str_concat(%a: !llvm.ptr, %b: !llvm.ptr) -> !llvm.ptr {
   %la = func.call @__kir_str_len_bytes(%a) : (!llvm.ptr) -> i64
   %lb = func.call @__kir_str_len_bytes(%b) : (!llvm.ptr) -> i64
   %sum = arith.addi %la, %lb : i64
-  %c1 = arith.constant 1 : i64
   %c8 = arith.constant 8 : i64
-  %sz = arith.addi %sum, %c1 : i64
-  %total = arith.addi %sz, %c8 : i64
+  %total = arith.addi %sum, %c8 : i64
   %buf = func.call @malloc(%total) : (i64) -> !llvm.ptr
   %id = arith.constant 1073741856 : i32
   llvm.store %id, %buf : i32, !llvm.ptr
+  %len32 = arith.trunci %sum : i64 to i32
+  %lenp = llvm.getelementptr %buf[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %len32, %lenp : i32, !llvm.ptr
   %dst = llvm.getelementptr %buf[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %at = llvm.getelementptr %a[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %bt = llvm.getelementptr %b[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %m1 = func.call @__kir_copy(%dst, %at, %la) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
   %m2 = func.call @__kir_copy(%m1, %bt, %lb) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
-  %z = arith.constant 0 : i8
-  llvm.store %z, %m2 : i8, !llvm.ptr
   return %buf : !llvm.ptr
 }
 
 // kotlin.text.isNotBlank: some character that is not space or \\t \\n \\v \\f \\r (the ASCII whitespace)
+// kotlin.text.isNotBlank: some character that is not space or \\t \\n \\v \\f \\r (the ASCII whitespace)
 func.func private @__kir_str_not_blank(%p: !llvm.ptr) -> i1 {
+  %lenp = llvm.getelementptr %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len32 = llvm.load %lenp : !llvm.ptr -> i32
+  %len = arith.extui %len32 : i32 to i64
   %text = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
-  cf.br ^bb1(%text : !llvm.ptr)
-^bb1(%cur: !llvm.ptr):
-  %c = llvm.load %cur : !llvm.ptr -> i8
-  %z = arith.constant 0 : i8
-  %end = arith.cmpi eq, %c, %z : i8
-  cf.cond_br %end, ^bb_no, ^bb_check
-^bb_check:
+  %c0 = arith.constant 0 : i64
+  %c1 = arith.constant 1 : i64
+  cf.br ^bb1(%c0 : i64)
+^bb1(%i: i64):
+  %more = arith.cmpi slt, %i, %len : i64
+  cf.cond_br %more, ^bb2, ^bb_no
+^bb2:
+  %cp = llvm.getelementptr %text[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %c = llvm.load %cp : !llvm.ptr -> i8
   %space = arith.constant 32 : i8
   %isSpace = arith.cmpi eq, %c, %space : i8
   %lo = arith.constant 9 : i8
@@ -407,10 +437,10 @@ func.func private @__kir_str_not_blank(%p: !llvm.ptr) -> i1 {
   %le = arith.cmpi sle, %c, %hi : i8
   %ctl = arith.andi %ge, %le : i1
   %blank = arith.ori %isSpace, %ctl : i1
-  cf.cond_br %blank, ^bb_next, ^bb_yes
-^bb_next:
-  %next = llvm.getelementptr %cur[1] : (!llvm.ptr) -> !llvm.ptr, i8
-  cf.br ^bb1(%next : !llvm.ptr)
+  cf.cond_br %blank, ^bb3, ^bb_yes
+^bb3:
+  %i1 = arith.addi %i, %c1 : i64
+  cf.br ^bb1(%i1 : i64)
 ^bb_yes:
   %true = arith.constant true
   return %true : i1
@@ -428,33 +458,30 @@ func.func private @__kir_enum_name(%p: !llvm.ptr) -> !llvm.ptr {
 
 // An Int/Long as a String object: [class id][4 bytes] then its digits and a NUL.  The digits are written from
 // the end of a 25-byte text and moved to its start.
+// An Int/Long as a String: [class id][length] then its digits, written from the end of a 24-byte text area and
+// moved to its start.
 func.func private @__kir_long_to_str(%x: i64) -> !llvm.ptr {
   %c0 = arith.constant 0 : i64
   %c1 = arith.constant 1 : i64
   %c10 = arith.constant 10 : i64
-  %c23 = arith.constant 23 : i64
   %c24 = arith.constant 24 : i64
   %c25 = arith.constant 25 : i64
-  %c33 = arith.constant 33 : i64
   %c48 = arith.constant 48 : i8
   %c45 = arith.constant 45 : i8
-  %z = arith.constant 0 : i8
-  %base = func.call @malloc(%c33) : (i64) -> !llvm.ptr
+  %base = func.call @malloc(%c25) : (i64) -> !llvm.ptr
   %id = arith.constant 1073741856 : i32
   llvm.store %id, %base : i32, !llvm.ptr
-  %buf = llvm.getelementptr %base[8] : (!llvm.ptr) -> !llvm.ptr, i8
-  %nulp = llvm.getelementptr %buf[%c24] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  llvm.store %z, %nulp : i8, !llvm.ptr
+  %text = llvm.getelementptr %base[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %neg = arith.cmpi slt, %x, %c0 : i64
   %negx = arith.subi %c0, %x : i64
   %mag = arith.select %neg, %negx, %x : i64
-  cf.br ^bb1(%mag, %c23 : i64, i64)
+  cf.br ^bb1(%mag, %c24 : i64, i64)
 ^bb1(%v: i64, %pos: i64):
   %d = arith.remui %v, %c10 : i64
   %d8 = arith.trunci %d : i64 to i8
   %ch = arith.addi %d8, %c48 : i8
   %pos1 = arith.subi %pos, %c1 : i64
-  %dp = llvm.getelementptr %buf[%pos1] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %dp = llvm.getelementptr %text[%pos1] : (!llvm.ptr, i64) -> !llvm.ptr, i8
   llvm.store %ch, %dp : i8, !llvm.ptr
   %q = arith.divui %v, %c10 : i64
   %more = arith.cmpi ne, %q, %c0 : i64
@@ -463,13 +490,16 @@ func.func private @__kir_long_to_str(%x: i64) -> !llvm.ptr {
   cf.cond_br %neg, ^bb3, ^bb4(%pos1 : i64)
 ^bb3:
   %pos2 = arith.subi %pos1, %c1 : i64
-  %mp = llvm.getelementptr %buf[%pos2] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %mp = llvm.getelementptr %text[%pos2] : (!llvm.ptr, i64) -> !llvm.ptr, i8
   llvm.store %c45, %mp : i8, !llvm.ptr
   cf.br ^bb4(%pos2 : i64)
 ^bb4(%start: i64):
-  %src = llvm.getelementptr %buf[%start] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  %len = arith.subi %c25, %start : i64
-  %moved = func.call @__kir_copy(%buf, %src, %len) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  %len = arith.subi %c24, %start : i64
+  %src = llvm.getelementptr %text[%start] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %moved = func.call @__kir_copy(%text, %src, %len) : (!llvm.ptr, !llvm.ptr, i64) -> !llvm.ptr
+  %len32 = arith.trunci %len : i64 to i32
+  %lenp = llvm.getelementptr %base[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %len32, %lenp : i32, !llvm.ptr
   return %base : !llvm.ptr
 }
 
@@ -550,22 +580,33 @@ func.func private @__kir_eq(%a: !llvm.ptr, %b: !llvm.ptr) -> i1 attributes {llvm
   %isStr = arith.cmpi eq, %ida, %strId : i32
   cf.cond_br %isStr, ^str, ^notStr
 ^str:
+  %alenp = llvm.getelementptr %a[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %blenp = llvm.getelementptr %b[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %alen = llvm.load %alenp : !llvm.ptr -> i32
+  %blen = llvm.load %blenp : !llvm.ptr -> i32
+  %lensame = arith.cmpi eq, %alen, %blen : i32
+  cf.cond_br %lensame, ^strgo, ^no
+^strgo:
   %ac = llvm.getelementptr %a[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %bc = llvm.getelementptr %b[8] : (!llvm.ptr) -> !llvm.ptr, i8
-  cf.br ^loop(%ac, %bc : !llvm.ptr, !llvm.ptr)
-^loop(%pa: !llvm.ptr, %pb: !llvm.ptr):
+  %alen64 = arith.extui %alen : i32 to i64
+  %i0 = arith.constant 0 : i64
+  cf.br ^loop(%ac, %bc, %i0 : !llvm.ptr, !llvm.ptr, i64)
+^loop(%pa: !llvm.ptr, %pb: !llvm.ptr, %i: i64):
+  %done = arith.cmpi eq, %i, %alen64 : i64
+  cf.cond_br %done, ^yes, ^cont
+^cont:
   %ca = llvm.load %pa : !llvm.ptr -> i8
   %cb = llvm.load %pb : !llvm.ptr -> i8
   %diff = arith.cmpi ne, %ca, %cb : i8
-  cf.cond_br %diff, ^no, ^cont
-^cont:
-  %zero = arith.constant 0 : i8
-  %end = arith.cmpi eq, %ca, %zero : i8
-  cf.cond_br %end, ^yes, ^next
+  cf.cond_br %diff, ^no, ^next
 ^next:
   %na = llvm.getelementptr %pa[1] : (!llvm.ptr) -> !llvm.ptr, i8
   %nb = llvm.getelementptr %pb[1] : (!llvm.ptr) -> !llvm.ptr, i8
-  cf.br ^loop(%na, %nb : !llvm.ptr, !llvm.ptr)
+  %ni = arith.addi %i, %i0 : i64
+  %one = arith.constant 1 : i64
+  %ni1 = arith.addi %ni, %one : i64
+  cf.br ^loop(%na, %nb, %ni1 : !llvm.ptr, !llvm.ptr, i64)
 ^notStr:
   %boxInt = arith.constant 1073741825 : i32
   %isInt = arith.cmpi eq, %ida, %boxInt : i32

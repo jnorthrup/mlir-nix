@@ -223,12 +223,14 @@ struct Lowering {
     return b.create<memref::LoadOp>(loc, s, ValueRange{});
   }
 
-  /// A Kotlin String constant as a global: the String object's header (i32 class id 0x40000020, 4 bytes), its bytes
-  /// and a NUL, and its address.  The id is what lets `__kir_eq` tell a String from another object.
+  /// A Kotlin String constant as a global: the String object's header (i32 class id 0x40000020, then its i32 length),
+  /// its characters (a CharSeries window, no terminator), and its address.  The id is what lets `__kir_eq` tell a
+  /// String from another object; the length is what the runtime walks.
   Value stringConstant(Location loc, llvm::StringRef s) {
-    std::string bytes("\x20\x00\x00\x40\x00\x00\x00\x00", 8);
+    std::string bytes("\x20\x00\x00\x40", 4);
+    uint32_t n = uint32_t(s.size());
+    for (unsigned i = 0; i < 4; ++i) bytes.push_back(char((n >> (8 * i)) & 0xff));
     bytes += s.str();
-    bytes.push_back('\0');
     std::string name = "__kir_str_" + std::to_string((*stringCounter)++);
     LLVM::GlobalOp global;
     {

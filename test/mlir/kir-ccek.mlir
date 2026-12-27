@@ -30,9 +30,9 @@
 // CHECK: llvm.mlir.global internal @__kir_object_slot_demo_Seat_Key() {addr_space = 0 : i32} : !llvm.ptr
 // CHECK-LABEL: func.func @__kir_object_demo_Seat_Key() -> !llvm.ptr
 // CHECK: call @Key__init_(%{{.*}}) : (!llvm.ptr) -> ()
-// CHECK-DAG: llvm.mlir.global internal constant @__kir_str_0(" \00\00@\00\00\00\00no seat\00")
-// CHECK-DAG: llvm.mlir.global internal constant @__kir_str_1(" \00\00@\00\00\00\00ring0\00")
-// CHECK-DAG: llvm.mlir.global internal constant @__kir_str_2(" \00\00@\00\00\00\00unset\00")
+// CHECK-DAG: llvm.mlir.global internal constant @__kir_str_0(" \00\00@\07\00\00\00no seat")
+// CHECK-DAG: llvm.mlir.global internal constant @__kir_str_1(" \00\00@\05\00\00\00ring0")
+// CHECK-DAG: llvm.mlir.global internal constant @__kir_str_2(" \00\00@\05\00\00\00unset")
 // CHECK-LABEL: func.func @seatName(%{{.*}}: !llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_object_demo_Seat_Key() : () -> !llvm.ptr
 // CHECK: call @__kir_ctx_get(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
