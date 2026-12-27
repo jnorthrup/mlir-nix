@@ -283,8 +283,10 @@ Steps:
      classes, fields, companion objects (one instance, made on first use), constructors, calls of the module's
      functions, `Unit` results, and the CCEK context: `CoroutineContext.get`, `.plus`, `.minusKey`,
      `AbstractCoroutineContextElement.<init>` and `kotlin.io.println` are calls to the runtime
-     lowered/kir/CcekRuntime.mlir; `==` on two references is `__kir_eq` (the same object, both null, or the same
-     string bytes). The runtime is freestanding: it writes through `putchar` and allocates with `malloc`
+     lowered/kir/CcekRuntime.mlir; `==` on two references is `__kir_eq` (the same object, two Strings with the same
+     bytes, or two boxes of one kind with equal values). A String is an object with class id `0x40000020` and its
+     bytes at byte 8, so `__kir_eq` can tell it from another object. The runtime is freestanding: it writes through
+     `putchar` and allocates with `malloc`
      (`aligned_alloc` is over `malloc`), so it runs hosted and on bare metal. A suspend function whose body has no
      suspension point is lowered as a plain
      function. A suspend function that may suspend is lowered as an LLVM coroutine (`llvm.coro.id`, `coro.begin`,
@@ -333,7 +335,12 @@ A try with `finally` is not lowered yet.
      `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
      `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
      the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (18 tests).
+     to-std for the core, an int and a call (19 tests).
+     test/mlir/kir-kernel-require.mlir is TrikeShed's own KernelTaxonomy.kt imported with the plugin: KernelExecution,
+     KernelId, KernelCapability and the suspend member function KernelExecution.Key.require(KernelCapability), which
+     reads the execution from currentCoroutineContext() by its Key, checks the capability and calls
+     `check { ... }`. An admitted seat prints `admitted`; a refused one makes an IllegalStateException, which
+     startCoroutine hands to the completion (the JVM prints `admitted` and exits 0, and so does the lowered run).
    - Booted: `scripts/kir-boot.sh [aarch64|riscv64] [module]` lowers a kir test with the runtime
      (lowered/kir/CcekRuntime.mlir, CoroutineRuntime.mlir and MetalRuntime.mlir), converts to LLVM IR, links it
      freestanding with utils/mach's start.S, machine.mlir and runtime.mlir (malloc/free/putchar), boots it on
@@ -348,6 +355,8 @@ A try with `finally` is not lowered yet.
      pointer first (class id at 0, captures from byte 16) and `FunctionN.invoke` dispatches on the closure's class
      id.  Run: test/mlir/kir-dispatch.mlir (Shape with Square and Rect, areaOf through the interface, 9 and 10) and
      test/mlir/kir-lambda.mlir (two `(Int) -> Int` lambdas, 42 and 42), both the JVM's answers.
+   - Suspend member calls are lowered like top-level suspend calls (the receiver first, then the arguments, the
+     continuation and the context).
    - Not done: a type_op for a type the IR computes at run time; `try` with `finally`; boxing of Float, Double, Short, Byte
      and Char (and boxing at suspend boundaries); `==` on two references other than strings and boxes compares
      identity (equals() is not dispatched on a class yet); a `Continuation.resumeWith` call on an arbitrary

@@ -223,9 +223,11 @@ struct Lowering {
     return b.create<memref::LoadOp>(loc, s, ValueRange{});
   }
 
-  /// A Kotlin string constant as a global: its bytes and a NUL, and its address.
+  /// A Kotlin String constant as a global: the String object's header (i32 class id 0x40000020, 4 bytes), its bytes
+  /// and a NUL, and its address.  The id is what lets `__kir_eq` tell a String from another object.
   Value stringConstant(Location loc, llvm::StringRef s) {
-    std::string bytes = s.str();
+    std::string bytes("\x20\x00\x00\x40\x00\x00\x00\x00", 8);
+    bytes += s.str();
     bytes.push_back('\0');
     std::string name = "__kir_str_" + std::to_string((*stringCounter)++);
     LLVM::GlobalOp global;
@@ -384,6 +386,9 @@ struct Lowering {
       if (!callees) return fail("no " + completionResumeWith + " for the completion");
       auto it = callees->find(completionResumeWith);
       if (it == callees->end()) return fail("no " + completionResumeWith + " for the completion");
+      // a startCoroutine block hands a failure to its completion (as Kotlin's coroutine machinery does): the pending
+      // exception is cleared before resumeWith runs
+      b.create<LLVM::StoreOp>(loc, nullPtr(loc), exceptionGlobal(loc));
       b.create<func::CallOp>(loc, it->second, ValueRange{completion, nullPtr(loc)});
     } else {
       b.create<func::CallOp>(loc, "__kir_cont_resume", TypeRange{}, ValueRange{completion, result});
@@ -452,6 +457,9 @@ struct Lowering {
     ll.callees = callees; ll.classes = classes; ll.module = module; ll.objectsWanted = objectsWanted;
     ll.stringCounter = stringCounter; ll.coroutines = coroutines; ll.blockCounter = blockCounter;
     ll.usedMalloc = usedMalloc; ll.anyCoroutine = anyCoroutine;
+    ll.statics = statics; ll.clinitGuards = clinitGuards;
+    ll.lambdas = lambdas; ll.nextClassId = nextClassId; ll.lambdaCounter = lambdaCounter; ll.dispatchCounter = dispatchCounter;
+    ll.entry = false;
     ll.coroutine = true;
     ll.completionResumeWith = resumeWith;
     for (auto [cap, arg] : llvm::zip(caps, entry->getArguments())) ll.map.map(cap, arg);
@@ -680,13 +688,13 @@ struct Lowering {
     ll.coroutines = coroutines; ll.blockCounter = blockCounter;
     ll.statics = statics; ll.clinitGuards = clinitGuards;
     ll.lambdas = lambdas; ll.nextClassId = nextClassId; ll.lambdaCounter = lambdaCounter; ll.dispatchCounter = dispatchCounter;
+    ll.b.setInsertionPointToEnd(entry);
     for (auto [i, cap] : llvm::enumerate(caps)) {
       Type t = capVals[i].getType();
       Value fp = ll.b.create<LLVM::GEPOp>(loc, ptr(), ll.b.getI8Type(), entry->getArgument(0), ArrayRef<LLVM::GEPArg>{16 + 8 * int(i)});
       ll.map.map(cap, ll.b.create<LLVM::LoadOp>(loc, t, fp));
     }
     for (auto [i, arg] : llvm::enumerate(lamBody.getArguments())) ll.map.map(arg, entry->getArgument(1 + i));
-    ll.b.setInsertionPointToEnd(entry);
     Block *body = ll.b.createBlock(&lifted.getBody());
     ll.b.setInsertionPointToEnd(entry);
     ll.b.create<cf::BranchOp>(loc, body);
@@ -796,7 +804,23 @@ struct Lowering {
     fn.getBody().push_back(exceptionExit);
     OpBuilder::InsertionGuard guard(b);
     b.setInsertionPointToEnd(exceptionExit);
-    if (coroutine) { coroutineReturn(loc, nullPtr(loc)); return exceptionExit; }
+    if (coroutine) {
+      // a startCoroutine block hands its failure to its completion (as Kotlin's coroutine machinery does): clear the
+      // exception, call resumeWith, and return the suspended sentinel so the call site does not call it again
+      if (!completionResumeWith.empty() && callees) {
+        auto it = callees->find(completionResumeWith);
+        if (it != callees->end()) {
+          b.create<LLVM::StoreOp>(loc, nullPtr(loc), exceptionGlobal(loc));
+          b.create<func::CallOp>(loc, it->second, ValueRange{completion, nullPtr(loc)});
+          Value mem = b.create<LLVM::CoroFreeOp>(loc, ptr(), coroToken, coroHandle);
+          b.create<func::CallOp>(loc, "free", TypeRange{}, ValueRange{mem});
+          b.create<cf::BranchOp>(loc, getCoroReturn(loc), ValueRange{suspendedValue(loc)});
+          return exceptionExit;
+        }
+      }
+      coroutineReturn(loc, nullPtr(loc));
+      return exceptionExit;
+    }
     if (entry) {
       b.create<func::CallOp>(loc, "__kir_uncaught", TypeRange{}, ValueRange{});
       Value one = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(1));
@@ -1032,6 +1056,39 @@ struct Lowering {
   /// constructors and functions of the module, and the primitive arithmetic, as the JVM computes it.  Integer
   /// arithmetic wraps, a shift count is taken modulo the width (ishl masks it), and what the JVM traps or saturates
   /// (integer division, a float to an integer) is refused.
+  /// A call of a coroutine (a top-level function or a member, the receiver first in `a`): the arguments, then this
+  /// coroutine's continuation and context; suspends here when it does, and gives the result slot after it resumes.
+  bool lowerCoroutineCall(kir::CallOp call, func::FuncOp callee, ArrayRef<Value> a, Location loc, Type rt) {
+    StringRef n = call.getCallee();
+    if (!coroutine || !coroHandle) return fail("a suspend call outside a coroutine: " + n);
+    bool unitResult = unit(call.getResult().getType());
+    if (!unitResult && rt != ptr()) return fail("a suspend function with a result that is not a reference: " + n);
+    FunctionType ct = callee.getFunctionType();
+    if (ct.getNumInputs() != a.size() + 2) return fail("a call of " + n + " with its defaults");
+    Value slot = entrySlot(ptr(), loc);
+    Value cont = b.create<func::CallOp>(loc, "__kir_cont_new", TypeRange{ptr()}, ValueRange{coroHandle, slot}).getResult(0);
+    SmallVector<Value> args(a.begin(), a.end());
+    if (!coerceArgs(args, ct.getInputs().drop_back(2), loc, n)) return false;
+    args.push_back(cont);
+    args.push_back(coroutineContext);
+    Value r = b.create<func::CallOp>(loc, callee, args).getResult(0);
+    checkException(loc);
+    Value sentinel = suspendedValue(loc);
+    Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, sentinel);
+    Block *goSuspend = new Block(), *sync = new Block(), *after = new Block();
+    fn.getBody().push_back(goSuspend); fn.getBody().push_back(sync); fn.getBody().push_back(after);
+    b.create<cf::CondBranchOp>(loc, isSuspended, goSuspend, ValueRange{}, sync, ValueRange{});
+    b.setInsertionPointToEnd(sync);
+    b.create<LLVM::StoreOp>(loc, r, slot);
+    b.create<cf::BranchOp>(loc, after);
+    b.setInsertionPointToEnd(goSuspend);
+    suspendHere(loc, after, cont);
+    b.setInsertionPointToEnd(after);
+    Value value = b.create<LLVM::LoadOp>(loc, ptr(), slot);
+    if (!unitResult && !mapResult(call, value, rt, loc)) return false;
+    return true;
+  }
+
   bool lowerCall(kir::CallOp call) {
     Location loc = call.getLoc();
     StringRef n = call.getCallee();
@@ -1279,7 +1336,7 @@ struct Lowering {
     if (!resolveMember(call, a, rt, member)) return false;
     if (member) {
       if (coroutines) if (auto kn = member->getAttrOfType<StringAttr>("kir.name"); kn && coroutines->contains(kn.getValue()))
-        return fail("a suspend member call is not lowered yet: " + n);
+        return lowerCoroutineCall(call, member, a, loc, rt);
       SmallVector<Value> args(a.begin(), a.end());
       if (!coerceArgs(args, member.getFunctionType().getInputs(), loc, n)) return false;
       auto c = b.create<func::CallOp>(loc, member, args);
@@ -1291,34 +1348,7 @@ struct Lowering {
     // continuation as its last argument, and suspends here when it does
     if (callees) if (auto it = callees->find(n); it != callees->end()) {
       func::FuncOp callee = it->second; FunctionType ct = callee.getFunctionType();
-      if (coroutines && coroutines->contains(n)) {
-        if (!coroutine || !coroHandle) return fail("a suspend call outside a coroutine: " + n);
-        bool unitResult = unit(call.getResult().getType());
-        if (!unitResult && rt != ptr()) return fail("a suspend function with a result that is not a reference: " + n);
-        if (ct.getNumInputs() != a.size() + 2) return fail("a call of " + n + " with its defaults");
-        Value slot = entrySlot(ptr(), loc);
-        Value cont = b.create<func::CallOp>(loc, "__kir_cont_new", TypeRange{ptr()}, ValueRange{coroHandle, slot}).getResult(0);
-        SmallVector<Value> args(a.begin(), a.end());
-        if (!coerceArgs(args, ct.getInputs().drop_back(2), loc, n)) return false;
-        args.push_back(cont);
-        args.push_back(coroutineContext);
-        Value r = b.create<func::CallOp>(loc, callee, args).getResult(0);
-        checkException(loc);
-        Value sentinel = suspendedValue(loc);
-        Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, sentinel);
-        Block *goSuspend = new Block(), *sync = new Block(), *after = new Block();
-        fn.getBody().push_back(goSuspend); fn.getBody().push_back(sync); fn.getBody().push_back(after);
-        b.create<cf::CondBranchOp>(loc, isSuspended, goSuspend, ValueRange{}, sync, ValueRange{});
-        b.setInsertionPointToEnd(sync);
-        b.create<LLVM::StoreOp>(loc, r, slot);
-        b.create<cf::BranchOp>(loc, after);
-        b.setInsertionPointToEnd(goSuspend);
-        suspendHere(loc, after, cont);
-        b.setInsertionPointToEnd(after);
-        Value value = b.create<LLVM::LoadOp>(loc, ptr(), slot);
-        if (!unitResult && !mapResult(call, value, rt, loc)) return false;
-        return true;
-      }
+      if (coroutines && coroutines->contains(n)) return lowerCoroutineCall(call, callee, a, loc, rt);
       SmallVector<Value> args(a.begin(), a.end());
       if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
       auto c = b.create<func::CallOp>(loc, callee, args);
@@ -1677,6 +1707,9 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         out[k.getSymName()] = fn;
       }
       SmallVector<kir::FuncOp> failed;
+      SmallVector<Operation *, 8> lambdasBefore;
+      for (auto &e : lambdas) lambdasBefore.push_back(e.first);
+      unsigned blocksBefore = blockCounter, dispatchBefore = dispatchCounter;
       for (kir::FuncOp k : live) {
         func::FuncOp fn = out[k.getSymName()];
         bool isCoro = coroutines.contains(k.getSymName());
@@ -1716,6 +1749,23 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
       }
       if (failed.empty()) break;
       for (auto &e : out) e.second.erase();
+      // a lambda, a startCoroutine block or a dispatch function made while a failed function was lowered goes with it
+      for (Operation &op : llvm::make_early_inc_range(m.getBody()->getOperations())) {
+        auto f = dyn_cast<func::FuncOp>(op);
+        if (!f) continue;
+        StringRef name = f.getSymName();
+        bool orphan = false;
+        if (name.starts_with("__kir_block_")) orphan = std::stoul(name.drop_front(strlen("__kir_block_")).str()) >= blocksBefore;
+        if (name.starts_with("__kir_dispatch_")) orphan = std::stoul(name.drop_front(strlen("__kir_dispatch_")).str()) >= dispatchBefore;
+        if (orphan) f.erase();
+      }
+      SmallVector<Operation *, 8> liftedNow;
+      for (auto &e : lambdas)
+        if (!llvm::is_contained(lambdasBefore, e.first)) {
+          if (func::FuncOp f = e.second.second; f && f->getParentOp() == m) f.erase();
+          liftedNow.push_back(e.first);
+        }
+      for (Operation *op : liftedNow) lambdas.erase(op);
       llvm::DenseSet<Operation *> drop;
       for (kir::FuncOp k : failed) drop.insert(k);
       llvm::erase_if(live, [&](kir::FuncOp k) { return drop.contains(k); });
