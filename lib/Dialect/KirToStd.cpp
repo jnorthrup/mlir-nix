@@ -914,9 +914,80 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
         return b.create<func::CallOp>(loc, "__kir_enum_name", TypeRange{ptr()}, ValueRange{x}).getResult(0);
       if (func::FuncOp tos = resolveMethod(name, "toString()"))
         return b.create<func::CallOp>(loc, tos, ValueRange{x}).getResult(0);
+      if (func::FuncOp dispatch = toStringDispatch(name, loc))
+        return b.create<func::CallOp>(loc, dispatch, ValueRange{x}).getResult(0);
       return b.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
     }
     return Value();
+  }
+
+  /// A function that calls the right class's toString() on a reference, or __kir_to_str for a class with none (a
+  /// String, a box) or an enum with no override (its name at byte 8).  Null when no class the static type could be
+  /// has a toString in the module.
+  func::FuncOp toStringDispatch(StringRef staticType, Location loc) {
+    if (!classes || !callees) return func::FuncOp();
+    SmallVector<std::pair<unsigned, func::FuncOp>> table;
+    bool allClasses = staticType.empty() || staticType == "kotlin.Any";
+    for (auto &e : *classes) {
+      const ClassInfo &ci = e.second;
+      if (!ci.concrete) continue;
+      if (!allClasses && ci.name != staticType.str() && !llvm::is_contained(ci.ancestors, staticType.str())) continue;
+      if (func::FuncOp f = resolveMethod(ci.name, "toString()")) table.push_back({ci.id, f});
+      else if (ci.enumClass) table.push_back({ci.id, func::FuncOp()});
+    }
+    if (table.empty()) return func::FuncOp();
+    llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
+    return makeToStringDispatch(table, loc);
+  }
+
+  func::FuncOp makeToStringDispatch(ArrayRef<std::pair<unsigned, func::FuncOp>> table, Location loc) {
+    std::string name = "__kir_tostring_" + std::to_string((*dispatchCounter)++);
+    func::FuncOp d;
+    {
+      OpBuilder::InsertionGuard g(b);
+      b.setInsertionPointToEnd(module.getBody());
+      d = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), {ptr()}, {ptr()}));
+    }
+    Block *entry = d.addEntryBlock();
+    Block *fallback = new Block(), *dispatch = new Block(), *ret = new Block();
+    d.getBody().push_back(fallback);
+    d.getBody().push_back(dispatch);
+    d.getBody().push_back(ret);
+    ret->addArgument(ptr(), loc);
+    OpBuilder db = OpBuilder::atBlockEnd(entry);
+    Value p = entry->getArgument(0);
+    Value null = db.create<LLVM::ZeroOp>(loc, ptr());
+    Value isnull = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, p, null);
+    db.create<cf::CondBranchOp>(loc, isnull, fallback, ValueRange{}, dispatch, ValueRange{});
+    // a null projects to the "null" text through __kir_to_str
+    db.setInsertionPointToEnd(fallback);
+    auto fb = db.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{p});
+    db.create<cf::BranchOp>(loc, ret, ValueRange{fb.getResult(0)});
+    // otherwise the class id picks the class's toString, an enum's name, or __kir_to_str
+    db.setInsertionPointToEnd(dispatch);
+    Value id = db.create<LLVM::LoadOp>(loc, db.getI32Type(), p);
+    for (auto &[cid, f] : table) {
+      Value c = db.create<arith::ConstantOp>(loc, db.getI32IntegerAttr(int32_t(cid)));
+      Value eq = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, id, c);
+      Block *hit = new Block(), *next = new Block();
+      d.getBody().push_back(hit);
+      d.getBody().push_back(next);
+      db.create<cf::CondBranchOp>(loc, eq, hit, ValueRange{}, next, ValueRange{});
+      db.setInsertionPointToEnd(hit);
+      if (f) {
+        auto c1 = db.create<func::CallOp>(loc, f, ValueRange{p});
+        db.create<cf::BranchOp>(loc, ret, ValueRange{c1.getResult(0)});
+      } else {
+        auto c1 = db.create<func::CallOp>(loc, "__kir_enum_name", TypeRange{ptr()}, ValueRange{p});
+        db.create<cf::BranchOp>(loc, ret, ValueRange{c1.getResult(0)});
+      }
+      db.setInsertionPointToEnd(next);
+    }
+    auto dflt = db.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{p});
+    db.create<cf::BranchOp>(loc, ret, ValueRange{dflt.getResult(0)});
+    db.setInsertionPointToEnd(ret);
+    db.create<func::ReturnOp>(loc, ret->getArgument(0));
+    return d;
   }
 
   /// Map a call's lowered result to its kir result, converting it back to the caller's type when it is boxed.
