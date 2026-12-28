@@ -928,7 +928,7 @@ struct Lowering {
   /// class's of the module, an enum's name, or the runtime's.  Null for a Float or a Double, whose text is not written yet.
   Value asString(Value x, StringRef kt, Location loc) {
     Type t = x.getType();
-    StringRef name = baseName(kt);
+    StringRef name = baseName(kt).split('<').first; // a List<String> is a List
     if (isa<FloatType>(t)) return {};
     if (t.isInteger(1)) return call("__kir_bool_to_str", ptr(), x, loc);
     if (name == "kotlin.Char" && t.isInteger(16)) return call("__kir_char_to_str", ptr(), x, loc);
@@ -1053,8 +1053,12 @@ struct Lowering {
     Block &params = lam.getBody().front();
     SmallVector<Type> ins{ptr()};
     for (BlockArgument p : params.getArguments()) {
-      if (!ty(p.getType())) return fail("a lambda parameter outside the core");
-      ins.push_back(ty(p.getType()));
+      Type pt = ty(p.getType());
+      if (!pt) { // a Unit parameter is carried as the unit object a caller (a Function1.invoke) passes
+        if (baseName(kotlinType(p.getType())) != "kotlin.Unit") return fail("a lambda parameter outside the core");
+        pt = ptr();
+      }
+      ins.push_back(pt);
     }
     Type kotlinResult = lam.getFunctionType().getResult(0), result = ty(kotlinResult);
     func::FuncOp lifted = make("__kir_lambda_" + Twine(number), ins, result ? TypeRange{result} : TypeRange{}, loc);
@@ -1382,6 +1386,7 @@ struct Lowering {
       store(v(s.getCell()), x, loc); return true;
     }
     if (auto call = dyn_cast<kir::CallOp>(op)) return lowerCall(call);
+    if (auto fr = dyn_cast<kir::FuncRefOp>(op)) return lowerFuncRef(fr);
     if (auto r = dyn_cast<kir::ReturnOp>(op)) return lowerReturn(r);
     if (auto g = dyn_cast<kir::GetStaticOp>(op)) {
       const StaticInfo *info = nullptr;
@@ -1578,6 +1583,71 @@ struct Lowering {
   /// String made of parts; an array's elements), the coroutine machinery and the CCEK lookup, the constructors, members and
   /// functions of the module, a lambda by its entry, and the runtime's functions by their Kotlin names.  Integer arithmetic
   /// wraps, a shift count is taken modulo the width (ishl masks it), and a float to an integer is refused.
+  /// kir.func_ref: a closure object whose entry at 8 is a thunk to the target function.  The thunk takes the closure and
+  /// each argument boxed (references), unboxes them to the target's lowered types, calls it, and boxes what it gives.  The
+  /// receiver, when the reference is bound to one, is captured at 16.
+  bool lowerFuncRef(kir::FuncRefOp fr) {
+    Location loc = fr.getLoc();
+    StringRef target = fr.getTarget();
+    auto it = sh.callees.find(target);
+    if (it == sh.callees.end()) return fail("a function reference to " + target + ", which stays kir");
+    Callee c = it->second;
+    FunctionType kt = c.kotlin;
+    if (!kt || kt.getNumResults() != 1) return fail("a function reference to " + target + " that does not give one value");
+    auto inputs = kt.getInputs();
+    size_t nb = fr.getBound() ? 1 : 0;
+    if (nb && inputs.size() < 1) return fail("a bound function reference to " + target + " that takes no receiver");
+    unsigned number = sh.lambdas++, id = sh.nextClassId++;
+    SmallVector<Type> ins{ptr()};
+    SmallVector<StringRef> argKt;
+    for (size_t i = nb; i < inputs.size(); ++i) {
+      Type t = ty(inputs[i]);
+      if (!t) return fail("a function reference to " + target + " with a parameter outside the core");
+      ins.push_back(ptr()); // the entry is called boxed; the thunk unboxes
+      argKt.push_back(kotlinType(inputs[i]));
+    }
+    func::FuncOp lifted = make("__kir_fref_" + Twine(number), ins, TypeRange{ptr()}, loc);
+    Block *entry = lifted.addEntryBlock();
+    Lowering ll(sh, lifted);
+    ll.b.setInsertionPointToEnd(entry);
+    SmallVector<Value> args;
+    size_t slot = 1;
+    if (nb) {
+      StringRef bkt = kotlinType(fr.getBound());
+      Value loaded = ll.b.create<LLVM::LoadOp>(loc, ptr(), ll.at(entry->getArgument(0), 16, loc));
+      Value b = ll.coerce(loaded, ty(fr.getBound().getType()), bkt, loc);
+      if (!b) return fail("a bound function reference to " + target + " whose receiver is outside the core");
+      args.push_back(b);
+    }
+    for (size_t i = nb; i < inputs.size(); ++i) {
+      Value x = ll.coerce(entry->getArgument(slot++), ty(inputs[i]), argKt[i - nb], loc);
+      if (!x) return fail("a function reference to " + target + " whose argument does not coerce");
+      args.push_back(x);
+    }
+    auto called = func::CallOp::create(ll.b, loc, c.fn, args);
+    StringRef rkt = kotlinType(kt.getResult(0));
+    Value out;
+    if (rkt == "kotlin.Unit") out = ll.unitObject(loc);
+    else {
+      if (called.getNumResults() != 1) return fail("a function reference to " + target + " whose result count differs");
+      out = ll.coerce(called.getResult(0), ptr(), rkt, loc);
+    }
+    if (!out) return fail("a function reference to " + target + " whose result does not coerce");
+    ll.b.create<func::ReturnOp>(loc, out);
+    Value obj = call("__kir_instance", ptr(), {int32(id, loc), int64(16 + 8 * int(nb), loc)}, loc);
+    Value address = func::ConstantOp::create(b, loc, lifted.getFunctionType(), lifted.getSymName());
+    b.create<LLVM::StoreOp>(loc, UnrealizedConversionCastOp::create(b, loc, ptr(), address).getResult(0), at(obj, 8, loc));
+    if (nb) {
+      Value bv = v(fr.getBound());
+      if (!bv) return fail("a bound function reference whose receiver is outside the core");
+      Value stored = coerce(bv, ptr(), kotlinType(fr.getBound()), loc);
+      if (!stored) return fail("a bound function reference whose receiver does not box");
+      b.create<LLVM::StoreOp>(loc, stored, at(obj, 16, loc));
+    }
+    map.map(fr.getResult(), obj);
+    return true;
+  }
+
   bool lowerCall(kir::CallOp call) {
     Location loc = call.getLoc();
     StringRef n = call.getCallee();
