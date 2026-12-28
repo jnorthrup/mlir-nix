@@ -184,7 +184,7 @@ struct Lowering {
   llvm::StringMap<Value> jumps;
   /// A `for` over an Int progression or an array: its iterator is seen by the loop alone and is no object here.  `next` and
   /// `more` are slots; an array's loop has the array, its size for `last`, and no `more`.
-  struct Counter { Value next, last, step, more, array; };
+  struct Counter { Value next, last, step, more, array; bool chars = false; };
   llvm::DenseMap<Value, Counter> counters; // by the kir value that is the iterator
   /// the loops a break or a continue can be of, the innermost last, each with the finallies that are outside it
   struct Loop { Block *condition, *after; size_t finallies; };
@@ -728,12 +728,13 @@ struct Lowering {
   /// names no class the image knows.
   Value instanceof(Value x, StringRef type, Location loc) {
     if (!isa<LLVM::LLVMPointerType>(x.getType())) return {};
-    StringRef name = baseName(type);
+    StringRef full = baseName(type);
+    StringRef name = full.split('<').first; // Map<*, *> is Map
     Value notNull = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, x, nullPtr(loc));
     if (name == "kotlin.Any") return notNull;
     SmallVector<unsigned> ids;
-    if (unsigned id = runtimeId(name)) ids.push_back(id);
-    auto known = sh.classes.find(name.split('<').first);
+    if (unsigned id = runtimeId(full)) ids.push_back(id);
+    auto known = sh.classes.find(name);
     for (auto &e : sh.classes)
       if (e.second.concrete && (e.first() == name || llvm::is_contained(e.second.ancestors, name.str()))) ids.push_back(e.second.id);
     if (ids.empty() && known == sh.classes.end()) return {};
@@ -891,10 +892,11 @@ struct Lowering {
     target = {};
     size_t open = n.find('(');
     auto [owner, method] = n.substr(0, open).rsplit('.');
-    if (a.empty() || a[0].getType() != ptr() || !sh.classes.contains(owner)) return true;
+    if (a.empty() || a[0].getType() != ptr()) return true;
     std::string lacking;
-    Table table = implementations(owner, (method + n.substr(open)).str(), &lacking);
-    if (!lacking.empty()) return fail("no lowered implementation of " + n + " for " + lacking);
+    bool ours = sh.classes.contains(owner);
+    Table table = implementations(owner, (method + n.substr(open)).str(), ours ? &lacking : nullptr);
+    if (ours && !lacking.empty()) return fail("no lowered implementation of " + n + " for " + lacking);
     if (table.empty()) return true;
     target = table[0].second;
     if (oneFunction(table)) return true;
@@ -1500,7 +1502,9 @@ struct Lowering {
         c.array = x;
         c.last = this->call("__kir_len", i32, x, loc);
         store(c.next, int32(0, loc), loc);
-      } else if (type == "kotlin.ranges.IntRange" || type == "kotlin.ranges.IntProgression") {
+      } else if (type == "kotlin.ranges.IntRange" || type == "kotlin.ranges.IntProgression" ||
+                 type == "kotlin.ranges.CharRange" || type == "kotlin.ranges.CharProgression") {
+        c.chars = type.ends_with("CharRange") || type.ends_with("CharProgression");
         Value first = this->call("__kir_first", i32, x, loc);
         c.last = this->call("__kir_last", i32, x, loc);
         c.step = this->call("__kir_step_of", i32, x, loc);
@@ -1535,6 +1539,7 @@ struct Lowering {
     Value on = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, x, c.last);
     store(c.next, arith::SelectOp::create(b, loc, on, arith::AddIOp::create(b, loc, x, c.step), x), loc);
     store(c.more, on, loc);
+    if (c.chars) x = b.create<arith::TruncIOp>(loc, b.getI16Type(), x);
     return mapResult(call, x, "", loc);
   }
 
@@ -1664,6 +1669,12 @@ struct Lowering {
         return true;
       }
     }
+    if (n == "kotlin.Any.hashCode()" && a.size() == 1 && a[0].getType() == ptr()) {
+      Table table = implementations("kotlin.Any", "hashCode()");
+      if (table.empty()) return give(this->call("__kir_any_hash_base", b.getI32Type(), a, loc));
+      func::FuncOp chosen = dispatcher(table, "any_hash", {ptr()}, b.getI32Type(), "__kir_any_hash_base", loc);
+      return give(func::CallOp::create(b, loc, chosen, a).getResult(0));
+    }
     if (n == "kotlin.Any.<init>()") return true;
     // an enum's entries are its values (the list's members are not lowered), and one of them by its name
     if (head == "kotlin.enums.enumEntries" && a.size() == 1) return give(a[0]);
@@ -1786,6 +1797,11 @@ struct Lowering {
         Value d = b.create<arith::SelectOp>(loc, isM1, b.create<arith::ConstantOp>(loc, b.getIntegerAttr(t, 1)), a[1]);
         if (m == "div") r = b.create<arith::SelectOp>(loc, isM1, b.create<arith::SubIOp>(loc, zero, a[0]), b.create<arith::DivSIOp>(loc, a[0], d));
         else r = b.create<arith::RemSIOp>(loc, a[0], d); // x % 1 is 0, as x % -1
+      }
+      else if (in && a.size() == 1 && rt && rt.isInteger(32) && m == "hashCode" && !t.isInteger(32)) {
+        r = t.isInteger(64) ? this->call("__kir_long_hash", b.getI32Type(), a, loc)
+                            : (isa<IntegerType>(t) ? Value(b.create<arith::ExtUIOp>(loc, b.getI32Type(), a[0])) : Value());
+        if (n.starts_with("kotlin.Char")) r = b.create<arith::ExtUIOp>(loc, b.getI32Type(), a[0]);
       }
       else if (in && a.size() == 2 && a[1].getType() == t && m == "compareTo" && rt && rt.isInteger(32)) {
         // Kotlin's compareTo: -1, 0 or 1 (Char by its code)
@@ -2003,7 +2019,26 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         info.chain.push_back(info.name);
         for (size_t at = 0; at < info.chain.size(); ++at) {
           auto r = raw.find(info.chain[at]);
-          if (r == raw.end()) continue;
+          if (r == raw.end()) {
+            // a supertype that is the runtime's or Kotlin's: the interfaces it extends are known here
+            StringRef above = llvm::StringSwitch<StringRef>(info.chain[at])
+                                  .Case("kotlin.collections.MutableMap", "kotlin.collections.Map")
+                                  .Case("kotlin.collections.MutableList", "kotlin.collections.List")
+                                  .Case("kotlin.collections.MutableSet", "kotlin.collections.Set")
+                                  .Case("kotlin.collections.MutableCollection", "kotlin.collections.Collection")
+                                  .Case("kotlin.collections.MutableIterable", "kotlin.collections.Iterable")
+                                  .Case("kotlin.collections.MutableIterator", "kotlin.collections.Iterator")
+                                  .Case("kotlin.collections.List", "kotlin.collections.Collection")
+                                  .Case("kotlin.collections.Set", "kotlin.collections.Collection")
+                                  .Case("kotlin.collections.Collection", "kotlin.collections.Iterable")
+                                  .Case("kotlin.collections.MutableMap.MutableEntry", "kotlin.collections.Map.Entry")
+                                  .Default("");
+            if (!above.empty() && !llvm::is_contained(info.chain, above.str()) && above != info.name) {
+              info.chain.push_back(above.str());
+              info.ancestors.push_back(above.str());
+            }
+            continue;
+          }
           for (StringRef base : [&] {
                  SmallVector<StringRef> bases;
                  if (!r->second.superclass.empty()) bases.push_back(r->second.superclass);
@@ -2012,7 +2047,10 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
                }()) {
             std::string b = base.split('<').first.str();
             if (b == info.name || llvm::is_contained(info.chain, b)) continue;
-            if (raw.find(b) != raw.end()) { info.chain.push_back(b); info.ancestors.push_back(b); }
+            // a supertype the module does not declare (Kotlin's List, Map) is kept too: a call on it dispatches to the
+            // module's classes that have it among their ancestors, and `is` matches them by their ids
+            info.chain.push_back(b);
+            info.ancestors.push_back(b);
           }
         }
       }

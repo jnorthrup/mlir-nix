@@ -776,7 +776,7 @@ func.func private @__kir_substring_from(%s: !llvm.ptr, %from: i32) -> !llvm.ptr
   return %r : !llvm.ptr
 }
 
-func.func private @__kir_char_at(%s: !llvm.ptr, %i: i32) -> i16 attributes {kir.names = ["kotlin.String.get(kotlin.Int)"]} {
+func.func private @__kir_char_at(%s: !llvm.ptr, %i: i32) -> i16 attributes {kir.names = ["kotlin.String.get(kotlin.Int)", "kotlin.CharSequence.get(kotlin.Int)"]} {
   %n = func.call @__kir_len(%s) : (!llvm.ptr) -> i32
   %none = arith.constant 0 : i16
   %in = arith.cmpi ult, %i, %n : i32
@@ -949,6 +949,43 @@ func.func private @__kir_sb_append(%sb: !llvm.ptr, %s: !llvm.ptr) -> !llvm.ptr {
   llvm.store %need, %lp : i32, !llvm.ptr
   return %sb : !llvm.ptr
 }
+// StringBuilder.setLength(n): the length becomes n, the byte after it NUL
+func.func private @__kir_sb_set_len(%sb: !llvm.ptr, %n: i32) -> !llvm.ptr
+    attributes {kir.names = ["java.lang.StringBuilder.setLength(kotlin.Int)"]} {
+  %lp = llvm.getelementptr %sb[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %tp = llvm.getelementptr %sb[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %held = llvm.load %tp : !llvm.ptr -> !llvm.ptr
+  %n64 = arith.extui %n : i32 to i64
+  %at = llvm.getelementptr %held[%n64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %zero = arith.constant 0 : i8
+  llvm.store %zero, %at : i8, !llvm.ptr
+  llvm.store %n, %lp : i32, !llvm.ptr
+  return %sb : !llvm.ptr
+}
+// StringBuilder.deleteCharAt(index): the bytes after it shift left one
+func.func private @__kir_sb_delete(%sb: !llvm.ptr, %index: i32) -> !llvm.ptr
+    attributes {kir.names = ["java.lang.StringBuilder.deleteCharAt(kotlin.Int)"]} {
+  %lp = llvm.getelementptr %sb[4] : (!llvm.ptr) -> !llvm.ptr, i8
+  %tp = llvm.getelementptr %sb[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %len = llvm.load %lp : !llvm.ptr -> i32
+  %c1 = arith.constant 1 : i32
+  %held = llvm.load %tp : !llvm.ptr -> !llvm.ptr
+  %i64 = arith.extui %index : i32 to i64
+  %i1 = arith.addi %index, %c1 : i32
+  %i164 = arith.extui %i1 : i32 to i64
+  %from = llvm.getelementptr %held[%i164] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %to = llvm.getelementptr %held[%i64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %lenm1 = arith.subi %len, %c1 : i32
+  %cnt = arith.subi %lenm1, %index : i32
+  %cnt64 = arith.extui %cnt : i32 to i64
+  "llvm.intr.memmove"(%to, %from, %cnt64) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  llvm.store %lenm1, %lp : i32, !llvm.ptr
+  %end = llvm.getelementptr %to[%cnt64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %zero = arith.constant 0 : i8
+  llvm.store %zero, %end : i8, !llvm.ptr
+  return %sb : !llvm.ptr
+}
+
 func.func private @__kir_sb_append_line(%sb: !llvm.ptr, %s: !llvm.ptr) -> !llvm.ptr
     attributes {kir.names = ["kotlin.text.appendLine(java.lang.StringBuilder,kotlin.String?)"]} {
   %nl = llvm.mlir.addressof @__kir_w_line : !llvm.ptr
@@ -1036,6 +1073,67 @@ func.func private @__kir_eq(%a: !llvm.ptr, %b: !llvm.ptr) -> i1 {
 
 func.func private @__kir_int_hash(%x: i32) -> i32 attributes {kir.names = ["kotlin.Int.hashCode()"]} {
   return %x : i32
+}
+// the hash of an object whose static type is Any: a String by its bytes, a box by what it holds; a module object by its
+// own hashCode() is dispatched apart (--kir-to-std's dispatcher), this is the rest and what has none
+func.func private @__kir_any_hash_base(%p: !llvm.ptr) -> i32 {
+  %c0b = arith.constant 0 : i32
+  %c32_64 = arith.constant 32 : i64
+  %zero32 = arith.constant 0 : i32
+  %str = arith.constant 1073741856 : i32
+  %id = llvm.load %p : !llvm.ptr -> i32
+  %isstr = arith.cmpi eq, %id, %str : i32
+  cf.cond_br %isstr, ^text, ^box
+^text:
+  %h = func.call @__kir_str_hash(%p) : (!llvm.ptr) -> i32
+  return %h : i32
+^box:
+  %c1 = arith.constant 1073741825 : i32
+  %c2 = arith.constant 1073741826 : i32
+  %c3 = arith.constant 1073741827 : i32
+  %c4 = arith.constant 1073741828 : i32
+  %c5 = arith.constant 1073741829 : i32
+  %c6 = arith.constant 1073741830 : i32
+  %bits = llvm.getelementptr %p[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %whole = llvm.load %bits : !llvm.ptr -> i64
+  %low = arith.trunci %whole : i64 to i32
+  %hi = arith.shrui %whole, %c32_64 : i64
+  %lx = arith.xori %whole, %hi : i64
+  %longh = arith.trunci %lx : i64 to i32
+  %isint = arith.cmpi eq, %id, %c1 : i32
+  cf.cond_br %isint, ^int, ^more
+^int:
+  return %low : i32
+^more:
+  %islong = arith.cmpi eq, %id, %c2 : i32
+  cf.cond_br %islong, ^long, ^more2
+^long:
+  return %longh : i32
+^more2:
+  %isbool = arith.cmpi eq, %id, %c3 : i32
+  cf.cond_br %isbool, ^bool, ^more3
+^bool:
+  %tv = arith.constant 1231 : i32
+  %fv = arith.constant 1237 : i32
+  %b = arith.andi %low, %c1 : i32
+  %nz = arith.cmpi ne, %b, %zero32 : i32
+  %bh = arith.select %nz, %tv, %fv : i32
+  return %bh : i32
+^more3:
+  %ischar = arith.cmpi eq, %id, %c6 : i32
+  cf.cond_br %ischar, ^char, ^more4
+^char:
+  return %low : i32
+^more4:
+  %isbyte = arith.cmpi eq, %id, %c4 : i32
+  %isshort = arith.cmpi eq, %id, %c5 : i32
+  %small = arith.ori %isbyte, %isshort : i1
+  cf.cond_br %small, ^small, ^none
+^small:
+  return %low : i32
+^none:
+  %z = arith.constant 0 : i32
+  return %z : i32
 }
 func.func private @__kir_long_hash(%x: i64) -> i32 attributes {kir.names = ["kotlin.Long.hashCode()"]} {
   %c32 = arith.constant 32 : i64
@@ -1309,6 +1407,13 @@ func.func private @__kir_progression(%first: i32, %last: i32, %step: i32) -> !ll
 func.func private @__kir_range_to(%a: i32, %b: i32) -> !llvm.ptr attributes {kir.names = ["kotlin.Int.rangeTo(kotlin.Int)"]} {
   %c1 = arith.constant 1 : i32
   %r = func.call @__kir_progression(%a, %b, %c1) : (i32, i32, i32) -> !llvm.ptr
+  return %r : !llvm.ptr
+}
+
+func.func private @__kir_char_range_to(%a: i16, %b: i16) -> !llvm.ptr attributes {kir.names = ["kotlin.Char.rangeTo(kotlin.Char)"]} {
+  %a32 = arith.extui %a : i16 to i32
+  %b32 = arith.extui %b : i16 to i32
+  %r = func.call @__kir_range_to(%a32, %b32) : (i32, i32) -> !llvm.ptr
   return %r : !llvm.ptr
 }
 // a until b is a..b-1, and 1..0 where b has none before it
