@@ -14,4 +14,6 @@ SECTIONS {
   . += 0x100000;
   stack_top = .;
   image_size = stack_top - _start;
+  /* nothing unwinds here; unnamed, the tables would go before .text, and start.S, where there is no .rodata to go after */
+  /DISCARD/ : { *(.eh_frame*) }
 }
