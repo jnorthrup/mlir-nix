@@ -209,6 +209,21 @@ func.func private @__kir_make_exception(%name: !llvm.ptr, %message: !llvm.ptr, %
   return %p : !llvm.ptr
 }
 
+// an exception of a module class that extends Throwable: the runtime object carries its class's name at 8, the module
+// instance at 16 (where a runtime exception's message is), and its classes string at 24
+func.func private @__kir_wrap_exception(%obj: !llvm.ptr, %name: !llvm.ptr, %classes: !llvm.ptr) -> !llvm.ptr {
+  %c32 = arith.constant 32 : i64
+  %id = arith.constant 1073741840 : i32
+  %e = func.call @__kir_new(%id, %c32) : (i32, i64) -> !llvm.ptr
+  %np = llvm.getelementptr %e[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %name, %np : !llvm.ptr, !llvm.ptr
+  %mp = llvm.getelementptr %e[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %obj, %mp : !llvm.ptr, !llvm.ptr
+  %cp = llvm.getelementptr %e[24] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %classes, %cp : !llvm.ptr, !llvm.ptr
+  return %e : !llvm.ptr
+}
+
 func.func private @__kir_throw(%name: !llvm.ptr, %message: !llvm.ptr, %classes: !llvm.ptr) {
   %e = func.call @__kir_make_exception(%name, %message, %classes) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
   %pending = llvm.mlir.addressof @__kir_exception : !llvm.ptr

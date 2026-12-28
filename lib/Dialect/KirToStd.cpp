@@ -186,6 +186,7 @@ struct Lowering {
   /// `more` are slots; an array's loop has the array, its size for `last`, and no `more`.
   struct Counter { Value next, last, step, more, array; bool chars = false; };
   llvm::DenseMap<Value, Counter> counters; // by the kir value that is the iterator
+  std::string currentCatchType;             // the Kotlin type of the catch region around (for a module exception's payload)
   /// the loops a break or a continue can be of, the innermost last, each with the finallies that are outside it
   struct Loop { Block *condition, *after; size_t finallies; };
   SmallVector<Loop> loops;
@@ -1137,6 +1138,26 @@ struct Lowering {
     for (StringRef c = name; !c.empty(); c = throwableAbove(c)) all += (c + ":").str();
     return all + "kotlin.Throwable:";
   }
+  /// Whether a class of the module extends a runtime Throwable (its chain reaches java.lang.Exception or another).
+  bool moduleThrowable(StringRef n) const {
+    auto it = sh.classes.find(n);
+    if (it == sh.classes.end()) return false;
+    for (const std::string &c : it->second.chain)
+      if (c != n.str() && (c == "java.lang.Throwable" || !throwableAbove(c).empty())) return true;
+    return false;
+  }
+  /// The classes string of a module class that extends a runtime Throwable: its own name, its module superclasses, then
+  /// the runtime ones above them, each between colons, as __kir_exception_matches reads them.
+  std::string throwClassesOf(StringRef n) const {
+    std::string all = ":";
+    for (const std::string &c : sh.classes.find(n)->second.chain) {
+      if (sh.classes.contains(c)) { all += c + ":"; continue; }
+      if (c == "java.lang.Throwable" || !throwableAbove(c).empty())
+        for (StringRef t = c; !t.empty(); t = throwableAbove(t)) all += (t + ":").str();
+      break;
+    }
+    return all + "kotlin.Throwable:";
+  }
   /// Throw a runtime exception where `ok` does not hold; its message is made there.
   void guard(Value ok, StringRef name, llvm::function_ref<Value()> message, Location loc) {
     Block *bad = block(), *on = block();
@@ -1238,9 +1259,11 @@ struct Lowering {
         b.create<LLVM::StoreOp>(loc, nullPtr(loc), excAddr);
         Value outer = currentException;
         currentException = exc;
+        std::string outerType = std::exchange(currentCatchType, baseName(co.getType()).str());
         Value caught;
         if (!region(co.getBody(), caught) || !give(caught, resultSlot, rt, normal, loc)) return false;
         currentException = outer;
+        currentCatchType = outerType;
         b.setInsertionPointToEnd(next);
       }
     // no catch matched: the exception stays pending; run finally, then propagate
@@ -1459,8 +1482,13 @@ struct Lowering {
     if (auto th = dyn_cast<kir::ThrowOp>(op)) {
       Value x = v(th.getValue());
       StringRef name = baseName(kotlinType(th.getValue()));
-      if (!x || sh.classes.contains(name)) return fail("a throw of " + name);
-      b.create<LLVM::StoreOp>(loc, x, exceptionGlobal(loc));
+      if (!x) return fail("a throw of " + name);
+      if (sh.classes.contains(name)) {
+        // a module class that extends a runtime Throwable: wrapped once, its instance as the message slot's payload
+        if (!moduleThrowable(name)) return fail("a throw of " + name);
+        Value wrap = call("__kir_wrap_exception", ptr(), {x, stringConstant(loc, name), stringConstant(loc, throwClassesOf(name))}, loc);
+        b.create<LLVM::StoreOp>(loc, wrap, exceptionGlobal(loc));
+      } else b.create<LLVM::StoreOp>(loc, x, exceptionGlobal(loc));
       b.create<cf::BranchOp>(loc, thrown(loc));
       return true;
     }
@@ -1475,7 +1503,10 @@ struct Lowering {
     }
     if (auto cp = dyn_cast<kir::CatchParamOp>(op)) {
       if (!currentException) return fail("kir.catch_param outside a catch");
-      map.map(cp.getResult(), currentException);
+      Value bound = currentException;
+      if (!currentCatchType.empty() && sh.classes.contains(currentCatchType) && moduleThrowable(currentCatchType))
+        bound = b.create<LLVM::LoadOp>(loc, ptr(), at(bound, 16, loc));
+      map.map(cp.getResult(), bound);
       return true;
     }
     if (isa<kir::UnreachableOp>(op)) { b.create<LLVM::UnreachableOp>(loc); return true; }
@@ -1590,6 +1621,9 @@ struct Lowering {
     // the comparisons kotlin.internal.ir names, on two values of one type; == of a primitive and a reference is of two boxes
     if (head.starts_with("kotlin.internal.ir.") && a.size() == 2) {
       StringRef op = head.drop_front(strlen("kotlin.internal.ir."));
+      // a comparison of two nullable primitives the front end did not cast is on the values in their boxes
+      if (a[0].getType() == ptr() && a[1].getType() == ptr() && baseName(kts[0]) == baseName(kts[1]) && prim(baseName(kts[0])))
+        for (unsigned i : {0, 1}) a[i] = b.create<LLVM::LoadOp>(loc, prim(baseName(kts[0])), at(a[i], 16, loc));
       if (a[0].getType() != a[1].getType())
         for (unsigned i : {0, 1}) if (!(a[i] = coerce(a[i], ptr(), kts[i], loc))) return fail("a call of " + n);
       Type t = a[0].getType();
@@ -1688,6 +1722,9 @@ struct Lowering {
       return give(r);
     }
     // an exception made, of a message or none and of a cause, which is not kept; and its message
+    if (StringRef made = head; made.consume_back(".<init>"))
+      if (a.size() >= 1 && a[0].getType() == ptr() && sh.classes.contains(baseName(kotlinType(call.getArgs()[0]))) && moduleThrowable(baseName(kotlinType(call.getArgs()[0]))))
+        return true; // a module exception's super constructor: the wrapper is made where it is thrown
     if (StringRef made = head; made.consume_back(".<init>"))
       if (std::string classes = classesOf(made); !classes.empty()) {
         unsigned params = n.ends_with("()") ? 0 : 1 + n.count(',');
