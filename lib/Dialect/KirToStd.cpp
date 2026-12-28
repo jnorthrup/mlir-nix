@@ -754,11 +754,76 @@ struct Lowering {
 
   using Table = SmallVector<std::pair<unsigned, Callee>>;
 
+  /// A signature without the annotations kir writes into it (`@[UnsafeVariance]`) and with its type variables numbered by
+  /// first appearance (`E of kotlin.collections.KList` -> `#0`, `K of kotlin.collections.Map` -> `#1`): a member call
+  /// names the interface's variables (`add(E of kotlin.collections.MutableList)`) and its implementation its own.
+  static std::string canonicalSignature(StringRef s) {
+    std::string text;
+    for (size_t i = 0; i < s.size();)
+      if (s[i] == '@' && i + 1 < s.size() && s[i + 1] == '[') {
+        size_t j = s.find(']', i + 2);
+        i = j == StringRef::npos ? s.size() : j + 1;
+      } else text.push_back(s[i++]);
+    auto word = [](char c) { return llvm::isAlnum(c) || c == '_' || c == '.' || c == '$'; };
+    std::string out;
+    llvm::StringMap<unsigned> numbers;
+    for (size_t i = 0; i < text.size();) {
+      size_t pos = text.find(" of ", i);
+      // the variable is only there when a word stands before " of " and after it
+      size_t b = pos == std::string::npos ? pos : pos;
+      if (pos != std::string::npos) {
+        b = pos;
+        while (b > 0 && word(text[b - 1]) && text[b - 1] != '.') --b;
+        size_t e = pos + 4;
+        while (e < text.size() && word(text[e])) ++e;
+        if (b == pos || e == pos + 4) { out.append(text, i, pos + 4 - i); i = pos + 4; continue; }
+        auto [it, added] = numbers.insert({text.substr(b, pos - b), numbers.size()});
+        out.append(text, i, b - i);
+        out += "#";
+        i = e;
+      } else { out.append(text, i, std::string::npos); break; }
+    }
+    std::string tight;
+    for (char c : out) if (!llvm::isSpace(c)) tight.push_back(c);
+    return tight;
+  }
+
+  /// Whether a canonical signature (`#` for a type variable) names the same method as a candidate's canonical one: a `#`
+  /// in the wanted one matches whatever type stands there (`kotlin.Comparator.compare(#,#)` finds a compare of Any?).
+  static bool sameSignature(StringRef want, StringRef have) {
+    size_t i = 0, j = 0;
+    while (i < want.size()) {
+      if (want[i] == '#') {
+        if (j < have.size() && have[j] == '#') { ++i, ++j; continue; }
+        // one type: a name, with any <...> after it, and a trailing ?
+        size_t t = j;
+        while (j < have.size() && (llvm::isAlnum(have[j]) || have[j] == '_' || have[j] == '.' || have[j] == '?' || have[j] == '*')) ++j;
+        int depth = 0;
+        if (j < have.size() && have[j] == '<') do {
+          depth += have[j] == '<'; depth -= have[j] == '>'; ++j;
+        } while (j < have.size() && depth > 0);
+        if (j == t) return false;
+        if (j < have.size() && have[j] == '?') ++j;
+        ++i;
+        continue;
+      }
+      if (j >= have.size() || want[i] != have[j]) return false;
+      ++i, ++j;
+    }
+    return j == have.size();
+  }
+
   /// The function that is `signature` for a class: its own, or the nearest of its supertypes'.
   Callee resolveMethod(StringRef className, StringRef signature) const {
     if (auto it = sh.classes.find(className); it != sh.classes.end())
-      for (const std::string &c : it->second.chain)
+      for (const std::string &c : it->second.chain) {
         if (auto f = sh.callees.find((c + "." + signature).str()); f != sh.callees.end()) return f->second;
+        std::string want = canonicalSignature(signature);
+        for (auto &e : sh.callees) {
+          StringRef name = e.first();
+          if (name.starts_with(c + ".") && sameSignature(want, canonicalSignature(name.drop_front(c.size() + 1)))) return e.second;
+        }
+      }
     return {};
   }
 
@@ -1721,6 +1786,23 @@ struct Lowering {
         Value d = b.create<arith::SelectOp>(loc, isM1, b.create<arith::ConstantOp>(loc, b.getIntegerAttr(t, 1)), a[1]);
         if (m == "div") r = b.create<arith::SelectOp>(loc, isM1, b.create<arith::SubIOp>(loc, zero, a[0]), b.create<arith::DivSIOp>(loc, a[0], d));
         else r = b.create<arith::RemSIOp>(loc, a[0], d); // x % 1 is 0, as x % -1
+      }
+      else if (in && a.size() == 2 && a[1].getType() == t && m == "compareTo" && rt && rt.isInteger(32)) {
+        // Kotlin's compareTo: -1, 0 or 1 (Char by its code)
+        bool u = n.starts_with("kotlin.Char.");
+        Value lt = b.create<arith::CmpIOp>(loc, u ? arith::CmpIPredicate::ult : arith::CmpIPredicate::slt, a[0], a[1]);
+        Value gt = b.create<arith::CmpIOp>(loc, u ? arith::CmpIPredicate::ugt : arith::CmpIPredicate::sgt, a[0], a[1]);
+        Type i32 = b.getI32Type();
+        r = b.create<arith::SelectOp>(loc, lt, b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(-1)),
+                                      b.create<arith::SelectOp>(loc, gt, b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(1)), b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(0))));
+        (void)i32;
+        if (rt && rt != b.getI32Type()) r = b.create<arith::TruncIOp>(loc, rt, r);
+      }
+      else if (fl && a.size() == 2 && a[1].getType() == t && m == "compareTo" && rt && rt.isInteger(32)) {
+        Value lt = b.create<arith::CmpFOp>(loc, arith::CmpFPredicate::OLT, a[0], a[1]);
+        Value gt = b.create<arith::CmpFOp>(loc, arith::CmpFPredicate::OGT, a[0], a[1]);
+        r = b.create<arith::SelectOp>(loc, lt, b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(-1)),
+                                      b.create<arith::SelectOp>(loc, gt, b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(1)), b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(0))));
       }
       else if (isa<IntegerType>(t) && same && m == "and") r = b.create<arith::AndIOp>(loc, a[0], a[1]);
       else if (isa<IntegerType>(t) && same && m == "or") r = b.create<arith::OrIOp>(loc, a[0], a[1]);
