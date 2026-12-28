@@ -100,7 +100,7 @@ let
             // opt (a ? ref) { inherit (a) ref; }
             // opt (a ? rev) { inherit (a) rev; }
             // opt (a ? submodules) { inherit (a) submodules; }); in
-          g
+          if g ? dirtyRev then removeAttrs g [ "rev" "shortRev" "revCount" ] else g
         else if t == "path" then
           let out = builtins.path { path = a.path; name = "source"; }; in
           { outPath = out; narHash = builtins.fsNarHash { path = toString a.path; algo = "sha256"; }; }

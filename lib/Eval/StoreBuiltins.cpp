@@ -4,6 +4,7 @@
 #include "Nix/Prefetch.h"
 #include "Nix/Eval.h"
 #include "Nix/Numbers.h"
+#include "llvm/ADT/StringSet.h"
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -431,39 +432,70 @@ static void fetchGit(EvalState &st, A args, Value &v, PosPtr pos) {
   } else url = urlOf(*args[0]);
   if (st.settings.pureEval && rev.empty())
     throw EvalError("in pure evaluation mode, 'fetchGit' requires a Git revision", pos);
-  composite::Text tmp = nixsys::tempDir("mlnix-git");
-  if (tmp.empty()) throw EvalError("cannot create temporary directory", pos);
-  Gone gone{tmp.c_str()}; // the checkout, however this ends
-  composite::Text dir = composite::cat(tmp, "/checkout");
-  composite::Text out;
-  composite::MutableSeries<composite::Text> cloneArgs = {"clone", "--quiet"};
-  if (shallow && rev.empty()) cloneArgs.append("--depth=1");
-  if (!ref.empty() && rev.empty()) {
-    cloneArgs.append("--branch");
-    cloneArgs.append(ref.rfind("refs/heads/", 0) == 0 ? composite::Text(ref.substr(11)) : ref.clone());
-  }
-  cloneArgs.append(url.clone());
-  cloneArgs.append(dir.clone());
-  if (nixstore::runProgram("git", cloneArgs, &out) != 0) throw EvalError(composite::cat("failed to clone '", url, "'"), pos);
-  if (!rev.empty() && nixstore::runProgram("git", progArgs("-C", dir, "checkout", "--quiet", rev), &out) != 0)
-    throw EvalError(composite::cat("cannot find Git revision '", rev, "' in '", url, "'"), pos);
-  if (submodules) nixstore::runProgram("git", progArgs("-C", dir, "submodule", "update", "--init", "--recursive", "--quiet"), &out);
-  composite::Text headRev;
-  nixstore::runProgram("git", progArgs("-C", dir, "rev-parse", "HEAD"), &headRev);
-  while (!headRev.empty() && isspace((unsigned char)headRev.back())) headRev.pop_back();
-  composite::Text countS, timeS;
-  nixstore::runProgram("git", progArgs("-C", dir, "rev-list", "--count", "HEAD"), &countS);
-  nixstore::runProgram("git", progArgs("-C", dir, "log", "-1", "--format=%ct", "HEAD"), &timeS);
-  // Export the tree without .git.
-  nixstore::deletePathRecursive(composite::cat(dir, "/.git"));
-  composite::Text dst;
+  // what `git -C repo ...` prints, without its last newline
+  auto git = [](std::string_view repo, auto... words) {
+    composite::Text o;
+    nixstore::runProgram("git", progArgs("-C", repo, words...), &o);
+    while (!o.empty() && isspace((unsigned char)o.back())) o.pop_back();
+    return o;
+  };
+  // A checkout on this machine with changes that are not committed, when no commit is asked for: as Nix, its tracked files as
+  // they are, under no revision but that of the commit they were changed from.
+  composite::Text from(url.rfind("file://", 0) == 0 ? url.substr(7) : std::string_view(url)), dst, headRev, dirtyRev, countS, timeS;
+  bool dirty = ref.empty() && rev.empty() && from[0] == '/' && nixstore::typeOf(composite::cat(from, "/.git")) &&
+               !git(from, "status", "--porcelain", "--untracked-files=no").empty();
   nixstore::Store::FetchWrites writes(*st.store);
-  try { dst = st.store->addToStore(name, dir); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
+  if (dirty) {
+    llvm::StringSet<> kept; // the files and the directories they are in, from the checkout's root
+    composite::Text list = submodules ? git(from, "ls-files", "-z", "--recurse-submodules") : git(from, "ls-files", "-z");
+    for (llvm::StringRef rest(list.data(), list.size()), f; !rest.empty();) {
+      std::tie(f, rest) = rest.split('\0');
+      if (nixstore::typeOf(composite::cat(from, "/", std::string_view(f.data(), f.size()))) == 'd') continue; // a submodule that was not asked for
+      kept.insert(f);
+      while (f.contains('/') && kept.insert(f = f.rsplit('/').first).second) {}
+    }
+    nixsys::lineToStderr(composite::cat("warning: Git tree '", from, "' is dirty"));
+    try {
+      dst = st.store->addToStore(name, from, nixstore::FileIngestionMethod::NixArchive, nixstore::HashAlgo::SHA256, [&](std::string_view path, std::string_view) {
+        return kept.contains(llvm::StringRef(path.data(), path.size()).drop_front(from.size() + 1));
+      });
+    } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
+    dirtyRev = git(from, "rev-parse", "HEAD");
+    timeS = git(from, "log", "-1", "--format=%ct", "HEAD");
+    headRev = composite::Text("0000000000000000000000000000000000000000");
+  } else {
+    composite::Text tmp = nixsys::tempDir("mlnix-git");
+    if (tmp.empty()) throw EvalError("cannot create temporary directory", pos);
+    Gone gone{tmp.c_str()}; // the checkout, however this ends
+    composite::Text dir = composite::cat(tmp, "/checkout"), out;
+    composite::MutableSeries<composite::Text> cloneArgs = {"clone", "--quiet"};
+    if (shallow && rev.empty()) cloneArgs.append("--depth=1");
+    if (!ref.empty() && ref != "HEAD" && rev.empty()) {
+      cloneArgs.append("--branch");
+      cloneArgs.append(ref.rfind("refs/heads/", 0) == 0 ? composite::Text(ref.substr(11)) : ref.clone());
+    }
+    cloneArgs.append(url.clone());
+    cloneArgs.append(dir.clone());
+    if (nixstore::runProgram("git", cloneArgs, &out) != 0) throw EvalError(composite::cat("failed to clone '", url, "'"), pos);
+    if (!rev.empty() && nixstore::runProgram("git", progArgs("-C", dir, "checkout", "--quiet", rev), &out) != 0)
+      throw EvalError(composite::cat("cannot find Git revision '", rev, "' in '", url, "'"), pos);
+    if (submodules) nixstore::runProgram("git", progArgs("-C", dir, "submodule", "update", "--init", "--recursive", "--quiet"), &out);
+    headRev = git(dir, "rev-parse", "HEAD");
+    countS = git(dir, "rev-list", "--count", "HEAD");
+    timeS = git(dir, "log", "-1", "--format=%ct", "HEAD");
+    // Export the tree without .git.
+    nixstore::deletePathRecursive(composite::cat(dir, "/.git"));
+    try { dst = st.store->addToStore(name, dir); } catch (nixstore::Error &e) { throw EvalError(e.what(), pos); }
+  }
   auto [narHash, narSize] = nixstore::hashPath(st.store->toReal(dst));
   EvalState::BindingsBuilder bb(st);
   st.mkStoreString(bb.alloc(st.s.outPath), dst);
   st.mkString(bb.alloc(st.s.rev), headRev);
   st.mkString(bb.alloc(st.s.shortRev), headRev.substr(0, 7));
+  if (!dirtyRev.empty()) {
+    st.mkString(bb.alloc(st.symbols.create("dirtyRev")), composite::cat(dirtyRev, "-dirty"));
+    st.mkString(bb.alloc(st.symbols.create("dirtyShortRev")), composite::cat(dirtyRev.substr(0, 7), "-dirty"));
+  }
   int64_t lm = (int64_t)nixsys::readSigned(timeS).value;
   st.mkInt(bb.alloc(st.s.revCount), (int64_t)nixsys::readSigned(countS).value);
   st.mkInt(bb.alloc(st.s.lastModified), lm);
