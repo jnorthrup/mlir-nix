@@ -2,8 +2,9 @@
 //
 // The control and data graph of Son.td, as the SeaOfNodes/Simple compiler builds it (Cliff Click's IR; github.com/SeaOfNodes/Simple,
 // Apache-2.0, its node names): the verifiers, the peepholes each control node applies (Simple's idealize(), run to a fixpoint by
-// the greedy driver as IterPeeps runs them), and son-schedule, Simple's global code motion: every data node placed between the
-// earliest block its inputs allow and the latest its uses allow, in the shallowest loop on that path, then written as func and cf.
+// the greedy driver as IterPeeps runs them), and son-schedule, Simple's global code motion: every data node and effect placed
+// between the earliest block its inputs allow and the latest its uses allow, in the shallowest loop on that path, then written as
+// func and cf.
 //
 //===----------------------------------------------------------------------===//
 
@@ -32,8 +33,16 @@ namespace mlir::son {
 
 RegionKind FunOp::getRegionKind(unsigned) { return RegionKind::Graph; }
 
+/// A Key's token, which is the order of its effects and nothing at run time.
+static bool isToken(Type t) { return isa<TokenType>(t); }
+static bool isToken(Value v) { return isToken(v.getType()); }
+
 LogicalResult FunOp::verify() {
   FunctionType type = getFunctionType();
+  auto tokens = [](ArrayRef<Type> types) { return llvm::filter_to_vector(types, [](Type t) { return isToken(t); }); };
+  SmallVector<Type> handed = tokens(type.getInputs()), back = tokens(type.getResults());
+  if (handed != back || llvm::SmallDenseSet<Type>(handed.begin(), handed.end()).size() != handed.size())
+    return emitOpError("is handed one token a Key and gives each back, in that order: it is handed (") << handed << ") and gives (" << back << ")";
   Block &g = getGraph().front();
   if (g.getArgumentTypes() != type.getInputs())
     return emitOpError("takes the function's parameters as the graph's arguments: ") << type.getInputs().size() << " of the function's types";
@@ -44,6 +53,20 @@ LogicalResult FunOp::verify() {
       return ret.emitOpError("returns ") << ret.getValues().size() << " values, not the function's result types";
   }
   if (starts != 1) return emitOpError("holds one son.start, not ") << starts;
+  // What is no node of son's makes no token and takes none, and where it has an effect it stands in a son.effect.
+  return failure(g.walk([&](Operation *o) {
+    if (o->getBlock() == &g && o->getDialect() == (*this)->getDialect()) return WalkResult::advance();
+    if (llvm::any_of(o->getOperands(), [](Value v) { return isToken(v); }) || llvm::any_of(o->getResults(), [](Value v) { return isToken(v); }))
+      return WalkResult(o->emitOpError("takes or gives a token: a son.fun is handed a Key's first, and only a son.effect or a son.phi gives another"));
+    if (o->getParentOfType<EffectOp>() || isMemoryEffectFree(o)) return WalkResult::advance();
+    return WalkResult(o->emitOpError("has an effect and takes no token: it stands in a son.effect, on the token of the Key it is an effect of"));
+  }).wasInterrupted());
+}
+
+LogicalResult EffectOp::verify() {
+  if (getNext().use_empty()) return emitOpError("gives a token that nothing takes: the effect would be lost");
+  TypeRange yielded = getBody().front().getTerminator()->getOperandTypes();
+  if (yielded != getValues().getTypes()) return emitOpError("yields (") << yielded << "), and gives (" << getValues().getTypes() << ") after its token";
   return success();
 }
 
@@ -445,7 +468,8 @@ struct Schedule {
     return op;
   }
 
-  /// What the reached control needs: an if's predicate and a return's values, and through them the data nodes and phis they read.
+  /// What the reached control needs: an if's predicate and a return's values, and through them the data nodes, effects and phis
+  /// they read.
   LogicalResult liveness() {
     SmallVector<Value, 32> work;
     for (unsigned b = 0; b < heads.size(); ++b) {
@@ -463,13 +487,15 @@ struct Schedule {
         continue;
       }
       if (def->getParentRegion() != &fun.getGraph()) return fail(def, "is not a node of the graph");
-      if (isa<StartOp, XCtrlOp, IfOp, RegionOp, LoopOp, ReturnOp>(def) || !isPure(def))
+      if (isa<StartOp, XCtrlOp, IfOp, RegionOp, LoopOp, ReturnOp>(def) || !(isa<EffectOp>(def) || isPure(def)))
         return fail(def, "is read as data, and son-schedule places only pure data nodes");
       SmallVector<Value, 8> ins = reads(def);
       for (Value in : ins)
         if (isa<CtrlType>(in.getType())) return fail(def, "reads control as data");
       work.append(ins.begin(), ins.end());
     }
+    for (Operation &o : graph)
+      if (isa<EffectOp>(o) && !live.contains(&o)) return fail(&o, "would be lost: its token comes to no son.return that control reaches (run -canonicalize first)");
     return success();
   }
 
@@ -493,7 +519,7 @@ struct Schedule {
     return at;
   }
 
-  /// Where a live data node goes: the nearest common dominator of its uses (a phi's use is the edge's block, an if's or return's the
+  /// Where a live data node or effect goes: the nearest common dominator of its uses (a phi's use is the edge's block, an if's or return's the
   /// block it ends), then up the dominator tree towards its earliest block, to the shallowest loop (the latest of equals).
   FailureOr<unsigned> place(Operation *op) {
     if (auto it = late.find(op); it != late.end()) return it->second;
@@ -527,12 +553,18 @@ struct Schedule {
   }
 
   /// func.func and cf: the blocks in reverse postorder, a region's or loop's live phis its block's arguments, each block's data
-  /// nodes in an order their uses allow, then its exit as a branch, a conditional branch or a return.
+  /// nodes and effects in an order their uses allow, then its exit as a branch, a conditional branch or a return.  Tokens are not
+  /// written.  They are followed: wherever control has come, a Key has one token, what takes it is given that one and gives the
+  /// next, and that one goes along every edge.  So on a path no token is taken twice and no effect runs that the path does not have.
   LogicalResult write() {
+    for (Operation &o : graph) // a node that reads itself is refused here, before place follows its uses round
+      if (live.contains(&o) && !isa<PhiOp>(o) && failed(earliest(o.getResult(0)))) return failure();
     for (Operation *op : live)
       if (!isa<PhiOp>(op) && failed(place(op))) return failure();
     OpBuilder b(fun);
-    auto fn = func::FuncOp::create(b, fun.getLoc(), fun.getSymName(), fun.getFunctionType());
+    auto held = [](auto &&range) { return llvm::filter_to_vector(range, [](auto x) { return !isToken(x); }); };
+    auto fn = func::FuncOp::create(b, fun.getLoc(), fun.getSymName(),
+                                   b.getFunctionType(held(fun.getFunctionType().getInputs()), held(fun.getFunctionType().getResults())));
     SmallVector<Block *, 16> blocks(heads.size(), nullptr);
     blocks[0] = fn.addEntryBlock();
     for (unsigned blk : llvm::drop_begin(rpo)) {
@@ -540,7 +572,7 @@ struct Schedule {
       fn.getBody().push_back(blocks[blk]);
     }
     IRMapping map;
-    map.map(graph.getArguments(), blocks[0]->getArguments());
+    map.map(held(graph.getArguments()), blocks[0]->getArguments());
     SmallVector<SmallVector<PhiOp, 2>, 16> phis(heads.size());
     SmallVector<SmallVector<Operation *, 8>, 16> placed(heads.size());
     for (Operation &o : graph) {
@@ -548,18 +580,24 @@ struct Schedule {
       if (auto phi = dyn_cast<PhiOp>(o)) {
         unsigned at = phiBlock(phi);
         phis[at].push_back(phi);
-        map.map(phi.getResult(), blocks[at]->addArgument(phi.getType(), phi.getLoc()));
+        if (!isToken(phi)) map.map(phi.getResult(), blocks[at]->addArgument(phi.getType(), phi.getLoc()));
       } else {
         placed[late.lookup(&o)].push_back(&o);
       }
     }
     Operation *unmapped = nullptr; // a value read where it was not written: a scheduling fault, reported, never cloned across
+    Operation *taken = nullptr;    // what is given a token that its Key has there no more (what reads it is then unmapped)
     auto get = [&](Operation *reader, Value v) {
       Value m = map.lookupOrNull(v);
-      if (!m && !unmapped) unmapped = reader;
+      if (!m && !unmapped && !isToken(v)) unmapped = reader;
       return m;
     };
+    SmallVector<llvm::SmallDenseMap<Type, Value, 2>, 16> tokens(heads.size()); // by block, as it ends: each Key's token
     for (unsigned blk : rpo) {
+      auto &now = tokens[blk];
+      if (blk) now = tokens[idom[blk]];
+      for (Value v : graph.getArguments()) if (!blk && isToken(v)) now[v.getType()] = v;
+      for (PhiOp phi : phis[blk]) if (isToken(phi)) now[phi.getType()] = phi;
       b.setInsertionPointToEnd(blocks[blk]);
       llvm::DenseSet<Operation *> done;
       llvm::DenseSet<Operation *> here(placed[blk].begin(), placed[blk].end());
@@ -569,10 +607,16 @@ struct Schedule {
         for (Value in : ins)
           if (Operation *d = in.getDefiningOp(); d && here.contains(d)) self(self, d);
         for (Value in : ins) get(op, in);
-        if (!unmapped) b.clone(*op, map);
+        auto effect = dyn_cast<EffectOp>(op);
+        if (effect && std::exchange(now[effect.getToken().getType()], effect.getNext()) != effect.getToken()) taken = op;
+        if (unmapped || taken) return;
+        if (!effect) return void(b.clone(*op, map));
+        for (Operation &inner : effect.getBody().front().without_terminator()) b.clone(inner, map);
+        for (auto [given, yielded] : llvm::zip(effect.getValues(), effect.getBody().front().getTerminator()->getOperands()))
+          map.map(given, map.lookup(yielded));
       };
       for (Operation *op : placed[blk]) emit(emit, op);
-      if (unmapped) break;
+      if (unmapped || taken) break;
       Operation *exit = exits[blk];
       SmallVector<Value, 4> args;
       if (auto i = dyn_cast<IfOp>(exit)) {
@@ -581,19 +625,27 @@ struct Schedule {
         cf::CondBranchOp::create(b, i.getLoc(), pred, blocks[blockOf.lookup(i.getThenCtrl())], ValueRange{},
                                  blocks[blockOf.lookup(i.getElseCtrl())], ValueRange{});
       } else if (auto r = dyn_cast<ReturnOp>(exit)) {
-        for (Value v : r.getValues()) args.push_back(get(exit, v));
-        if (unmapped) break;
+        for (Value v : r.getValues()) if (isToken(v) && now[v.getType()] != v) taken = exit;
+        for (Value v : held(r.getValues())) args.push_back(get(exit, v));
+        if (unmapped || taken) break;
         func::ReturnOp::create(b, r.getLoc(), args);
       } else {
         unsigned head = blockOf.lookup(exit->getResult(0));
-        for (PhiOp phi : phis[head]) args.push_back(get(phi, phi.getValues()[exitInput[blk]]));
-        if (unmapped) break;
+        auto brought = tokens[idom[head]]; // the tokens the block it enters begins with, on this edge
+        for (PhiOp phi : phis[head]) {
+          Value in = phi.getValues()[exitInput[blk]];
+          if (isToken(in)) brought[in.getType()] = in;
+          else args.push_back(get(phi, in));
+        }
+        if (brought != now) taken = exit;
+        if (unmapped || taken) break;
         cf::BranchOp::create(b, exit->getLoc(), blocks[head], args);
       }
     }
-    if (unmapped) {
+    if (unmapped || taken) {
       fn.erase();
-      return fail(unmapped, "reads a value son-schedule did not place before it");
+      return taken ? fail(taken, "is given a token that is taken already: on a path a Key has one token, and what takes it gives the next")
+                   : fail(unmapped, "reads a value son-schedule did not place before it");
     }
     fun.erase();
     return success();
@@ -609,7 +661,7 @@ struct SonSchedulePass : PassWrapper<SonSchedulePass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SonSchedulePass)
   StringRef getArgument() const override { return "son-schedule"; }
   StringRef getDescription() const override {
-    return "Write each son.fun as a func.func of cf blocks, each data node at its latest block in the shallowest loop (global code motion)";
+    return "Write each son.fun as a func.func of cf blocks, each data node and effect at its latest block in the shallowest loop (global code motion)";
   }
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<func::FuncDialect, cf::ControlFlowDialect, arith::ArithDialect>();

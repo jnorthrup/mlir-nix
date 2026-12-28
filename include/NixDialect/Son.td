@@ -37,15 +37,20 @@
 //     ..
 //   }
 //
+//   effects     a CCEK Key has one token in the graph, `!son.token<"X.Key">`: what its Element has done, up to there (Simple's
+//               memory edge, the Key its alias class).  A son.effect takes the token and gives the next one, so the effects
+//               on one Element are in order and those on two float past each other.  No op makes a token: a function is
+//               handed one, as a coroutine finds its Element by the Key, and what is handed none has no effect
 //   peepholes   the ops' canonicalizers (an if on a constant, a region's dead inputs, a phi of one value, a loop that never
 //               goes round), run to a fixpoint by the greedy driver (Simple's IterPeeps); arith's folders do the arithmetic
 //   idioms      where a peephole can say a subgraph in TrikeShed's algebra it does, and the control goes: a loop that
 //               counts from 0 by 1 below a bound and carries one value round is `trikeshed.fold` over the range, a
 //               series (SonGraph.cpp).  The counter is coerced to the series' index and back.  What reaches the schedule
 //               is then TrikeShed's ops, and trikeshed-lower-cursors makes the loop of them
-//   GVN         stock cse: son.phi is Pure, the control nodes have identity and are never merged
-//   son-schedule  global code motion into func and cf (SonGraph.cpp): each data node placed between its earliest and latest
-//               block on the dominator tree, in the shallowest loop
+//   GVN         stock cse: son.phi is Pure, the control nodes and the effects have identity and are never merged
+//   son-schedule  global code motion into func and cf (SonGraph.cpp): each data node and each effect placed between its
+//               earliest and latest block on the dominator tree, in the shallowest loop.  The tokens are gone from it: they
+//               are the order it is written in
 //
 //===----------------------------------------------------------------------===//
 
@@ -75,6 +80,13 @@ def Son_CtrlType : TypeDef<Son_Dialect, "Ctrl"> {
   let summary = "control: a point the program reaches (Simple's Type.CONTROL)";
 }
 
+def Son_TokenType : TypeDef<Son_Dialect, "Token"> {
+  let mnemonic = "token";
+  let summary = "the one token of a CCEK Key, by the Key's name: the effects on its Element, up to a point of the graph";
+  let parameters = (ins "::mlir::StringAttr":$key);
+  let assemblyFormat = "`<` $key `>`";
+}
+
 // The kind of a node of a son graph (TrikeShed.td's SonNodeCol::Kind)
 def Son_NodeKind_Start : I32EnumAttrCase<"Start", 0, "start">;
 def Son_NodeKind_XCtrl : I32EnumAttrCase<"XCtrl", 1, "xctrl">;
@@ -84,9 +96,10 @@ def Son_NodeKind_Loop : I32EnumAttrCase<"Loop", 4, "loop">;
 def Son_NodeKind_Phi : I32EnumAttrCase<"Phi", 5, "phi">;
 def Son_NodeKind_Return : I32EnumAttrCase<"Return", 6, "return">;
 def Son_NodeKind_Data : I32EnumAttrCase<"Data", 7, "data">;
+def Son_NodeKind_Effect : I32EnumAttrCase<"Effect", 8, "effect">;
 def Son_NodeKind : I32EnumAttr<"NodeKind", "the kind of a node of a son graph", [
     Son_NodeKind_Start, Son_NodeKind_XCtrl, Son_NodeKind_If, Son_NodeKind_Region,
-    Son_NodeKind_Loop, Son_NodeKind_Phi, Son_NodeKind_Return, Son_NodeKind_Data]> {
+    Son_NodeKind_Loop, Son_NodeKind_Phi, Son_NodeKind_Return, Son_NodeKind_Data, Son_NodeKind_Effect]> {
   let cppNamespace = "::mlir::son";
 }
 
@@ -95,6 +108,10 @@ def Son_FunOp : Son_Op<"fun", [Symbol, IsolatedFromAbove, SingleBlock, NoTermina
   let summary = "one function as a graph: its parameters are the block's arguments, its nodes are unordered";
   let description = [{
     The graph holds one son.start, and each path it reaches ends in a son.return of the function's result types.
+
+    Its effects are those of the Keys whose tokens it is handed: one parameter a Key, and each return gives the token back.
+    An op of the graph that has an effect stands in a son.effect, and only son's ops take a token or give one.  So a function
+    that is handed no token has no effect: a gate is one.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, TypeAttrOf<FunctionType>:$function_type);
   let regions = (region SizedRegion<1>:$graph);
@@ -149,6 +166,32 @@ def Son_PhiOp : Son_Op<"phi", [Pure]> {
   let hasCustomAssemblyFormat = 1;
   let hasVerifier = 1;
   let hasFolder = 1;
+}
+
+def Son_EffectOp : Son_Op<"effect", [HasParent<"FunOp">, AllTypesMatch<["token", "next"]>,
+    SingleBlockImplicitTerminator<"::composite::YieldOp">]> {
+  let summary = "an effect on a Key's Element: it takes the Key's token and gives the next one (Simple's StoreNode)";
+  let description = [{
+    The region is the effect, in the ops of any dialect: a submit, a ring's append, a read of what those change.  What it
+    yields comes after the next token.
+
+    It is given no control.  It happens where its token is taken: behind a gate, a pure test and a son.if on it, the
+    son.phi after them takes the next token from the side that is let through and the old one from the side that is not.
+
+      %go, %refused = son.if %ctrl, %admitted
+      %t1, %result = son.effect %t0 : <"demo.Ring.Key"> -> i64 { .. submit .. }
+      %after = son.region %go, %refused
+      %t2 = son.phi %after, %t1, %t0 : !son.token<"demo.Ring.Key">
+
+    Laws: on a path a token is taken once (son-schedule refuses the graph otherwise); and no effect is lost, for its token
+    is taken and comes to a return.  An effect with no use, on control the peepholes found dead, goes with that control.  Two
+    that are equal stay two, as Simple's stores do: shared by two of three paths, one would run on the third.
+  }];
+  let arguments = (ins Son_TokenType:$token);
+  let results = (outs Res<Son_TokenType, "the next token, which this effect alone gives", [MemAlloc]>:$next, Variadic<AnyType>:$values);
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = "$token attr-dict `:` type($token) (`->` type($values)^)? $body";
+  let hasVerifier = 1;
 }
 
 def Son_ReturnOp : Son_Op<"return", [HasParent<"FunOp">]> {

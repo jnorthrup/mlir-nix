@@ -91,17 +91,17 @@ def Kir_TypeOp : Kir_Op<"type_op", [DeclareOpInterfaceMethods<MemoryEffectsOpInt
   let assemblyFormat = "$kind $operand `:` type($operand) `to` $operand_type `->` type($result) attr-dict";
 }
 
-def Kir_CellOp : Kir_Op<"cell", [Pure]> {
+def Kir_CellOp : Kir_Op<"cell"> {
   let summary = "the storage of a mutable local: `var` is read and written through it, so a write is never confused with the old value";
   let arguments = (ins AnyType:$init);
-  let results = (outs AnyType:$result);
+  let results = (outs Res<AnyType, "a cell of its own, though another begins with the same value", [MemAlloc]>:$result);
   let assemblyFormat = "$init `:` type($init) `->` type($result) attr-dict";
   let hasVerifier = 1;
 }
 
-def Kir_CellGetOp : Kir_Op<"cell_get", [Pure]> {
-  let summary = "the value in a cell";
-  let arguments = (ins AnyType:$cell);
+def Kir_CellGetOp : Kir_Op<"cell_get"> {
+  let summary = "the value in a cell as it is now: a read, so one before a write and one after are two";
+  let arguments = (ins Arg<AnyType, "the cell read", [MemRead]>:$cell);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$cell `:` type($cell) `->` type($result) attr-dict";
   let hasVerifier = 1;
@@ -114,9 +114,9 @@ def Kir_CellSetOp : Kir_Op<"cell_set"> {
   let hasVerifier = 1;
 }
 
-def Kir_GetFieldOp : Kir_Op<"get_field", [Pure]> {
-  let summary = "an IrGetField: read a field of a receiver; the field is its owner and name";
-  let arguments = (ins StrAttr:$field, AnyType:$receiver);
+def Kir_GetFieldOp : Kir_Op<"get_field"> {
+  let summary = "an IrGetField: read a field of a receiver as it is now, so one before a call and one after are two; the field is its owner and name";
+  let arguments = (ins StrAttr:$field, Arg<AnyType, "the receiver read", [MemRead]>:$receiver);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$field $receiver attr-dict `:` type($receiver) `->` type($result)";
 }
@@ -147,10 +147,10 @@ def Kir_SpreadOp : Kir_Op<"spread", [Pure]> {
   let assemblyFormat = "$array attr-dict `:` type($array) `->` type($result)";
 }
 
-def Kir_VarargOp : Kir_Op<"vararg", [Pure]> {
+def Kir_VarargOp : Kir_Op<"vararg"> {
   let summary = "an IrVararg: the elements and the array type they make";
   let arguments = (ins Variadic<AnyType>:$elements);
-  let results = (outs AnyType:$result);
+  let results = (outs Res<AnyType, "an array of its own, though another has the same elements", [MemAlloc]>:$result);
   let assemblyFormat = "$elements attr-dict `:` type($elements) `->` type($result)";
 }
 
@@ -161,15 +161,18 @@ def Kir_TryOp : Kir_Op<"try", [SingleBlock, NoTerminator, RecursiveMemoryEffects
   let assemblyFormat = "attr-dict `:` type($result) $body $catches $finally";
 }
 
-def Kir_CatchOp : Kir_Op<"catch", [SingleBlock, NoTerminator, RecursiveMemoryEffects]> {
+// kir.catch, kir.while and kir.branch say nothing of their effects, and MLIR keeps an op of which it knows none.  With their
+// regions' effects for their own, a catch or a branch that only yields a value would be dead for having no result, and so
+// would a loop that waits on a read.
+def Kir_CatchOp : Kir_Op<"catch", [SingleBlock, NoTerminator]> {
   let summary = "an IrCatch: the exception type it takes and the handler region; its parameter is kir.catch_param there";
   let arguments = (ins StrAttr:$type);
   let regions = (region SizedRegion<1>:$body);
   let assemblyFormat = "$type $body attr-dict";
 }
 
-def Kir_CatchParamOp : Kir_Op<"catch_param", [Pure, HasParent<"CatchOp">]> {
-  let summary = "the caught exception, bound in a kir.catch region";
+def Kir_CatchParamOp : Kir_Op<"catch_param", [MemoryEffects<[MemRead]>, HasParent<"CatchOp">]> {
+  let summary = "the caught exception, bound in a kir.catch region: a read of what that catch took, so a catch inside another has its own";
   let results = (outs AnyType:$result);
   let assemblyFormat = "attr-dict `:` type($result)";
 }
@@ -205,8 +208,8 @@ def Kir_StaticOp : Kir_Op<"static", []> {
   let assemblyFormat = "$name `:` $type attr-dict";
 }
 
-def Kir_ObjectOp : Kir_Op<"object", [Pure]> {
-  let summary = "an IrGetObjectValue: an object's singleton instance, by its class name";
+def Kir_ObjectOp : Kir_Op<"object"> {
+  let summary = "an IrGetObjectValue: an object's singleton instance, by its class name; the first one runs its initializer, which is an effect";
   let arguments = (ins StrAttr:$name);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$name attr-dict `:` type($result)";
@@ -220,14 +223,14 @@ def Kir_WhenOp : Kir_Op<"when", [SingleBlock, NoTerminator, RecursiveMemoryEffec
   let hasVerifier = 1;
 }
 
-def Kir_WhileOp : Kir_Op<"while", [SingleBlock, NoTerminator, RecursiveMemoryEffects]> {
+def Kir_WhileOp : Kir_Op<"while", [SingleBlock, NoTerminator]> {
   let summary = "an IrWhileLoop: while the condition holds, the body runs; the loop's value is Unit";
   let regions = (region SizedRegion<1>:$condition, SizedRegion<1>:$body);
   let results = (outs AnyType:$result);
   let assemblyFormat = "attr-dict `:` type($result) `cond` $condition `body` $body";
 }
 
-def Kir_BranchOp : Kir_Op<"branch", [HasParent<"WhenOp">, RecursiveMemoryEffects]> {
+def Kir_BranchOp : Kir_Op<"branch", [HasParent<"WhenOp">]> {
   let summary = "an IrBranch: the condition is evaluated, and when it holds so is the result";
   let regions = (region SizedRegion<1>:$condition, SizedRegion<1>:$then);
   let assemblyFormat = "`cond` $condition `then` $then attr-dict";
@@ -270,8 +273,8 @@ def Kir_FuncRefOp : Kir_Op<"func_ref", [Pure]> {
   let assemblyFormat = "$target ($bound^ `:` type($bound))? attr-dict `->` type($result)";
 }
 
-def Kir_StringConcatOp : Kir_Op<"string_concat", [Pure]> {
-  let summary = "an IrStringConcatenation: its arguments' strings joined in order";
+def Kir_StringConcatOp : Kir_Op<"string_concat"> {
+  let summary = "an IrStringConcatenation: its arguments' strings joined in order; it calls their toString, and has the effects of a call";
   let arguments = (ins Variadic<AnyType>:$parts);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$parts attr-dict `:` type($parts) `->` type($result)";

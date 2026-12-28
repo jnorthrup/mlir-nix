@@ -491,10 +491,24 @@ Steps:
      `trikeshed.column` reads a column, `trikeshed.adjacency` each node's successors, `trikeshed.closure` its
      ancestors.  Run: test/mlir/son-graph.mlir prints the three columns and the adjacency ends; `son-invalid.mlir`
      holds the refusals (a graph of no `son.fun`, a cursor of another schema).
+   - Effects are a Key's token (Son.td: `!son.token<"X.Key">`, `son.effect`): a function is handed one token per Key
+     whose Element it may touch and gives it back; an `son.effect` takes the token and gives the next, so two effects on
+     one Element are in order and those on two float past each other.  No op makes a token, and an op of the graph
+     that has an effect and takes none is a verifier error (`func.call`, a read of a lane's size, a write).  A gate
+     gives no control to an effect: the effect stands where its token is taken, on the side the gate lets through, and a
+     `son.phi` of tokens chooses after it.  `son-schedule` follows the tokens along each path (a token taken twice, or
+     an effect whose token reaches no return, is refused) and writes no token: the order is in the blocks.  Run:
+     test/mlir/son-effect.mlir, son-effect-invalid.mlir.
+   - What makes a CSE pass sound on the way there is the kir ops' own traits (Kir.td): a `kir.object` is not Pure (its
+     first use runs the class initializer), `kir.while`, `kir.branch` and `kir.catch` say nothing of their regions'
+     effects (a loop that only waits is not dead), and what reads state (get_field, cell_get, catch_param) is a read:
+     one before a write or a call and one after stay two, and two with nothing between merge.  `kir.cell` and
+     `kir.vararg` make a thing of their own each time, and `kir.string_concat` is as effectful as a call.  Run:
+     test/mlir/kir-effects.mlir.
    - Not done: a loop that carries more than one value, or none; a counter that does not start at 0 or step by 1; a
-     loop that reads memory (the graph has no memory edges: its data nodes are pure); a loop that appends (a lane's
-     fill); a region's phi as an Either or a select; the same idioms over `scf` and `cf` that did not come through the
-     graph; the front ends that would write the graph (kir and nix lower past it today).
+     region's phi as an Either or a select; the same idioms over `scf` and `cf` that did not come through the graph;
+     the front ends that would write the graph (kir and nix lower past it today); handing a kir or nix function the
+     tokens of the Keys it touches (the graph's laws hold; nothing yet wires CCEK Elements to them).
 
 12. uring and mvs: what is given back once.  (G0 of TrikeShed's docs/oasis.)
    - `uring` and `mvs` (include/NixDialect/UringLease.td, lib/Dialect/UringLeaseDialect.cpp) are linear values.

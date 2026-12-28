@@ -61,6 +61,7 @@ int32_t nodeKind(Operation *op) {
   if (isa<LoopOp>(op)) return int32_t(NodeKind::Loop);
   if (isa<PhiOp>(op)) return int32_t(NodeKind::Phi);
   if (isa<ReturnOp>(op)) return int32_t(NodeKind::Return);
+  if (isa<EffectOp>(op)) return int32_t(NodeKind::Effect);
   return int32_t(NodeKind::Data);
 }
 

@@ -424,6 +424,7 @@ def TS_SplitSelectOp : TS_Op<"splitSelect", [Pure]> {
 def TS_YieldOp : TS_Op<"yield", [Pure, Terminator]> {
   let summary = "the element a region of the algebra produces";
   let arguments = (ins Variadic<AnyType>:$values);
+  let builders = [OpBuilder<(ins), [{ /* no element: the end of a region that produces none */ }]>];
   let assemblyFormat = "$values attr-dict `:` type($values)";
 }
 
@@ -631,7 +632,7 @@ def TS_BindColumns : I32EnumAttr<"BindCol", "the columns of the parser's binding
 
 // The graph of a son.fun (Son.td's son.graph), one row a node of the graph in the order it stands in the graph.
 def TS_SonNodeColumns : I32EnumAttr<"SonNodeCol", "the columns of a son graph's node cursor", [
-    TS_Column<"Kind", 0, "kind">,     // the node's kind (Son.td's NodeKind: start, xctrl, if, region, loop, phi, return, data)
+    TS_Column<"Kind", 0, "kind">,     // the node's kind (Son.td's NodeKind: start, xctrl, if, region, loop, phi, return, data, effect)
     TS_Column<"Inputs", 1, "inputs">, // the node's operands
     TS_Column<"Users", 2, "users">    // the edges that leave the node in the graph's edge series
   ]> {

@@ -1,5 +1,5 @@
-// A defer binds as many captures as its body takes, and names a body.
-// RUN: mlnix-opt %s --split-input-file --verify-diagnostics
+// A defer binds as many captures as its body takes, and names a body.  A graph's node reads itself through a phi alone.
+// RUN: mlnix-opt %s --son-schedule --split-input-file --verify-diagnostics
 
 son.pool @bodies {
   son.body @row0 captures 1 lambda {arg_name = "x"} {
@@ -57,4 +57,15 @@ func.func @graph_bad_schema() {
   // expected-error @+1 {{gives the nodes as !trikeshed.cursor<"SonNode", [i32, i32, i32]>}}
   %nodes, %from, %to = son.graph @graph_fun : -> !trikeshed.cursor<"Other", [i32]>, !trikeshed.series<i32>, !trikeshed.series<i32>
   return
+}
+
+// -----
+
+son.fun @round : (i64) -> i64 {
+^bb0(%n: i64):
+  %s = son.start
+  // expected-error @+1 {{reads itself without a phi between}}
+  %a = arith.addi %b, %n : i64
+  %b = arith.addi %a, %n : i64
+  son.return %s, %a : i64
 }
