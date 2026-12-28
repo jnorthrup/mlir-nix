@@ -863,6 +863,52 @@ func.func private @__kir_is_not_empty(%p: !llvm.ptr) -> i1 attributes {kir.names
   return %r : i1
 }
 
+// String.compareTo(other): by unsigned byte (UTF-8 order), then by length
+func.func private @__kir_str_compare(%a: !llvm.ptr, %b: !llvm.ptr) -> i32
+    attributes {kir.names = ["kotlin.String.compareTo(kotlin.String)"]} {
+  %c0 = arith.constant 0 : i32
+  %c1 = arith.constant 1 : i32
+  %m1 = arith.constant -1 : i32
+  %la = func.call @__kir_len(%a) : (!llvm.ptr) -> i32
+  %lb = func.call @__kir_len(%b) : (!llvm.ptr) -> i32
+  %alt = arith.cmpi slt, %la, %lb : i32
+  %min = arith.select %alt, %la, %lb : i32
+  cf.br ^loop(%c0 : i32)
+^loop(%i: i32):
+  %more = arith.cmpi slt, %i, %min : i32
+  cf.cond_br %more, ^body, ^tail
+^body:
+  %i64 = arith.extsi %i : i32 to i64
+  %pa = llvm.getelementptr %a[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %pb = llvm.getelementptr %b[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %qa = llvm.getelementptr %pa[%i64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %qb = llvm.getelementptr %pb[%i64] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %ba = llvm.load %qa : !llvm.ptr -> i8
+  %bb = llvm.load %qb : !llvm.ptr -> i8
+  %ua = arith.extui %ba : i8 to i32
+  %ub = arith.extui %bb : i8 to i32
+  %lt = arith.cmpi ult, %ua, %ub : i32
+  %gt = arith.cmpi ugt, %ua, %ub : i32
+  cf.cond_br %lt, ^less, ^notlt
+^less:
+  return %m1 : i32
+^notlt:
+  cf.cond_br %gt, ^more, ^next
+^more:
+  return %c1 : i32
+^next:
+  %ni = arith.addi %i, %c1 : i32
+  cf.br ^loop(%ni : i32)
+^tail:
+  %blt = arith.cmpi slt, %la, %lb : i32
+  %bgt = arith.cmpi sgt, %la, %lb : i32
+  cf.cond_br %blt, ^less, ^btail
+^btail:
+  cf.cond_br %bgt, ^more, ^eq
+^eq:
+  return %c0 : i32
+}
+
 func.func private @__kir_str_hash(%s: !llvm.ptr) -> i32 attributes {kir.names = ["kotlin.String.hashCode()"]} {
   %n = func.call @__kir_len(%s) : (!llvm.ptr) -> i32
   %text = llvm.getelementptr %s[8] : (!llvm.ptr) -> !llvm.ptr, i8
