@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // Static fields and enum entries: a Kotlin program as TrikeShed's kir plugin imports it, with no change to the Kotlin.
 // `Mode` is an enum with a property; `counter` is a top-level mutable property, `LIMIT` a constant.  Each class's <clinit>
@@ -22,9 +22,9 @@
 //
 // The JVM run prints: 1, 2, 1, 2, 2, 7
 //
-// CHECK: module attributes {kir.to_std = "11 written, 1 kept as kir"}
-// CHECK-DAG: llvm.mlir.global internal @__kir_clinit_done_demo_Demo10Kt(0 : i8)
-// CHECK-DAG: llvm.mlir.global internal @__kir_clinit_done_demo_Mode(0 : i8)
+// CHECK: module attributes {kir.to_std = "12 written, 0 kept as kir"}
+// CHECK-DAG: llvm.mlir.global internal @__kir_clinit_done_demo_Demo10Kt(#llvm.zero)
+// CHECK-DAG: llvm.mlir.global internal @__kir_clinit_done_demo_Mode(#llvm.zero)
 // CHECK-DAG: func.func @__kir_clinit_demo_Demo10Kt()
 // CHECK-DAG: func.func @__kir_clinit_demo_Mode()
 // CHECK-DAG: llvm.mlir.global internal @__kir_static_demo_Mode_FAST(#llvm.zero) {addr_space = 0 : i32} : !llvm.ptr

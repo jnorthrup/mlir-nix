@@ -1,5 +1,9 @@
 // The runtime of the kir lowering's coroutines (lib/Dialect/KirToStd.cpp): suspended coroutines resumed through
-// their continuation.  A module that suspends links this beside CcekRuntime.mlir (it uses @malloc from there).
+// their continuation.  It is linked with CcekRuntime.mlir, whose @malloc it uses, and only into a module that suspends:
+// llvm.coro.resume in a module with no coroutine fails LLVM's codegen.
+
+// COROUTINE_SUSPENDED: what a coroutine that has suspended returns, compared by address only
+llvm.mlir.global internal constant @__kir_suspended("\00") : !llvm.array<1 x i8>
 
 // A continuation of a coroutine's suspension point (32 bytes): [i32 kind = 1][i32 pad][ptr coroutine handle]
 // [ptr result slot at 16][i8 resumed at 24][i8 armed at 25].

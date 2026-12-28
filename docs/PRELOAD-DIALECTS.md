@@ -276,131 +276,65 @@ Steps:
      `!kir.cell<"kotlin.Int">`).
    - Through Son: `--kir-defer` (a node's body as a region Son schedules), `--kir-cell-escape` (a cell that does not
      escape is SSA again), `--kir-peephole`, `--kir-suspend-live` (what a suspension point keeps alive).
-   - To the shared dialects: `--kir-to-std` (lib/Dialect/KirToStd.cpp) lowers the numeric core and the object
-     model to func/cf/arith/memref/llvm, and leaves an op that reaches outside the core as a named kir op. A reference
-     type (a class, an interface, a String, an array, a type parameter, a nullable primitive) is `!llvm.ptr`; an
-     instance is its i32 class id at byte 0, its key at byte 8, and its fields from 16, 8 bytes each. It lowers
-     classes, fields, companion objects (one instance, made on first use), constructors, calls of the module's
-     functions, `Unit` results, and the CCEK context: `CoroutineContext.get`, `.plus`, `.minusKey`,
-     `AbstractCoroutineContextElement.<init>` and `kotlin.io.println` are calls to the runtime
-     lowered/kir/CcekRuntime.mlir; `==` on two references is `__kir_eq` (the same object, two Strings with the same
-     bytes, or two boxes of one kind with equal values). A String is a CharSeries window: an object with class id
-     `0x40000020`, its length as an i32 at byte 4, and its characters from byte 8, not NUL-terminated. The runtime
-     reads a String by its length. Every String carries a NUL after its window (captured in constants, written by the
-     allocators), so `__kir_to_cstr` is the worst-case conversion to a C string as a projection: null projects as the
-     empty C string, any other String as the address of its characters at byte 8, with no copy. The runtime is
-     freestanding: it writes through `putchar` and allocates with `malloc`
-     (`aligned_alloc` is over `malloc`), so it runs hosted and on bare metal. A suspend function whose body has no
-     suspension point is lowered as a plain
-     function. A suspend function that may suspend is lowered as an LLVM coroutine (`llvm.coro.id`, `coro.begin`,
-     `coro.save`, `coro.suspend`, `coro.end`, its frame aligned_alloc'd); its completion is a trailing `!llvm.ptr`
-     argument and its result is `!llvm.ptr`, the value or the address of `@__kir_suspended`. `suspendCoroutine` hands
-     the block the continuation of its suspension point (32 bytes: kind, coroutine handle, result slot, resumed, armed,
-     in lowered/kir/CoroutineRuntime.mlir with `__kir_cont_resume`), and a suspend block given to
-     `kotlin.coroutines.startCoroutine` is lifted to its own coroutine function. A coroutine's
-     CoroutineContext is a second trailing `!llvm.ptr` argument after its completion (a startCoroutine block's is
-     its completion's `context`); inside a coroutine `kotlinx.coroutines.currentCoroutineContext()` answers that
-     argument, so the context and its Elements travel across a suspension point. Static fields and top-level
-     properties are private llvm.mlir.globals named `__kir_static_<name>`; the first read or write of a class's
-     static calls its guard (`__kir_clinit_<class>`), which runs its `<clinit>` once. `kir.vararg` allocates an
-     array of its elements, `kotlin.enums.enumEntries` is that array, and `kotlin.Enum.<init>` keeps the enum's name
-     at byte 8. Boxing happens where a primitive crosses into a reference slot of a lowered function: `Int`, `Long`
-     and `Boolean` are boxed on the way in and unboxed on the way out; `__kir_eq` compares two boxes of one kind by
-     their values. Strings: `kir.string_concat` and `String.plus(Any?)` concatenate the parts as text (Int, Long,
-     Boolean, String, an enum's name, or a box's text at run time), `String.<get-length>()` is the byte length and
-     `kotlin.text.isNotBlank` reads the ASCII whitespace. Also lowered: String `hashCode`, `isEmpty`, `isNotEmpty`, `startsWith`, `endsWith`, `contains`, `indexOf` (the `$default` forms with ignoreCase false), `substring` (one or two bounds), `get` (a Char) and `trim`; Int and Enum `hashCode`. test/mlir/kir-strings.mlir runs them: `true`, `true`, `true`, `false`, `world`, `hello`, `6`, `11`, `104`, `hello world`, `120`, the JVM's. Arrays: an array object is `[i32 class id 0x40000030][i32 length at byte 4][elements from byte 8, 8 bytes each]`; `kir.vararg` makes one, `intArrayOf`/`arrayOf` are the identity on it, `IntArray.<get-size>`/`get`/`set` read and write elements, `ByteArray(n)` allocates through `__kir_new_array` (zeroed) and `Array.clone()` copies through `__kir_array_clone`. test/mlir/kir-arrays.mlir prints `3`, `1`, `20`, `24`, `2`, `a`, `7`, `99`, `1`, the JVM's. Inline stdlib scopes and guards are lowered too: `let`, `also`, `apply`, `run`, `with`, `takeIf`, `takeUnless`, `requireNotNull` and `checkNotNull` (with their lazy-message lambdas), `error`, and `kir.type_op "IMPLICIT_COERCION_TO_UNIT"`. test/mlir/kir-scopes.mlir runs them: `5`, `10`, `10`, `3`, `6`, `6`, `x!`, then the uncaught `IllegalArgumentException: x is null` from `requireNotNull(null)`, the JVM's output and exit status 1. StringBuilder: an object `[i32 class id 0x40000040][i32 length][i32 capacity][4 bytes][ptr data]` with a growable buffer; `append` of String, Int, Long, Boolean or Char answers the builder (chained appends work), `toString()` makes a String and `length` reads the count (__kir_sb_new/append_*/to_string/length). test/mlir/kir-stringbuilder.mlir prints `hello 42!true`, `a1b`, `n=3`, the JVM's.
-   - Exceptions: the pending exception is the module's `@__kir_exception` (null when none).
-Every lowered call is
-     followed by a check; if one is pending, control goes to the catch block of the try it is in, or leaves the
-     function (in `@main`, `__kir_uncaught` prints `Exception in thread "main" <class>: <message>` and `exit(1)` runs).
-     An exception object is 24 bytes: class id `0x40000010`, class name at 8, message at 16.
-`kir.throw` sets it.
-     `kir.try` lowers its body with the catch blocks as the exception target; each `kir.catch` type is tested by
-     `__kir_exception_matches` (the class name, or the catch-all names Throwable, Exception, RuntimeException),
-     and a matching catch clears the exception and binds `kir.catch_param`.
-`java.lang.*Exception.<init>` and
-     `kotlin.*Exception.<init>` make an exception object (0 or 1 String argument), `Throwable.<get-message>()` reads
-     byte 16, and `kotlin.check` / `kotlin.require` with an optional lazy-message lambda make an
-     IllegalStateException / IllegalArgumentException.
-A `finally` region runs after the body or a matching catch, and also when an exception is pending: the pending
-     exception is stashed, the finally region runs with the outer exception target, then the stashed exception is
-     restored and propagated (or replaced by what finally threw).
-   - Run: test/mlir/kir-ccek.mlir takes a Kotlin program as TrikeShed's kir plugin imports it (a class with a
-     companion Key, an Element added to the context, a suspend function that finds it by Key, started by
-     `startCoroutine`) through the pass and `mlir-runner`, printing `ring0`, the same as the JVM.
-     test/mlir/kir-ccek-suspend.mlir does the same for a suspension point: `suspendCoroutine` hands the
-     continuation to a Gate, `main` resumes it, and the output `started`, `ring0`, `done` is the JVM's.
-     test/mlir/kir-ccek-context.mlir suspends first and, after resuming, reads `currentCoroutineContext()`, the
-     context it took from the completion's `context` (`EmptyCoroutineContext + Seat("ring0")`), finds the Seat by
-     Seat.Key and prints `ring0`, the JVM's output. test/mlir/kir-statics.mlir has an enum with a property, a
-     top-level var and a constant: its `<clinit>` runs once behind its guard, and the output `1`, `2`, `1`, `2`, `2`,
-     `7` is the JVM's. test/mlir/kir-boxing.mlir boxes an Int in `Box<Int>`, unboxes it on return, prints boxed
-     values, and concatenates strings with an Int, an enum and a Boolean: `42`, `7`, `text`, `x1`, `yFAST`, `n=3!`,
-     the JVM's. test/mlir/kir-exceptions.mlir throws and catches an IllegalArgumentException, calls
-     `check(x > 0) { ... }`, and lets the unchecked `checked(0)` exception reach `@main`: the output `ok`, `caught`,
-     `fine`, `Exception in thread "main" java.lang.IllegalStateException: x must be positive` and exit status 1 are
-     the JVM's. The other kir tests are round trip, defer, cell escape, peephole, suspend live, effects, invalid, and
-     to-std for the core, an int and a call (31 tests).
-     test/mlir/kir-finally.mlir runs the normal, caught and pending-exception paths of try/finally (the last one
-     exits 1 with the uncaught IllegalArgumentException); test/mlir/kir-suspend-int.mlir returns an Int from a
-     suspend function (boxed across the suspension, unboxed at the use), printing `14` as the JVM does.
-     test/mlir/kir-kernel-require.mlir is TrikeShed's own KernelTaxonomy.kt imported with the plugin: KernelExecution,
-     KernelId, KernelCapability and the suspend member function KernelExecution.Key.require(KernelCapability), which
-     reads the execution from currentCoroutineContext() by its Key, checks the capability and calls
-     `check { ... }`. An admitted seat prints `admitted`; a refused one makes an IllegalStateException, which
-     startCoroutine hands to the completion (the JVM prints `admitted` and exits 0, and so does the lowered run).
-   - Booted: `scripts/kir-boot.sh [aarch64|riscv64] [module]` lowers a kir test with the runtime
-     (lowered/kir/CcekRuntime.mlir, CoroutineRuntime.mlir and MetalRuntime.mlir), converts to LLVM IR, links it
-     freestanding with utils/mach's start.S, machine.mlir and runtime.mlir (malloc/free/putchar), boots it on
-     QEMU's virt machine and compares the serial line with the hosted run. aarch64 and riscv64 both boot
-     test/mlir/kir-ccek-context.mlir and print `started`, `ring0`, the same as hosted and the JVM.
+   - To the shared dialects: `--kir-to-std` (lib/Dialect/KirToStd.cpp) writes each `kir.func` it can lower whole as a
+     func.func in func/cf/arith/memref/llvm, and names each that stays kir with what stopped it. What needs the module is
+     in the pass: its classes, lambdas, statics and text. What Kotlin's library does is not: lowered/kir/CcekRuntime.mlir
+     holds it, each function under the Kotlin names it is (`kir.names`), so a library function is added there and not in
+     C++. The pass carries that file and CoroutineRuntime.mlir and links into a module what it calls of them, with
+     internal linkage. That file also says, once, how every object lies in memory: a class id at 0, a class's fields from
+     16, a String's length and characters, an array's elements each its own size, a box, an exception, a closure. The
+     runtime is freestanding (`putchar`, `malloc`, `free`, `exit`), so it runs hosted and on bare metal.
+   - Strings: a String is a CharSeries window, its length and then its characters, with a NUL after them that no reader
+     counts. So a C string is a projection and no copy: `__kir_to_cstr` is the address of the characters, and null is the
+     empty one (test/mlir/kir-cstr.mlir). The characters are bytes of UTF-8.
+   - Calls: a member of a class of the module that more than one class has is chosen by the receiver's class id, one
+     dispatcher for each choice (`__kir_dispatch_N`; `equals` and `toString` fall back to the runtime's). A lambda is a
+     closure with its entry in it, which takes and answers references whatever the lambda's types are, so whoever holds
+     one can call it. Kotlin's inline functions on a lambda (let, run, with, also, apply, takeIf, takeUnless, require,
+     check, repeat, buildString, an array of n made by one) run it where it stands: no closure, no box. A `for` over an
+     Int range or an array is a counter, with no iterator. A `tailrec` function's call of itself is a jump.
+   - Jumps: a `return` out of a lambda that is a closure is a record in the frame of the function it leaves, made the
+     pending exception: the finallies on its way run, no catch takes it, and that function's exit takes it back.
+     `kir.return` names the function, or the lambda by its `label`; `kir.break` and `kir.continue` say how many loops are
+     inside the one they are of (`depth`), which both of kir's back ends read.
+   - Exceptions: the pending exception is `@__kir_exception`, looked at after every call. It carries the names of its class
+     and of every class above that, which is what a catch is matched with. An array's or a String's index, a zero divisor,
+     a cast, a null and a negative size throw what the JVM throws. What reaches `@main` is printed as the JVM prints it, and
+     the exit status is 1. A `finally` region is lowered where the try ends and again before each jump out of it.
+   - CCEK and suspension: `CoroutineContext.get`, `plus` and `minusKey` are the runtime's, a context a chain of Elements by
+     Key. A suspend function that can suspend is an LLVM coroutine: its completion and its context are its last two
+     arguments, its result the value or `@__kir_suspended`; `currentCoroutineContext()` is that context, so the Elements go
+     across a suspension point. `suspendCoroutine` hands its block the continuation (lowered/kir/CoroutineRuntime.mlir); a
+     block given to `startCoroutine` is a coroutine of its own. One that has no suspension point is a plain function.
+   - Statics: a class's or a file's `<clinit>` runs once, behind the guard that the first use of one of them calls. Two files'
+     private declarations of one name are two (the importer names each under its file's class).
+   - The kernel: a call of `await`, `machine_start`, `tick`, `ticks`, `sleep`, `irqs_off`, `irqs_on`, `putchar`,
+     `virtio_mmio`, `malloc`, `free` or a `nic_*` that Kotlin declares `external` is a call of that function:
+     utils/mach's on QEMU, lowered/kir/HostRuntime.mlir's in a hosted run. A module can be MLIR and kir at once: a
+     func.func declaration gives way to the kir function of its name (test/mlir/kir-mach.mlir, a mach port whose
+     subscriber is Kotlin; kir-virtio.mlir, a virtio-net device's MAC read by Kotlin).
+   - Run: test/mlir/kir-*.mlir, each a Kotlin program as TrikeShed's plugin imports it, with the JVM's output of it as what
+     is expected; kir-kernel-require.mlir is TrikeShed's own KernelTaxonomy.kt. `scripts/kir-boot.sh [aarch64|riscv64]
+     MODULE [irq]` boots one on QEMU's virt machine without libc and compares the serial line with the hosted run.
+   - Measured on 28 December 2026, over 13 packages of TrikeShed as its plugin imports them (lib, kernel, ccek, f2fs, nilfs2,
+     jffs2, ubifs, reiser4, cas, host, context, userspace, btrfs): 9,843 of 16,209 functions are written and compile to
+     native code (23 with the pass of ce22cc7, 26 December, which got through 8 of the 13). TrikeShed's `kirStdDiff` calls the top-level ones whose
+     types it knows (primitives, Strings, arrays of primitives) beside K2's own on the JVM: 186 functions, 447,000 calls,
+     the same results, the same writes into the arrays given and the same exceptions, and none that differs.
    - The other end is TrikeShed's: its build imports K2's IR of a package to kir with the compiler plugin
      (src/kirPlugin), mlnix schedules it, and the kir JVM backend writes the classes; the TypeScript front end
      (src/tsKir, tsgo) imports to the same kir.
-   - Virtual dispatch: a member call on an interface or supertype with more than one implementation in the module
-     dispatches on the receiver's class id (`__kir_dispatch_N`, `llvm.unreachable` on an unknown id); with one
-     implementation it is a direct call.  Lambdas as values: `kir.lambda` is lifted to a function taking its closure
-     pointer first (class id at 0, captures from byte 16) and `FunctionN.invoke` dispatches on the closure's class
-     id.  Run: test/mlir/kir-dispatch.mlir (Shape with Square and Rect, areaOf through the interface, 9 and 10) and
-     test/mlir/kir-lambda.mlir (two `(Int) -> Int` lambdas, 42 and 42), both the JVM's answers.
-   - Suspend member calls are lowered like top-level suspend calls (the receiver first, then the arguments, the
-     continuation and the context).
-   - `is` checks: `kir.type_op "INSTANCEOF"` (and `NOT_INSTANCEOF`) tests the receiver's class id against the target
-     class and its module subclasses, or the box's class id for Int, Long, Boolean and String. `==` on references
-     dispatches on the left operand's class id to the class's lowered `equals(kotlin.Any?)` (generated
-     `__kir_equals_N`, falling back to `__kir_eq`), and a class's lowered `toString()` is called by string
-     concatenation and `println` when the operand's static type has one. When the static type is
-     `Any` or a supertype, a generated `__kir_tostring_N` dispatches on the receiver's class id to its `toString()`, an
-     enum's name, or the runtime's `__kir_to_str` (Strings and boxes); null becomes `"null"`. Run: test/mlir/kir-equals.mlir (Point with
-     equals and toString, `is Point`, `is Int` on a boxed Int, (Any) == Any and `"point is " + point`: `true`,
-     `false`, `true`, `point`, `int`, `true`, `false`, `point is Point(1, 2)`, the JVM's).
-   - Run: test/mlir/kir-cstr.mlir checks `__kir_to_cstr` on a constant, on null (the same address as
-     `@__kir_empty_cstr`) and on a concatenated String.
-   - Not done: a type_op for a type the IR computes at run time; boxing of Float, Double, Short, Byte and Char;
-     `resumeWith` through a virtual interface (the startCoroutine completion's `resumeWith` is called directly);
-     String operations beyond those lowered (no ignoreCase, no regex, no split, no StringBuilder); and
-     suspension across threads (single-threaded synchronous resume only).
-   - External kernel functions: a call to a function of the runtime by its last name is lowered to `func.call @name`
-     and declared by the pass when the module does not already define it. The known names are `await`, `machine_start`,
-     `tick`, `ticks`, `sleep`, `irqs_off`, `irqs_on`, `putchar`, `virtio_mmio`, `malloc`, `free`, `nic_mac`,
-     `nic_poll`, `nic_byte`, `nic_put` and `nic_commit`. On QEMU `utils/mach/runtime.mlir`,
-     `utils/mach/<arch>/machine.mlir` and `utils/mach/virtio-net.mlir` define them; a hosted run splices
-     `lowered/kir/HostRuntime.mlir`. Run: test/mlir/kir-await.mlir (`external fun await(): Long`, `println("arming")`,
-     two `await()` calls, `println(one + two)`): `arming`, `1`, `2`. `scripts/kir-boot.sh aarch64 test/mlir/kir-await.mlir irq`
-     boots it and requires at least one interrupt in QEMU's `-d int` log; both aarch64 and riscv64 take two timer
-     interrupts (the boot's summary says `interrupts 2`) and print the same three lines as hosted.
-   - Mixed MLIR and kir modules: a `func.func` declaration of a function the kir lowering defines gives way to the
-     definition. test/mlir/kir-mach.mlir is a mach kernel (a port of 4 rows of i64 wired to @deliver, sent 7 and 42 and
-     flushed) whose subscriber calls @handle, the kir-lowered Kotlin `fun handle(value: Long) { println(value) }`.
-     kir-to-std defines @handle and erases the declaration, mach-to-trikeshed and trikeshed-lower-cursors turn the port
-     and its fire into TrikeShed rings, and the output is `7`, `42`, hosted and booted (aarch64 and riscv64).
-
-   - A device: test/mlir/kir-virtio.mlir declares `external fun nic_mac(i: Int): Int` and prints the six bytes of a
-     virtio-net device's MAC. Hosted they are the scripted MAC of `HostRuntime.mlir` (`52:54:00:12:34:56`). Booted
-     with `QEMU_OPTIONS="-netdev user,id=n0 -device virtio-net-device,netdev=n0,mac=52:54:00:12:34:56"
-     scripts/kir-boot.sh aarch64 test/mlir/kir-virtio.mlir` (and riscv64) the `utils/mach/virtio-net.mlir` driver
-     probes the virtio-mmio transports, negotiates MAC and ANY_LAYOUT, and the Kotlin code prints the device's MAC
-     bytes `82`, `84`, `0`, `18`, `52`, `86`; booted equals hosted.
+   - mlnix built with it: `-DMLNIX_SHA256=kir` is an mlnix whose SHA-256 is TrikeShed's class Sha256 in Kotlin. Its kir
+     (lowered/kir/Sha256Pure.mlir) and the three functions that a HashSink calls (lowered/nixstore/Sha256Kir.mlir) are one module
+     that the mlnix-opt of the same build lowers. `scripts/self-host.sh` has mlnix build itself so (utils/self, mlnix as a
+     derivation), that one build it again, and that one again: the same store paths, which from the first stage on are
+     Kotlin's hashes, and the same bytes at every stage. That mlnix passes the language tests, 488/488 exact. It is not
+     the default: it is the portable rounds, 364 MB/s against 3,055 with the CPU's SHA-2 instructions (M-series Mac).
+   - Not done. Nothing frees what the Kotlin makes: there is no collector, so an object that LLVM does not remove lives as
+     long as the process (Sha256Kir.mlir gives back its own). Not lowered yet: the collections (List, Map, their
+     iterators), kotlinx.coroutines past the context (Job, channels, flows), a Float's or a Double's text, the unsigned
+     types, Long and Char ranges, Regex, `resumeWith` through a virtual interface, and suspension across threads. A
+     String's length and indices are its bytes', which are Kotlin's for ASCII alone.
 
 8. kursive: regular expressions as TrikeShed's parser combinators.
    - The dialect is TrikeShed's parse/kursive (Jursive.kt, std.kt): a step matches a cursor with a checkpoint and a

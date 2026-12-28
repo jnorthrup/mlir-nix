@@ -1,10 +1,11 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // Arrays: a Kotlin program as TrikeShed's kir plugin imports it, with no change to the Kotlin.  An array is an object
-// [i32 class id 0x40000030][i32 length at byte 4][elements from byte 8, 8 bytes each].  kir.vararg makes it (with
-// intArrayOf/arrayOf as identity), IntArray.<get-size>/get/set read and write it, ByteArray(n) allocates it through
-// __kir_new_array, and Array.clone copies it through __kir_array_clone.
+// [i32 class id, one for each kind of element][i32 length at byte 4][the elements from byte 8, each its own size].
+// kir.vararg makes it (with intArrayOf/arrayOf as identity), IntArray.<get-size>/get/set read and write it, ByteArray(n)
+// allocates it through __kir_new_array, and Array.clone copies it through __kir_array_clone.  An index past the end
+// throws, as the JVM's does.
 //
 //   package demo
 //   fun sum(xs: IntArray): Int {
@@ -25,9 +26,10 @@
 //
 // CHECK: module attributes {kir.to_std = "2 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @sum(%{{.*}}: !llvm.ptr) -> i32
-// CHECK: llvm.load %{{.*}} : !llvm.ptr -> i32
+// CHECK: call @__kir_len(%{{.*}}) : (!llvm.ptr) -> i32
+// CHECK: call @__kir_throw_index(%{{.*}}, %{{.*}}) : (i32, i32) -> ()
 // CHECK-LABEL: func.func @main()
-// CHECK: call @__kir_new_array(%{{.*}}) : (i32) -> !llvm.ptr
+// CHECK: call @__kir_new_array(%{{.*}}, %{{.*}}) : (i32, i32) -> !llvm.ptr
 // CHECK: call @__kir_array_clone(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // OUT: 3
 // OUT-NEXT: 1

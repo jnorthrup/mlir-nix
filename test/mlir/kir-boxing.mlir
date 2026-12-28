@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // Boxing and strings: a Kotlin program as TrikeShed's kir plugin imports it, with no change to the Kotlin.  A value
 // crossing into an Any? or generic slot is boxed by the pass (a Box<T> keeps an Int as a box) and taken out of its
@@ -23,13 +23,15 @@
 //
 // The JVM run prints: 42, 7, text, x1, yFAST, n=3!
 //
-// CHECK: module attributes {kir.to_std = "9 written, 1 kept as kir"}
+// CHECK: module attributes {kir.to_std = "10 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @main()
-// CHECK: call @__kir_print_int(%{{.*}}) : (i32) -> ()
-// CHECK: call @__kir_box_int(%{{.*}}) : (i32) -> !llvm.ptr
+// CHECK: call @__kir_int_to_str(%{{.*}}) : (i32) -> !llvm.ptr
+// CHECK: call @__kir_print_any(%{{.*}}) : (!llvm.ptr) -> ()
+// CHECK: call @__kir_box(%{{.*}}, %{{.*}}) : (i32, i64) -> !llvm.ptr
 // CHECK: call @Box__init_(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> ()
 // CHECK: call @Box__get_value_(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_unbox_int(%{{.*}}) : (!llvm.ptr) -> i32
+// CHECK: llvm.getelementptr %{{.*}}[16] : (!llvm.ptr) -> !llvm.ptr, i8
+// CHECK: llvm.load %{{.*}} : !llvm.ptr -> i32
 // CHECK: call @__kir_print_any(%{{.*}}) : (!llvm.ptr) -> ()
 // CHECK: call @__kir_int_to_str(%{{.*}}) : (i32) -> !llvm.ptr
 // CHECK: call @__kir_str_concat(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
@@ -37,7 +39,6 @@
 // CHECK: call @__kir_enum_name(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_str_concat(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_int_to_str(%{{.*}}) : (i32) -> !llvm.ptr
-// CHECK: call @__kir_to_str(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // OUT: 42
 // OUT-NEXT: 7
 // OUT-NEXT: text

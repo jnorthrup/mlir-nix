@@ -4,6 +4,7 @@
 #include "NixDialect/Son.h"
 
 #include "mlir/IR/DialectImplementation.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 #include "NixDialect/KirDialect.cpp.inc"
@@ -58,7 +59,11 @@ LogicalResult LambdaOp::verify() { return verifyEntry(*this, getBody(), getFunct
 LogicalResult ReturnOp::verify() {
   Operation *target = (*this)->getParentOp();
   if (auto name = getTarget()) {
-    while (target && !(isa<FuncOp>(target) && cast<FuncOp>(target).getSymName() == *name)) target = target->getParentOp();
+    auto named = [&](Operation *op) {
+      if (auto lambda = dyn_cast<LambdaOp>(op)) return lambda.getLabel() == name;
+      return isa<FuncOp>(op) && cast<FuncOp>(op).getSymName() == *name;
+    };
+    while (target && !named(target)) target = target->getParentOp();
     if (!target) return emitOpError("names no enclosing function: ") << *name;
   } else {
     // a son.body of a kir row (kir-defer) is the lambda it came from
@@ -79,10 +84,19 @@ static CellType cellOf(Type t) { return dyn_cast<CellType>(t); }
 /// Nothing (and Nothing?) is a subtype of every type: a value of it has no form to disagree with a cell's.
 static bool isBottom(StringRef name) { return name == "kotlin.Nothing" || name == "kotlin.Nothing?"; }
 
-/// The assignability a cell can decide without a type checker: the same type, a bottom value, or a nullable widening.
+/// The assignability a cell can decide without a type checker.  A primitive's cell, or a String's, holds that type alone, a
+/// bottom value, or, when it is nullable, the type that is not; no other type is a subtype of theirs.  What goes into a cell of
+/// any other type is the type checker's to say, as it is for a return.
 static bool holds(StringRef cell, StringRef value) {
+  auto bare = [](StringRef n) { while (n.starts_with("@[")) n = n.split("] ").second; return n; };
+  cell = bare(cell), value = bare(value);
   if (cell == value || isBottom(value)) return true;
-  return cell.size() == value.size() + 1 && cell.back() == '?' && cell.drop_back() == value;
+  StringRef type = cell;
+  if (type.consume_back("?") && type == value) return true;
+  return !llvm::StringSwitch<bool>(type)
+              .Cases({"kotlin.Boolean", "kotlin.Byte", "kotlin.Short", "kotlin.Char", "kotlin.Int", "kotlin.Long"}, true)
+              .Cases({"kotlin.Float", "kotlin.Double", "kotlin.String"}, true)
+              .Default(false);
 }
 
 LogicalResult CellOp::verify() {

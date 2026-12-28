@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-arith-to-llvm --convert-cf-to-llvm --convert-func-to-llvm='use-bare-ptr-memref-call-conv=1' --reconcile-unrealized-casts | mlir-runner -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // CCEK carried through kir: a Kotlin program, as TrikeShed's kir compiler plugin imports it, with no change to the
 // Kotlin.  It makes an Element (a class whose companion object is its Key, as CoroutineContext's Elements and Keys
@@ -23,11 +23,11 @@
 //       println(answer)
 //   }
 //
-// The runtime the pass calls for Kotlin's CoroutineContext is lowered/kir/CcekRuntime.mlir.  The program prints the
+// The runtime the pass links for Kotlin's CoroutineContext is lowered/kir/CcekRuntime.mlir.  The program prints the
 // same thing on the JVM (`kotlinc Demo.kt; java`): ring0.
 //
 // CHECK: module attributes {kir.to_std = "8 written, 0 kept as kir"}
-// CHECK: llvm.mlir.global internal @__kir_object_slot_demo_Seat_Key() {addr_space = 0 : i32} : !llvm.ptr
+// CHECK: llvm.mlir.global internal @__kir_object_slot_demo_Seat_Key(#llvm.zero) {addr_space = 0 : i32} : !llvm.ptr
 // CHECK-LABEL: func.func @__kir_object_demo_Seat_Key() -> !llvm.ptr
 // CHECK: call @Key__init_(%{{.*}}) : (!llvm.ptr) -> ()
 // CHECK-DAG: llvm.mlir.global internal constant @__kir_str_0(" \00\00@\07\00\00\00no seat\00")

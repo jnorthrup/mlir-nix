@@ -1,9 +1,9 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // String operations: a Kotlin program as TrikeShed's kir plugin imports it, with no change to the Kotlin.  The
 // runtime reads a String's window (class id 0x40000020, i32 length at 4, characters at 8) and implements the JVM's
-// String.hashCode, isEmpty, startsWith/endsWith/contains (the $default wrappers of K2 with ignoreCase false), indexOf,
+// String.hashCode, isEmpty, startsWith/endsWith/contains (the $default wrappers of K2, ignoreCase or not), indexOf,
 // substring (one or two bounds), get (a Char, its code), and trim; Int.hashCode and Enum.hashCode too.
 //
 //   package demo
@@ -30,16 +30,16 @@
 //
 // CHECK: module attributes {kir.to_std = "5 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @main()
-// CHECK: call @__kir_str_starts_with(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
-// CHECK: call @__kir_str_ends_with(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
-// CHECK: call @__kir_str_contains(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
-// CHECK: call @__kir_str_is_empty(%{{.*}}) : (!llvm.ptr) -> i1
-// CHECK: call @__kir_str_substring(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, i32, i32) -> !llvm.ptr
-// CHECK: call @__kir_str_substring(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, i32, i32) -> !llvm.ptr
-// CHECK: call @__kir_str_index_of(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, i32) -> i32
-// CHECK: call @__kir_str_len(%{{.*}}) : (!llvm.ptr) -> i32
-// CHECK: call @__kir_str_char_at(%{{.*}}, %{{.*}}) : (!llvm.ptr, i32) -> i16
-// CHECK: call @__kir_str_trim(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
+// CHECK: call @__kir_starts_with(
+// CHECK: call @__kir_ends_with(
+// CHECK: call @__kir_text_contains_default(
+// CHECK: call @__kir_is_empty(%{{.*}}) : (!llvm.ptr) -> i1
+// CHECK: call @__kir_substring_from(%{{.*}}, %{{.*}}) : (!llvm.ptr, i32) -> !llvm.ptr
+// CHECK: call @__kir_substring(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, i32, i32) -> !llvm.ptr
+// CHECK: call @__kir_index_of(
+// CHECK: call @__kir_len(%{{.*}}) : (!llvm.ptr) -> i32
+// CHECK: call @__kir_char_at(%{{.*}}, %{{.*}}) : (!llvm.ptr, i32) -> i16
+// CHECK: call @__kir_trim(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_str_hash(%{{.*}}) : (!llvm.ptr) -> i32
 // OUT: true
 // OUT-NEXT: true

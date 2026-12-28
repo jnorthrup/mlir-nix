@@ -76,8 +76,8 @@ def Kir_CallOp : Kir_Op<"call"> {
 }
 
 def Kir_LambdaOp : Kir_Op<"lambda", [Pure, SingleBlock]> {
-  let summary = "an IrFunctionExpression: a local function as a value; what its body reads of the enclosing function it captures";
-  let arguments = (ins TypeAttrOf<FunctionType>:$function_type);
+  let summary = "an IrFunctionExpression: a local function as a value; what its body reads of the enclosing function it captures.  `label` names it for the returns out of the lambdas in it, where there are any";
+  let arguments = (ins TypeAttrOf<FunctionType>:$function_type, OptionalAttr<StrAttr>:$label);
   let regions = (region SizedRegion<1>:$body);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$function_type `as` type($result) attr-dict-with-keyword $body";
@@ -252,12 +252,14 @@ def Kir_UnreachableOp : Kir_Op<"unreachable", [Terminator]> {
 }
 
 def Kir_ContinueOp : Kir_Op<"continue", [Terminator]> {
-  let summary = "an IrContinue: the rest of the loop body is skipped and the condition is tested again";
+  let summary = "an IrContinue: the rest of the loop body is skipped and the condition is tested again.  `depth` counts the loops inside the one it is of, which is the nearest without it";
+  let arguments = (ins OptionalAttr<I32Attr>:$depth);
   let assemblyFormat = "attr-dict";
 }
 
 def Kir_BreakOp : Kir_Op<"break", [Terminator]> {
-  let summary = "an IrBreak: the loop ends";
+  let summary = "an IrBreak: the loop ends.  `depth` counts the loops inside the one it is of, which is the nearest without it";
+  let arguments = (ins OptionalAttr<I32Attr>:$depth);
   let assemblyFormat = "attr-dict";
 }
 
@@ -282,7 +284,7 @@ def Kir_ThrowOp : Kir_Op<"throw", [Terminator]> {
 }
 
 def Kir_ReturnOp : Kir_Op<"return", [Terminator, ReturnLike]> {
-  let summary = "an IrReturn, from the nearest enclosing kir.func or kir.lambda, however deep in when regions; it ends the function, which is an effect (a `when` holding one is not dead for its unused result).  `target` names an outer function for a non-local return";
+  let summary = "an IrReturn, from the nearest enclosing kir.func or kir.lambda, however deep in when regions; it ends the function, which is an effect (a `when` holding one is not dead for its unused result).  `target` names an outer function, or an outer lambda by its label, for a non-local return";
   let arguments = (ins Variadic<AnyType>:$values, OptionalAttr<StrAttr>:$target);
   let assemblyFormat = "($values^ `:` type($values))? attr-dict";
   let hasVerifier = 1;

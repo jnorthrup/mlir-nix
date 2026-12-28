@@ -61,8 +61,13 @@ target_link_libraries(NixStore PUBLIC LLVMSupport)
 # libcrypto is linked when there is one (libcrypto.a preferred: loading libcrypto.so is 0.6 ms of the 10 ms an `eval -E 1`
 # takes, the static one 0.15 ms).  Which one a HashSink calls is a module of three forwards, linked below:
 # lowered/nixstore/Sha256Own.mlir or Sha256OpenSsl.mlir.
-set(MLNIX_SHA256 "auto" CACHE STRING "SHA-256 code: auto (the MLIR module; on x86_64 OpenSSL if found), mlir or openssl")
+# MLNIX_SHA256=kir: TrikeShed's class Sha256, Kotlin that this build's mlnix-opt lowers (lowered/nixstore/Sha256Kir.mlir), at the
+# portable rounds' rate (364 against 3055 MB/s on an M-series Mac).  scripts/self-host.sh builds mlnix with it, by itself.
+set(MLNIX_SHA256 "auto" CACHE STRING "SHA-256 code: auto (the MLIR module; on x86_64 OpenSSL if found), mlir, openssl or kir")
 set(MLNIX_SHA256_SINK Own)
+if(MLNIX_SHA256 STREQUAL "kir")
+  set(MLNIX_SHA256_SINK Kir)
+endif()
 if(MLNIX_SHA256 STREQUAL "openssl" OR (MLNIX_SHA256 STREQUAL "auto" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"))
   set(OPENSSL_USE_STATIC_LIBS ON)
   find_package(OpenSSL QUIET)
@@ -161,6 +166,32 @@ function(mlnix_lower_trikeshed target mlir stem)
     DEPENDS ${low} COMMENT "translating ${stem} to LLVM IR")
   mlnix_lowered_object(${target} ${ll} ${stem} ${MLNIX_LOWER_CLANG_ARGS})
 endfunction()
+# A module that is Kotlin (its kir, as TrikeShed's compiler plugin imports it) beside the MLIR that calls it: ARGN is its
+# files, one module put together, --kir-to-std (mlnix-opt) to the shared dialects with the kir runtime it needs, the stock
+# conversions, then as above.  Only what the MLIR defines is a symbol of the object.
+function(mlnix_lower_kir target stem)
+  if(MLNIX_HOST_OPT)
+    set(lower_opt ${MLNIX_HOST_OPT})
+  else()
+    set(lower_opt $<TARGET_FILE:mlnix-opt>)
+  endif()
+  list(TRANSFORM ARGN PREPEND ${PROJECT_SOURCE_DIR}/ OUTPUT_VARIABLE srcs)
+  set(kir ${MLNIX_LOWERED_DIR}/${stem}.kir.mlir)
+  set(std ${MLNIX_LOWERED_DIR}/${stem}.std.mlir)
+  set(low ${MLNIX_LOWERED_DIR}/${stem}.lowered.mlir)
+  set(ll ${MLNIX_LOWERED_DIR}/${stem}.ll)
+  add_custom_command(OUTPUT ${std}
+    COMMAND ${CMAKE_COMMAND} -E cat ${srcs} > ${kir}
+    COMMAND ${lower_opt} ${kir} "--kir-to-std=drop-kept=true internal=true" -o ${std}
+    DEPENDS ${srcs} mlnix-opt COMMENT "kir-to-std ${stem}" VERBATIM)
+  add_custom_command(OUTPUT ${low}
+    COMMAND ${MLNIX_MLIR_OPT} ${std} --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts -o ${low}
+    DEPENDS ${std} COMMENT "lowering ${stem} to llvm")
+  add_custom_command(OUTPUT ${ll}
+    COMMAND ${MLNIX_MLIR_TRANSLATE} --mlir-to-llvmir ${low} -o ${ll}
+    DEPENDS ${low} COMMENT "translating ${stem} to LLVM IR")
+  mlnix_lowered_object(${target} ${ll} ${stem} ${MLNIX_LOWER_CLANG_ARGS})
+endfunction()
 # KifTptp.cpp's relation closures (the KB cache's getChildRelations, supers): trikeshed.adjacency and closure, compiled
 # into MLIRKifTptp, its own library: mlnix-opt links MLIRNix, so a kernel lowered by mlnix-opt cannot be a dependency of
 # MLIRNix (CMake's cycle).  --inline --symbol-dce: the helpers are private funcs whose returned buffers would clone otherwise.
@@ -206,7 +237,13 @@ endif()
 foreach(part ${MLNIX_SHA256_HW})
   mlnix_lower_interface(NixStore lowered/nixstore/Sha256${part}.mlir Sha256${part})
 endforeach()
-mlnix_lower_interface(NixStore lowered/nixstore/Sha256${MLNIX_SHA256_SINK}.mlir Sha256Sink)
+if(MLNIX_SHA256_SINK STREQUAL "Kir")
+  set(MLNIX_LOWER_CLANG_ARGS -mllvm -unroll-threshold=4000) # as Sha256.mlir's rounds
+  mlnix_lower_kir(NixStore Sha256Sink lowered/nixstore/Sha256Kir.mlir lowered/kir/Sha256Pure.mlir)
+  unset(MLNIX_LOWER_CLANG_ARGS)
+else()
+  mlnix_lower_interface(NixStore lowered/nixstore/Sha256${MLNIX_SHA256_SINK}.mlir Sha256Sink)
+endif()
 # lib/Store/Hash.cpp's bodies (Hash.cpp keeps a forward each where a C++ type crosses; nixstore::hashSize is defined here
 # under its own name): a HashSink's dispatch to the digests' modules, hashString, hashFile (the file read 64 KiB at a
 # time through the C library), Hash::to_string (the Text sized once; the prefix one combine drained, the digits
@@ -623,5 +660,10 @@ target_sources(MLIRNix PRIVATE ${KURSIVE_WALK}.o)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/lowered/kursive/Ere.mlir)
 file(READ ${PROJECT_SOURCE_DIR}/lowered/kursive/Ere.mlir KURSIVE_ERE)
 file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/KursiveEre.inc CONTENT "R\"kursive(@KURSIVE_ERE@)kursive\"\n" @ONLY)
+# kir-to-std's runtime, which the pass links into a module (lib/Dialect/KirToStd.cpp): its text, carried in the library as Ere.mlir's.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/lowered/kir/CcekRuntime.mlir ${PROJECT_SOURCE_DIR}/lowered/kir/CoroutineRuntime.mlir)
+file(READ ${PROJECT_SOURCE_DIR}/lowered/kir/CcekRuntime.mlir KIR_RUNTIME)
+file(READ ${PROJECT_SOURCE_DIR}/lowered/kir/CoroutineRuntime.mlir KIR_COROUTINES)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/KirRuntime.inc CONTENT "R\"kir(@KIR_RUNTIME@@KIR_COROUTINES@)kir\"\n" @ONLY)
 target_include_directories(MLIRNix PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 

@@ -1,9 +1,9 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts > $d/run.mlir && { mlir-runner -O2 $d/run.mlir -e main -entry-point-result=void > $d/out.txt; code=$?; } && test $code = 1 && FileCheck %s --check-prefix=OUT < $d/out.txt
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: d=$(mktemp -d) && mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts > $d/run.mlir && { mlir-runner -O2 $d/run.mlir -e main -entry-point-result=void > $d/out.txt; code=$?; } && test $code = 1 && FileCheck %s --check-prefix=OUT < $d/out.txt
 
 // Kotlin's inline scopes and guards: let, also, apply, with, takeIf, takeUnless, requireNotNull (with a lazy
-// message), as TrikeShed's kir plugin imports them, with no change to the Kotlin.  Each lambda is lifted to a
-// closure and called directly; requireNotNull of null makes an IllegalArgumentException, which the last call
+// message), as TrikeShed's kir plugin imports them, with no change to the Kotlin.  Each lambda is lowered
+// where it stands, as Kotlin inlines it: no closure is made.  requireNotNull of null makes an IllegalArgumentException, which the last call
 // lets reach main (exit status 1, as the JVM).
 //
 //   package demo
@@ -31,9 +31,9 @@
 //
 // CHECK: module attributes {kir.to_std = "5 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @check(%{{.*}}: !llvm.ptr) -> i32
-// CHECK: call @__kir_lambda_{{[0-9]+}}(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
+// CHECK: call @__kir_throw(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> ()
 // CHECK-LABEL: func.func @main()
-// CHECK-LABEL: func.func @__kir_lambda_{{[0-9]+}}(%{{.*}}: !llvm.ptr, %{{.*}}: i32) -> i32
+// CHECK-NOT: __kir_lambda_
 // OUT: 5
 // OUT-NEXT: 10
 // OUT-NEXT: 10

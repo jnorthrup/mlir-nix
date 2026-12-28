@@ -1,9 +1,10 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
-// Lambdas as values: each `kir.lambda` is lifted to a function taking its closure pointer first (class id at 0, captures
-// from byte 16) and its parameters after, and `Function1.invoke` dispatches on the closure's class id.  The kir is
-// the importer's, with no change to the Kotlin.
+// Lambdas as values: each `kir.lambda` is lifted to a function taking its closure first (class id at 0, its entry at 8,
+// captures from byte 16) and its parameters after.  `Function1.invoke` calls the closure's entry, which takes and answers
+// references whatever the lambda's types are, so whoever holds a lambda, the runtime too, can call it.  The kir is the
+// importer's, with no change to the Kotlin.
 //
 //   package demo
 //   fun main() {
@@ -17,16 +18,12 @@
 //
 // CHECK: module attributes {kir.to_std = "1 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @main()
-// CHECK: call @__kir_lambda_0(%{{.*}}, %{{.*}}) : (!llvm.ptr, i32) -> i32
-// CHECK: call @__kir_dispatch_0(%{{.*}}, %{{.*}}) : (!llvm.ptr, i32) -> i32
+// CHECK: call @__kir_box(%{{.*}}, %{{.*}}) : (i32, i64) -> !llvm.ptr
+// CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}) : !llvm.ptr, (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK-LABEL: func.func @__kir_lambda_0(%{{.*}}: !llvm.ptr, %{{.*}}: i32) -> i32
-// CHECK-LABEL: func.func @__kir_lambda_1(%{{.*}}: !llvm.ptr, %{{.*}}: i32) -> i32
-// CHECK-LABEL: func.func @__kir_dispatch_0(%{{.*}}: !llvm.ptr, %{{.*}}: i32) -> i32
-// CHECK: arith.constant 2 : i32
+// CHECK-LABEL: func.func @__kir_entry_0(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_lambda_0(%{{.*}}, %{{.*}}) : (!llvm.ptr, i32) -> i32
-// CHECK: arith.constant 3 : i32
-// CHECK: call @__kir_lambda_1(%{{.*}}, %{{.*}}) : (!llvm.ptr, i32) -> i32
-// CHECK: llvm.unreachable
+// CHECK-LABEL: func.func @__kir_lambda_1(%{{.*}}: !llvm.ptr, %{{.*}}: i32) -> i32
 // OUT: 42
 // OUT-NEXT: 42
 module {

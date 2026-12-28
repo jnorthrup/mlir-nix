@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir %S/../../lowered/kir/HostRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" --mach-to-trikeshed --trikeshed-lower-cursors 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir %S/../../lowered/kir/HostRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" --mach-to-trikeshed --trikeshed-lower-cursors | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: (echo 'module {'; cat %S/../../lowered/kir/HostRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') | mlnix-opt --kir-to-std="drop-kept=true" --mach-to-trikeshed --trikeshed-lower-cursors 2>&1 | FileCheck %s
+// RUN: (echo 'module {'; cat %S/../../lowered/kir/HostRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') | mlnix-opt --kir-to-std="drop-kept=true" --mach-to-trikeshed --trikeshed-lower-cursors | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // A mach port ring firing a subscriber written in Kotlin: a mixed MLIR/kir module.  The hand-written kernel
 // allocates a port of 4 rows of i64, wires it to @deliver, sends 7 and 42 and flushes it.  @deliver (MLIR) reads the
@@ -13,7 +13,8 @@
 //
 // CHECK: module attributes {kir.to_std = "1 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @handle(%{{.*}}: i64)
-// CHECK: call @__kir_print_long(%{{.*}}) : (i64) -> ()
+// CHECK: call @__kir_long_to_str(%{{.*}}) : (i64) -> !llvm.ptr
+// CHECK: call @__kir_print_any(%{{.*}}) : (!llvm.ptr) -> ()
 // CHECK-LABEL: func.func private @deliver(%{{.*}}: memref<2xindex>, %{{.*}}: memref<4xi64>)
 // CHECK: scf.for
 // CHECK: call @handle(%{{.*}}) : (i64) -> ()

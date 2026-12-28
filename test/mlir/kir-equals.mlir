@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // `is` checks, equals() and toString() on classes: a Kotlin program as TrikeShed's kir plugin imports it, with no
 // change to the Kotlin.  kir.type_op INSTANCEOF tests the receiver's class id against the target class (or its module
@@ -38,14 +38,14 @@
 // CHECK: call @__kir_equals_{{[0-9]+}}(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
 // CHECK-LABEL: func.func @equals(
 // CHECK: llvm.load %{{.*}} : !llvm.ptr -> i32
-// CHECK: llvm.icmp "eq" %{{.*}}, %{{.*}} : i32
+// CHECK: arith.cmpi eq, %{{.*}}, %{{.*}} : i32
 // CHECK-LABEL: func.func @toString(
 // CHECK: call @__kir_int_to_str(%{{.*}}) : (i32) -> !llvm.ptr
 // CHECK: call @__kir_str_concat(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK-LABEL: func.func @__kir_equals_{{[0-9]+}}(
 // CHECK: llvm.icmp "eq" %{{.*}}, %{{.*}} : !llvm.ptr
-// CHECK: call @equals(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
 // CHECK: call @__kir_eq(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
+// CHECK: call @equals(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
 // OUT: true
 // OUT-NEXT: false
 // OUT-NEXT: true

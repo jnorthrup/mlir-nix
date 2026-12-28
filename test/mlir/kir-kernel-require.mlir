@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir %S/../../lowered/kir/CoroutineRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir %S/../../lowered/kir/CoroutineRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // TrikeShed's own kernel code through mlnix: KernelTaxonomy.kt's KernelExecution, KernelId, KernelCapability and
 // the suspend function KernelExecution.Key.require(KernelCapability), as TrikeShed's kir compiler plugin imports
@@ -25,7 +25,7 @@
 //       })
 //   }
 //
-// CHECK: module attributes {kir.to_std = "58 written, 2 kept as kir"}
+// CHECK: module attributes {kir.to_std = "60 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @main()
 // CHECK: call @__kir_block_{{[0-9]+}}(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK-LABEL: func.func @require(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
@@ -34,9 +34,7 @@
 // CHECK: call @KernelExecution__get_capability_(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // CHECK: call @KernelExecution__get_parent_(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_clinit_borg_trikeshed_kernel_KernelCapability() : () -> ()
-// CHECK: call @__kir_lambda_{{.*}}(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_to_str(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_make_exception(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK: call @__kir_throw(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> ()
 // OUT: admitted
 module {
   kir.class @"demo.Demo16Kt$main$1" ["kotlin.coroutines.Continuation<kotlin.Unit>"] {

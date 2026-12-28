@@ -9,9 +9,8 @@
 #     irq     require that the boot took at least one interrupt (the QEMU -d int log)
 #     QEMU_OPTIONS (environment)   extra QEMU arguments, e.g. a virtio-net device
 #
-# The module is put together with the kir runtime: lowered/kir/CcekRuntime.mlir and, on the metal, MetalRuntime.mlir
-# (abort, exit); CoroutineRuntime.mlir only when the lowering used a coroutine (a module with no coroutine and
-# llvm.coro.resume fails LLVM's codegen).  utils/mach/runtime.mlir gives malloc and free, utils/mach/<arch>/machine.mlir
+# --kir-to-std links the kir runtime itself.  What that takes from libc is spliced in on the metal: exit and the memory
+# functions from lowered/kir/MetalRuntime.mlir; utils/mach/runtime.mlir gives malloc and free, utils/mach/<arch>/machine.mlir
 # gives putchar and the interrupt, utils/mach/<arch>/start.S is the image's first words.  A hosted run splices
 # lowered/kir/HostRuntime.mlir (one tick, no machine) instead of the mach runtime.
 set -euo pipefail
@@ -37,35 +36,18 @@ LOWER="--ownership-based-buffer-deallocation --canonicalize --buffer-deallocatio
   --convert-arith-to-llvm --convert-index-to-llvm --convert-cf-to-llvm --convert-func-to-llvm=use-bare-ptr-memref-call-conv=1 \
   --reconcile-unrealized-casts"
 
-# compose <metal|hosted> <coro|nocoro>: the module with its runtime
-compose() {
-  local metal=$1 coro=$2
-  {
-    echo 'module {'
-    cat "$ROOT/lowered/kir/CcekRuntime.mlir"
-    if [ "$metal" = metal ]; then cat "$ROOT/lowered/kir/MetalRuntime.mlir"; else cat "$ROOT/lowered/kir/HostRuntime.mlir"; fi
-    [ "$coro" = coro ] && cat "$ROOT/lowered/kir/CoroutineRuntime.mlir"
-    sed -n '/^module {$/,/^}$/p' "$MODULE" | sed '1d;$d'
-    echo '}'
-  }
-}
-
-# lower <metal|hosted> <prefix>: kir -> the shared dialects, written to <prefix>.lowered.mlir
+# lower <Metal|Host> <prefix>: the module with that side's runtime, from kir to the shared dialects in <prefix>.lowered.mlir
 lower() {
-  local metal=$1 prefix=$2
-  compose "$metal" nocoro > "$prefix.mlir"
+  local side=$1 prefix=$2
+  { echo 'module {'; cat "$ROOT/lowered/kir/${side}Runtime.mlir"; sed -n '/^module {$/,/^}$/p' "$MODULE" | sed '1d;$d'; echo '}'; } > "$prefix.mlir"
   $MLNIX_OPT "$prefix.mlir" --kir-to-std="drop-kept=true" -o "$prefix.lowered.mlir"
-  if grep -q '__kir_cont_' "$prefix.lowered.mlir"; then
-    compose "$metal" coro > "$prefix.mlir"
-    $MLNIX_OPT "$prefix.mlir" --kir-to-std="drop-kept=true" -o "$prefix.lowered.mlir"
-  fi
   if grep -q 'mach\.' "$prefix.lowered.mlir"; then
     $MLNIX_OPT "$prefix.lowered.mlir" --mach-to-trikeshed --trikeshed-lower-cursors -o "$prefix.lowered2.mlir"
     mv "$prefix.lowered2.mlir" "$prefix.lowered.mlir"
   fi
 }
-lower metal "$WORK/kernel"
-lower hosted "$WORK/hosted"
+lower Metal "$WORK/kernel"
+lower Host "$WORK/hosted"
 
 # the shared dialects -> the llvm dialect -> LLVM IR
 for side in kernel hosted; do

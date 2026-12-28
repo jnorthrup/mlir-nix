@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir %S/../../lowered/kir/CoroutineRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir %S/../../lowered/kir/CoroutineRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // A suspend function returning a primitive: a Kotlin program as TrikeShed's kir plugin imports it, with no change
 // to the Kotlin.  `ask` returns an Int from suspendCoroutine (the continuation is resumed with a boxed Int); the
@@ -23,11 +23,12 @@
 //
 // CHECK: module attributes {kir.to_std = "6 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @ask(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_box_int(%{{.*}}) : (i32) -> !llvm.ptr
+// CHECK: call @__kir_box(%{{.*}}, %{{.*}}) : (i32, i64) -> !llvm.ptr
 // CHECK-LABEL: func.func @twice(%{{.*}}: i32) -> i32
 // CHECK-LABEL: func.func @__kir_block_0(
 // CHECK: call @ask(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_unbox_int(%{{.*}}) : (!llvm.ptr) -> i32
+// CHECK: llvm.getelementptr %{{.*}}[16] : (!llvm.ptr) -> !llvm.ptr, i8
+// CHECK: llvm.load %{{.*}} : !llvm.ptr -> i32
 // CHECK: call @twice(%{{.*}}) : (i32) -> i32
 // OUT: 14
 module {

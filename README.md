@@ -221,7 +221,9 @@ Older generations and what changed between them: [PERFORMANCE.md at 77de09c](htt
 
 LLVM and MLIR with their CMake packages (22 on Linux and 23.1.1 on macOS are what it is built and tested with), CMake 3.20,
 Ninja, and clang with C++20 (`-DCMAKE_CXX_STANDARD=23` builds and passes the same tests). SHA-256 is the lowered module, its rounds the CPU's SHA-2 instructions where it has them (arm64, and x86_64 behind cpuid);
-on x86_64 OpenSSL's libcrypto is linked instead when it is found (`-DMLNIX_SHA256=auto|mlir|openssl`).
+on x86_64 OpenSSL's libcrypto is linked instead when it is found (`-DMLNIX_SHA256=auto|mlir|openssl|kir`; `kir` is TrikeShed's
+SHA-256 in Kotlin, which the build's own mlnix-opt compiles: `scripts/self-host.sh` has mlnix build itself with it, three
+times over, to the same bytes).
 
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
           -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 \

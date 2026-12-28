@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts > $d/run.mlir && { mlir-runner -O2 $d/run.mlir -e main -entry-point-result=void > $d/out.txt; code=$?; } && test $code = 1 && FileCheck %s --check-prefix=OUT < $d/out.txt
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: d=$(mktemp -d) && mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts > $d/run.mlir && { mlir-runner -O2 $d/run.mlir -e main -entry-point-result=void > $d/out.txt; code=$?; } && test $code = 1 && FileCheck %s --check-prefix=OUT < $d/out.txt
 
 // try/finally and try/catch/finally: a Kotlin program as TrikeShed's kir plugin imports it, with no change to the
 // Kotlin.  The pending exception is stashed while the finally region runs, then restored and propagated; a throw in

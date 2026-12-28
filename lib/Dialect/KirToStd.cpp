@@ -1,28 +1,25 @@
 //===- KirToStd.cpp - kir's numeric core and objects in MLIR's shared dialects ===//
 //
-// kir-to-std: the part of kir that MLIR's shared dialects already say -- f64 and i1 arithmetic and comparison (arith), a
-// var cell (a rank-0 memref, or an llvm.alloca for a reference), kir.when and kir.while (cf blocks), kir.return
-// (func.return), and the object model a CCEK Element and its Key need: a class's instances (class id, key slot,
-// fields), field reads and writes, objects, constructors, calls of the module's functions, and the runtime calls to
-// lowered/kir/CcekRuntime.mlir for Kotlin's CoroutineContext.  Each kir.func whose body is wholly that core becomes a
-// func.func named by its Kotlin name's last segment (`pkg.fib(kotlin.Double)` is @fib); a kir.func reaching anything
-// else stays kir and is reported by name.  From the shared dialects MLIR's own conversions reach the llvm dialect
-// (finalize-memref-to-llvm, convert-arith/cf/func-to-llvm), so no LLVM IR is written by hand here.  kir.func's only
+// kir-to-std: the part of kir that MLIR's shared dialects already say -- arithmetic and comparison (arith), a var cell (a
+// rank-0 memref, or an llvm.alloca for a reference), kir.when and kir.while (cf blocks), kir.return (func.return) -- and
+// the object model Kotlin needs: instances, fields, objects, constructors, dispatch, lambdas, boxes, exceptions and
+// coroutines.  Each kir.func whose body is wholly that becomes a func.func named by its Kotlin name's last segment
+// (`pkg.fib(kotlin.Double)` is @fib); a kir.func reaching anything else stays kir and is reported by name.  From the
+// shared dialects MLIR's own conversions reach the llvm dialect, so no LLVM IR is written by hand here.  kir.func's only
 // consumers that read it as kir (the JVM backend, son) run on the module before this pass.
 //
-// The object model, in bytes: an instance is allocated by malloc (or the image's own, utils/mach/runtime.mlir).  Its
-// i32 class id is at 0 (1 is the runtime's context node), its key at 8 (what an Element is found by), and its fields
-// from 16, 8 bytes each.  A reference type is !llvm.ptr.  A suspend function whose body has no suspension point is
-// lowered as a plain function: Kotlin returns its value directly when nothing suspends.
+// What Kotlin's library does is not here: lowered/kir/CcekRuntime.mlir holds it, each function under the Kotlin names it
+// is, and says how every object lies in memory.  This pass carries that file (and CoroutineRuntime.mlir) and links into a
+// module what the module calls of it.  What is here is what needs the module: its classes, its lambdas, its text.
 //
-// A static field or property is an llvm.mlir.global named __kir_static_<name>.  The first read or write of a class's
-// static calls the class's guard (__kir_clinit_<class>), which runs its <clinit> once.  An enum instance keeps its
-// name at byte 8; `kir.vararg` allocates an array of its elements; `kotlin.enums.enumEntries` is the array itself.
+// A reference type is !llvm.ptr.  A static field or property is an llvm.mlir.global named __kir_static_<name>.  The first
+// read or write of a class's static calls the class's guard (__kir_clinit_<class>), which runs its <clinit> once.
 //
-// Exceptions: the pending exception is the module's @__kir_exception (null when none).  After every call a lowered
-// function checks it and goes to the catch block of the try it is in, or leaves the function (in @main, prints it).
-// A try's body runs with that catch as its target; a catch that matches clears the exception and binds its parameter.
-// `throw`, `kotlin.check` and `kotlin.require` set the exception.  A try with finally is not lowered yet.
+// Exceptions: the pending exception is the runtime's @__kir_exception (null when none).  After every call a lowered
+// function checks it and goes to the catch block of the try it is in, or leaves the function (in @main, prints it).  A
+// try's body runs with that catch as its target; a catch that matches clears the exception and binds its parameter.  A
+// finally region is lowered where the try's body and its catches end, and again before each return, break or continue
+// that leaves the try.
 //
 // A suspend function that may suspend is lowered as an LLVM coroutine (llvm.coro.id, coro.begin, coro.save,
 // coro.suspend, coro.end; the frame is aligned_alloc'd and freed at completion).  Its completion is a trailing
@@ -30,9 +27,10 @@
 // 32 bytes of the runtime (lowered/kir/CoroutineRuntime.mlir): i32 kind 1, i32 padding, ptr coroutine handle, ptr
 // result slot, i8 resumed, i8 armed.  A suspend block given to kotlin.coroutines.startCoroutine is lifted to its own
 // coroutine function; a suspendCoroutine block is lowered in place, handed the continuation of its suspension point.
-// The context runtime is lowered/kir/CcekRuntime.mlir.  A coroutine's CoroutineContext is a trailing !llvm.ptr
-// argument after its completion; a startCoroutine block's context is its completion's `context`.  Inside a coroutine
-// kotlinx.coroutines.currentCoroutineContext() answers that argument.
+// A coroutine's CoroutineContext is a trailing !llvm.ptr argument after its completion; a startCoroutine block's context
+// is its completion's `context`.  Inside a coroutine kotlinx.coroutines.currentCoroutineContext() answers that argument.
+// A suspend function whose body has no suspension point is lowered as a plain function: Kotlin returns its value directly
+// when nothing suspends.
 //
 //===----------------------------------------------------------------------===//
 
@@ -46,10 +44,10 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/Parser/Parser.h"
 #include "mlir/Pass/Pass.h"
-#include "llvm/ADT/DenseSet.h"
+#include "mlir/Transforms/RegionUtils.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -60,20 +58,19 @@
 using namespace mlir;
 
 namespace {
-
-/// A class of the module: the bytes of one instance and where each field lies.  An instance starts with its i32 class
-/// id (8 bytes with its padding), then the slot at byte 8 that holds its key (an Element's), then its fields, 8 bytes
-/// each.  Class id 1 is the runtime's context node (lowered/kir/CcekRuntime.mlir); the module's classes are 2 upwards.
+/// A class of the module: the bytes of one instance and where each field lies (lowered/kir/CcekRuntime.mlir).  Class id 1 is
+/// the runtime's context node; the module's classes are 2 upwards, its lambdas after them.
 struct ClassInfo {
   std::string name;
   unsigned id = 0;
   std::string superclass;
-  llvm::StringMap<int> fieldOffsets; // "Owner.field" as kir names it -> byte offset
+  llvm::StringMap<std::pair<int, Type>> fields; // "Owner.field" as kir names it -> its byte and its lowered type
   unsigned size = 16;
-  bool concrete = true;              // can have instances: kind CLASS or OBJECT, not abstract
+  bool concrete = true;              // can have instances: not an interface, not abstract
   std::vector<std::string> chain;    // itself, then its supertypes of the module, breadth first
   std::vector<std::string> ancestors; // chain without itself
   bool enumClass = false;            // kotlin.Enum is one of its supertypes
+  bool function = false;             // kotlin.FunctionN is: an instance has no entry at 8 to be called by
 };
 using ClassTable    = llvm::StringMap<ClassInfo>;
 
@@ -95,44 +92,61 @@ static std::string ident(llvm::StringRef s) {
 /// The symbol of a static field or property in the lowered module.
 static std::string staticSymbol(llvm::StringRef name) { return "__kir_static_" + ident(name); }
 
+/// A function that a kir.call can be of: its lowered form, the type Kotlin gives it (none for one of the runtime's) and
+/// whether it is lowered as a coroutine.
+struct Callee {
+  func::FuncOp fn;
+  FunctionType kotlin;
+  bool coroutine = false;
+};
+
+/// What the functions of one module share while they are lowered.
+struct Shared {
+  ModuleOp module;
+  ClassTable classes;
+  llvm::StringMap<StaticInfo> statics;       // by the name kir gives them ("demo.Mode.FAST", "demo.counter")
+  llvm::StringMap<std::string> clinitGuards; // the static-initializer guard of each class that has one
+  llvm::StringSet<> coroutines;              // the kir functions lowered as LLVM coroutines
+  llvm::StringMap<func::FuncOp> library;     // the runtime's functions, by the Kotlin names they are
+  // one round of the lowering, begun again without the functions that failed in it
+  llvm::StringMap<Callee> callees;           // the functions being written, by Kotlin name: a call of one is a func.call
+  llvm::StringMap<FunctionType> externals;   // the kernel runtime's functions called, by leaf name, to declare
+  llvm::StringSet<> objects;                 // the classes whose singleton objects are made
+  llvm::StringMap<LLVM::GlobalOp> strings;   // the String constants, by their text
+  SmallVector<Operation *> made;             // those, the lambdas, the dispatchers and the lifted blocks
+  llvm::StringMap<func::FuncOp> dispatchers; // of those the dispatchers, by what they choose between
+  unsigned blocks = 0, lambdas = 0, nextClassId = 0;
+};
+
+/// The exceptions the runtime knows, each with the class it extends.
+static StringRef throwableAbove(StringRef n) {
+  return llvm::StringSwitch<StringRef>(n)
+      .Cases({"java.lang.Exception", "java.lang.Error"}, "java.lang.Throwable")
+      .Cases({"java.lang.AssertionError", "kotlin.NotImplementedError"}, "java.lang.Error")
+      .Cases({"java.lang.RuntimeException", "java.lang.InterruptedException"}, "java.lang.Exception")
+      .Cases({"java.lang.IllegalArgumentException", "java.lang.IllegalStateException", "java.lang.IndexOutOfBoundsException"}, "java.lang.RuntimeException")
+      .Cases({"java.lang.NullPointerException", "java.lang.ArithmeticException", "java.lang.ClassCastException"}, "java.lang.RuntimeException")
+      .Cases({"java.lang.UnsupportedOperationException", "java.util.NoSuchElementException", "java.util.ConcurrentModificationException"}, "java.lang.RuntimeException")
+      .Cases({"java.lang.NegativeArraySizeException", "kotlin.NoWhenBranchMatchedException"}, "java.lang.RuntimeException")
+      .Case("java.lang.NumberFormatException", "java.lang.IllegalArgumentException")
+      .Case("java.util.concurrent.CancellationException", "java.lang.IllegalStateException")
+      .Cases({"java.lang.ArrayIndexOutOfBoundsException", "java.lang.StringIndexOutOfBoundsException"}, "java.lang.IndexOutOfBoundsException")
+      .Default("");
+}
+
 /// One kir.func's body into one func.func: the builder walks kir's regions in order, each region's ops into the current
 /// block, a when's branches and a while's condition and body into blocks of their own.
 struct Lowering {
-  /// The signatures of the lowered member functions and lambdas, for dispatch:
-  /// a lifted lambda is its class id and its function.
-  llvm::DenseMap<Operation *, std::pair<unsigned, func::FuncOp>> *lambdas = nullptr;
-  unsigned *nextClassId = nullptr;
-  unsigned *lambdaCounter = nullptr;
-  unsigned *dispatchCounter = nullptr;
-
+  Shared &sh;
   OpBuilder b;
   func::FuncOp fn;
   IRMapping map;
   std::string why; // the first thing not in the core
-  /// the module's functions being written, by Kotlin name: a call of one is a func.call
-  const llvm::StringMap<func::FuncOp> *callees = nullptr;
-  /// the module's classes, for objects, fields and constructors
-  const ClassTable *classes = nullptr;
-  /// the module the lowered functions and constants are put in
-  ModuleOp module;
-  /// the classes whose singleton objects are made (by a helper the pass writes after the rounds)
-  llvm::StringSet<> *objectsWanted = nullptr;
-  unsigned *stringCounter = nullptr;
-  /// while a lambda's body is lowered in place: where its `kir.return` goes (the rest of the enclosing function)
-  Block *lambdaExit = nullptr;
-  /// whether this function allocated an object (so the module needs @malloc)
-  bool *usedMalloc = nullptr;
-  /// whether any function was lowered as a coroutine (so the module needs @__kir_suspended, aligned_alloc, free)
-  bool *anyCoroutine = nullptr;
-  /// the kir functions lowered as LLVM coroutines, by full kir name
-  const llvm::StringSet<> *coroutines = nullptr;
-  /// the module's statics by the name kir gives them ("demo.Mode.FAST", "demo.counter")
-  const llvm::StringMap<StaticInfo> *statics = nullptr;
-  /// external functions of the runtime called by leaf name, with their lowered signatures, to declare after lowering
-  llvm::StringMap<FunctionType> *externals = nullptr;
-  /// the static-initializer guard of each class that has one, by class name
-  const llvm::StringMap<std::string> *clinitGuards = nullptr;
-  /// this function is lowered as an LLVM coroutine: its completion is the last argument, its result is !llvm.ptr
+  /// The lambdas whose bodies are being lowered where they are called, the innermost last: where a return of each goes, the
+  /// slot for what it gives (none when nothing is wanted of it), and how many finallies are around it.
+  struct InPlace { StringRef label; Block *exit; Value slot; Type type; size_t finallies; };
+  SmallVector<InPlace> inPlace;
+  /// this function is lowered as an LLVM coroutine: its completion is the last argument but one, its result !llvm.ptr
   bool coroutine = false;
   /// the completion argument of a coroutine (a !llvm.ptr)
   Value completion;
@@ -147,7 +161,7 @@ struct Lowering {
   /// the `resumeWith` function a lifted startCoroutine block calls when it completes after suspending (empty: it resumes
   /// its completion through __kir_cont_resume)
   std::string completionResumeWith;
-  /// while lowering a try's body: where an exception goes (its catch blocks)
+  /// while lowering a try: where an exception goes (its catch blocks, or its finally); null outside every try
   Block *exceptionTarget = nullptr;
   /// where an exception leaves this function (made on first need)
   Block *exceptionExit = nullptr;
@@ -157,9 +171,26 @@ struct Lowering {
   Value exceptionAddr;
   /// this is the image's @main: an uncaught exception is printed
   bool entry = false;
-  unsigned *blockCounter = nullptr;
+  /// the finally regions that a return from here leaves, the innermost last, each with where an exception goes from it
+  SmallVector<std::pair<Region *, Block *>> finallies;
+  /// a tailrec function's first block, which takes its parameters: a call of itself in tail position is a jump to it
+  Block *again = nullptr;
+  /// what a return out of a lambda names this function by: its kir name, or its label when it is a lambda itself
+  StringRef self;
+  /// Returns out of a lambda.  For each function around this place that a lambda in here can return from, the address of a
+  /// jump in that function's frame: the value at 16 and, at 24 where an exception has its classes, none, so that no catch
+  /// takes it.  The return makes the jump the pending exception, the finallies on its way run as they do on an exception's,
+  /// and the exception exit of the function it is of takes it back.
+  llvm::StringMap<Value> jumps;
+  /// A `for` over an Int progression or an array: its iterator is seen by the loop alone and is no object here.  `next` and
+  /// `more` are slots; an array's loop has the array, its size for `last`, and no `more`.
+  struct Counter { Value next, last, step, more, array; };
+  llvm::DenseMap<Value, Counter> counters; // by the kir value that is the iterator
+  /// the loops a break or a continue can be of, the innermost last, each with the finallies that are outside it
+  struct Loop { Block *condition, *after; size_t finallies; };
+  SmallVector<Loop> loops;
 
-  Lowering(MLIRContext *cx, func::FuncOp fn) : b(cx), fn(fn) {}
+  Lowering(Shared &sh, func::FuncOp fn) : sh(sh), b(sh.module.getContext()), fn(fn) {}
 
   bool fail(const Twine &w) { if (why.empty()) why = w.str(); return false; }
   /// Kotlin's primitives as the JVM holds them: Char is an unsigned 16-bit integer, the rest signed.
@@ -172,21 +203,18 @@ struct Lowering {
   Type ptr() { return LLVM::LLVMPointerType::get(b.getContext()); }
   /// A Kotlin type in the shared dialects: a primitive as itself, Unit as no value, any other type (a class, an
   /// interface, a String, an array, a type parameter, a nullable primitive) as a reference, !llvm.ptr.
-  Type ty(Type t) {
-    if (auto k = dyn_cast<kir::TypeType>(t)) {
-      StringRef n = k.getName().getValue();
-      if (n == "kotlin.Unit") return {};
-      if (Type p = prim(n)) return p;
-      return ptr();
-    }
-    if (auto c = dyn_cast<kir::CellType>(t)) {
-      StringRef n = c.getName();
-      if (n == "kotlin.Unit") return {};
-      if (Type p = prim(n)) return p;
-      return ptr();
-    }
-    return {};
+  Type named(StringRef n) {
+    if (n == "kotlin.Unit") return {};
+    if (Type p = prim(n)) return p;
+    return ptr();
   }
+  /// The type a kir value has here; a cell is the address of what it holds.
+  Type ty(Type t) {
+    if (auto k = dyn_cast<kir::TypeType>(t)) return named(k.getName().getValue());
+    return isa<kir::CellType>(t) ? Type(ptr()) : Type();
+  }
+  /// The type of what a cell holds.
+  Type held(Value cell) { return named(cast<kir::CellType>(cell.getType()).getName()); }
   static bool unit(Type t) { auto k = dyn_cast<kir::TypeType>(t); return k && k.getName() == "kotlin.Unit"; }
   bool ended() { Block *blk = b.getInsertionBlock(); return !blk->empty() && blk->back().hasTrait<OpTrait::IsTerminator>(); }
   /// After a terminator, what follows in kir's region is dead: it goes to a block of its own, which nothing reaches.
@@ -225,46 +253,56 @@ struct Lowering {
     return b.create<memref::LoadOp>(loc, s, ValueRange{});
   }
 
-  /// A Kotlin String constant as a global: the String object's header (i32 class id 0x40000020, then its i32 length),
-  /// its characters (a CharSeries window) and the NUL that terminates it, so `__kir_to_cstr` is the characters' address.
-  /// The id is what lets `__kir_eq` tell a String from another object; the length is what the runtime walks.
-  Value stringConstant(Location loc, llvm::StringRef s) {
-    std::string bytes("\x20\x00\x00\x40", 4);
-    uint32_t n = uint32_t(s.size());
-    for (unsigned i = 0; i < 4; ++i) bytes.push_back(char((n >> (8 * i)) & 0xff));
-    bytes += s.str();
-    bytes.push_back('\0'); // the window's terminator, so the cstr projection is the characters at byte 8
-    std::string name = "__kir_str_" + std::to_string((*stringCounter)++);
-    LLVM::GlobalOp global;
-    {
+  Value int32(int64_t x, Location loc) { return arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(int32_t(x))); }
+  Value int64(int64_t x, Location loc) { return arith::ConstantOp::create(b, loc, b.getI64IntegerAttr(x)); }
+  Value isNull(Value p, Location loc) { return LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::eq, p, nullPtr(loc)); }
+  Value at(Value p, int byte, Location loc) { return LLVM::GEPOp::create(b, loc, ptr(), b.getI8Type(), p, ArrayRef<LLVM::GEPArg>{byte}); }
+  Block *block() { Block *x = new Block(); fn.getBody().push_back(x); return x; }
+
+  /// A call of a function of the runtime by its symbol; link() brings the function.
+  Value call(StringRef name, Type result, ValueRange args, Location loc) {
+    auto c = func::CallOp::create(b, loc, name, result ? TypeRange{result} : TypeRange{}, args);
+    return result ? c.getResult(0) : Value();
+  }
+
+  /// A function beside this one, for the module's own use.
+  func::FuncOp make(const Twine &name, TypeRange ins, TypeRange outs, Location loc) {
+    OpBuilder::InsertionGuard g(b);
+    b.setInsertionPointToEnd(sh.module.getBody());
+    auto f = func::FuncOp::create(b, loc, name.str(), b.getFunctionType(ins, outs));
+    f->setAttr("llvm.linkage", LLVM::LinkageAttr::get(b.getContext(), LLVM::Linkage::Internal));
+    sh.made.push_back(f);
+    return f;
+  }
+
+  /// A Kotlin String constant: a global that is the String (lowered/kir/CcekRuntime.mlir), one for each text.
+  Value stringConstant(Location loc, llvm::StringRef text) {
+    LLVM::GlobalOp &global = sh.strings[text];
+    if (!global) {
+      std::string bytes("\x20\x00\x00\x40", 4);
+      uint32_t n = uint32_t(text.size());
+      for (unsigned i = 0; i < 4; ++i) bytes.push_back(char((n >> (8 * i)) & 0xff));
+      bytes += text.str();
+      bytes.push_back('\0'); // so that its characters are a C string where they lie
       OpBuilder::InsertionGuard guard(b);
-      b.setInsertionPointToStart(module.getBody());
-      auto type = LLVM::LLVMArrayType::get(b.getI8Type(), bytes.size());
-      global = b.create<LLVM::GlobalOp>(loc, type, /*isConstant=*/true, LLVM::Linkage::Internal, name, b.getStringAttr(bytes));
+      b.setInsertionPointToStart(sh.module.getBody());
+      global = LLVM::GlobalOp::create(b, loc, LLVM::LLVMArrayType::get(b.getI8Type(), bytes.size()), /*isConstant=*/true,
+                                      LLVM::Linkage::Internal, "__kir_str_" + std::to_string(sh.strings.size() - 1), b.getStringAttr(bytes), /*alignment=*/8);
+      sh.made.push_back(global);
     }
     return b.create<LLVM::AddressOfOp>(loc, global);
   }
 
-  /// Where a field of a module class lies, by the name kir gives it ("Owner.field"), or nothing if the class is not
-  /// the module's.
-  std::optional<int> fieldOffset(StringRef full) const {
-    if (!classes) return std::nullopt;
-    auto it = classes->find(full.rsplit('.').first);
-    if (it == classes->end()) return std::nullopt;
-    auto off = it->second.fieldOffsets.find(full);
-    if (off == it->second.fieldOffsets.end()) return std::nullopt;
-    return off->second;
+  /// Where a field of a module class lies and its type, by the name kir gives it ("Owner.field"); null for another's.
+  const std::pair<int, Type> *field(StringRef full) const {
+    auto it = sh.classes.find(full.rsplit('.').first);
+    if (it == sh.classes.end()) return nullptr;
+    auto f = it->second.fields.find(full);
+    return f == it->second.fields.end() ? nullptr : &f->second;
   }
 
-  /// Make an instance of a class of the module: malloc its size and put its class id in it.
-  Value allocate(const ClassInfo &ci, Location loc) {
-    if (usedMalloc) *usedMalloc = true;
-    Value size = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(ci.size));
-    Value obj = b.create<func::CallOp>(loc, "malloc", TypeRange{ptr()}, ValueRange{size}).getResult(0);
-    Value id = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(ci.id));
-    b.create<LLVM::StoreOp>(loc, id, obj);
-    return obj;
-  }
+  /// Make an instance of a class of the module.
+  Value allocate(const ClassInfo &ci, Location loc) { return call("__kir_instance", ptr(), {int32(ci.id, loc), int64(ci.size, loc)}, loc); }
 
   Value nullPtr(Location loc) { return b.create<LLVM::ZeroOp>(loc, ptr()); }
   /// The COROUTINE_SUSPENDED sentinel: the address of the module's private @__kir_suspended global.
@@ -272,35 +310,23 @@ struct Lowering {
     return b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), "__kir_suspended"));
   }
 
-  /// A lambda's captures: the values its body reads that are defined outside it (not its own block arguments).
+  /// A lambda's captures: the values its body reads that are defined outside it.
   static SmallVector<Value> capturesOf(kir::LambdaOp lam) {
-    SmallVector<Value> caps;
-    Region &body = lam.getBody();
-    auto inside = [&](Operation *op) {
-      for (Region *r = op->getParentRegion(); r; r = r->getParentRegion())
-        if (r == &body) return true;
-      return false;
-    };
-    body.walk([&](Operation *op) {
-      for (Value operand : op->getOperands()) {
-        if (auto ba = dyn_cast<BlockArgument>(operand); ba && ba.getParentRegion() == &body) continue;
-        if (Operation *def = operand.getDefiningOp(); def && inside(def)) continue;
-        if (!llvm::is_contained(caps, operand)) caps.push_back(operand);
-      }
-    });
-    return caps;
+    llvm::SetVector<Value> read;
+    getUsedValuesDefinedAbove(lam.getBody(), read);
+    return read.takeVector();
   }
 
   /// Whether a body holds a call that may suspend: a call to a coroutine function or to suspendCoroutine.  A nested
   /// lambda's body is visited only when `lambdas` is true.
-  static bool maySuspendIn(Operation *root, const llvm::StringSet<> *coroutines, bool lambdas) {
+  static bool maySuspendIn(Operation *root, const llvm::StringSet<> &coroutines, bool lambdas) {
     bool found = false;
     std::function<void(Region &)> visit = [&](Region &r) {
       for (Operation &op : r.front()) {
-        if (isa<kir::LambdaOp>(op) && !lambdas) continue;
+        if (auto lam = dyn_cast<kir::LambdaOp>(op); lam && !lambdas && !isInlined(lam)) continue;
         if (auto c = dyn_cast<kir::CallOp>(op); c && c->hasAttr("suspend")) {
           StringRef n = c.getCallee();
-          if ((coroutines && coroutines->contains(n)) || n.starts_with("kotlin.coroutines.suspendCoroutine(") ||
+          if (coroutines.contains(n) || n.starts_with("kotlin.coroutines.suspendCoroutine(") ||
               n.starts_with("kotlin.coroutines.suspendCoroutineUninterceptedOrReturn(") ||
               n == "kotlinx.coroutines.currentCoroutineContext()")
             found = true;
@@ -316,10 +342,8 @@ struct Lowering {
   /// llvm.coro.begin.  The i1 flag at didSuspend is false until the coroutine resumes.
   void beginCoroutine(Location loc) {
     MLIRContext *cx = b.getContext();
-    if (anyCoroutine) *anyCoroutine = true;
     Value zero32 = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(0));
     Value zero64 = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(0));
-    Value one64 = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(1));
     Value null = nullPtr(loc);
     coroToken = b.create<LLVM::CoroIdOp>(loc, TokenType::get(cx), zero32, null, null, null);
     Value size = b.create<LLVM::CoroSizeOp>(loc, b.getI64Type());
@@ -377,47 +401,34 @@ struct Lowering {
     b.create<cf::BranchOp>(loc, ret, ValueRange{suspendedValue(loc)});
   }
 
-  /// Return from a coroutine with `result` (null for Unit): if it had suspended, resume its completion first (or call
-  /// the lifted block's completion resumeWith), free the frame, then llvm.coro.end and return.
+  /// Return from a coroutine with `result` (a reference; null for Unit): if it had suspended, resume its completion first
+  /// (or call the lifted block's completion resumeWith), free the frame, then llvm.coro.end and return.
   bool coroutineReturn(Location loc, Value result) {
     if (!result) result = nullPtr(loc);
-    else if (result.getType() != ptr()) {
-      // a suspend function's result crosses as a boxed reference
-      Value boxed = coerce(result, ptr(), loc);
-      if (!boxed) return fail("a suspend function with a result that is not a reference");
-      result = boxed;
-    }
-    Block *notify = new Block(), *freeIt = new Block(), *ret = getCoroReturn(loc);
-    fn.getBody().push_back(notify);
-    fn.getBody().push_back(freeIt);
+    Block *notify = block(), *freeIt = block(), *ret = getCoroReturn(loc);
     Value had = b.create<LLVM::LoadOp>(loc, b.getI1Type(), didSuspend);
     b.create<cf::CondBranchOp>(loc, had, notify, ValueRange{}, freeIt, ValueRange{});
     b.setInsertionPointToEnd(notify);
     if (!completionResumeWith.empty()) {
-      if (!callees) return fail("no " + completionResumeWith + " for the completion");
-      auto it = callees->find(completionResumeWith);
-      if (it == callees->end()) return fail("no " + completionResumeWith + " for the completion");
+      auto it = sh.callees.find(completionResumeWith);
+      if (it == sh.callees.end()) return fail("no " + completionResumeWith + " for the completion");
       // a startCoroutine block hands a failure to its completion (as Kotlin's coroutine machinery does): the pending
       // exception is cleared before resumeWith runs
       b.create<LLVM::StoreOp>(loc, nullPtr(loc), exceptionGlobal(loc));
-      b.create<func::CallOp>(loc, it->second, ValueRange{completion, nullPtr(loc)});
-    } else {
-      b.create<func::CallOp>(loc, "__kir_cont_resume", TypeRange{}, ValueRange{completion, result});
-    }
+      b.create<func::CallOp>(loc, it->second.fn, ValueRange{completion, nullPtr(loc)});
+    } else call("__kir_cont_resume", {}, {completion, result}, loc);
     b.create<cf::BranchOp>(loc, freeIt);
     b.setInsertionPointToEnd(freeIt);
     Value mem = b.create<LLVM::CoroFreeOp>(loc, ptr(), coroToken, coroHandle);
-    b.create<func::CallOp>(loc, "free", TypeRange{}, ValueRange{mem});
+    call("free", {}, mem, loc);
     b.create<cf::BranchOp>(loc, ret, ValueRange{result});
     return true;
   }
 
   /// The kir name of the `resumeWith` of a completion object's type, in the module, if there is one.
   std::string resumeWithOf(Value completionArg) {
-    auto t = dyn_cast<kir::TypeType>(completionArg.getType());
-    if (!t || !callees) return {};
-    std::string prefix = t.getName().getValue().str() + ".resumeWith(";
-    for (auto &e : *callees)
+    std::string prefix = (kotlinType(completionArg) + ".resumeWith(").str();
+    for (auto &e : sh.callees)
       if (e.first().starts_with(prefix)) return e.first().str();
     return {};
   }
@@ -425,14 +436,120 @@ struct Lowering {
   /// The context of a startCoroutine call: its completion object's `<get-context>()` when the module has that
   /// function, else the empty context (null).
   Value contextOf(Value completionArg, Value completionObj, Location loc) {
-    auto t = dyn_cast<kir::TypeType>(completionArg.getType());
-    if (t && callees) {
-      std::string prefix = t.getName().getValue().str() + ".<get-context>(";
-      for (auto &e : *callees)
-        if (e.first().starts_with(prefix))
-          return func::CallOp::create(b, loc, e.second, ValueRange{completionObj}).getResult(0);
-    }
+    std::string prefix = (kotlinType(completionArg) + ".<get-context>(").str();
+    for (auto &e : sh.callees)
+      if (e.first().starts_with(prefix)) return func::CallOp::create(b, loc, e.second.fn, ValueRange{completionObj}).getResult(0);
     return nullPtr(loc);
+  }
+
+  /// A lambda's body where it is called.  Its return goes to `exit`, with what it gives in `slot`; a return of a function
+  /// around it, or a jump of a loop around it, is one of ours.
+  bool inlineBody(kir::LambdaOp lam, Block *exit, Value slot = {}, Type type = {}) {
+    inPlace.push_back({lam.getLabel().value_or(""), exit, slot, type, finallies.size()});
+    Value unused;
+    bool ok = region(lam.getBody(), unused);
+    inPlace.pop_back();
+    return ok;
+  }
+
+  /// The lambda that a call of one of Kotlin's inline functions is given, which is lowered in place there as Kotlin inlines
+  /// it: no closure is made, no value is boxed for it, and it can return from the function around it.
+  static kir::LambdaOp inlined(kir::CallOp call) {
+    if (call.getArgs().empty()) return {};
+    auto lam = call.getArgs().back().getDefiningOp<kir::LambdaOp>();
+    if (!lam || !lam.getResult().hasOneUse()) return {};
+    StringRef head = call.getCallee().split('(').first;
+    bool is = llvm::StringSwitch<bool>(head)
+                  .Cases({"kotlin.let", "kotlin.run", "kotlin.with", "kotlin.also", "kotlin.apply", "kotlin.repeat"}, true)
+                  .Cases({"kotlin.takeIf", "kotlin.takeUnless", "kotlin.require", "kotlin.check"}, true)
+                  .Cases({"kotlin.requireNotNull", "kotlin.checkNotNull", "kotlin.text.buildString"}, true)
+                  .Default(head.ends_with("Array.<init>") && runtimeId(head.drop_back(strlen(".<init>"))));
+    return is ? lam : kir::LambdaOp();
+  }
+  static bool isInlined(kir::LambdaOp lam) {
+    auto call = lam.getResult().hasOneUse() ? dyn_cast<kir::CallOp>(*lam.getResult().getUsers().begin()) : kir::CallOp();
+    return call && inlined(call) == lam;
+  }
+  /// The lambda whose own frame an op runs in, null when it is the function's.
+  static kir::LambdaOp frameOf(Operation *op) {
+    auto lam = op->getParentOfType<kir::LambdaOp>();
+    while (lam && isInlined(lam)) lam = lam->getParentOfType<kir::LambdaOp>();
+    return lam;
+  }
+
+  /// Run a lambda in place on `args`, each with its Kotlin type; `given` is what it gives, as `type`.
+  bool run(kir::LambdaOp lam, ArrayRef<std::pair<Value, StringRef>> args, Type type, Value &given) {
+    Location loc = lam.getLoc();
+    for (auto [p, a] : llvm::zip(lam.getBody().front().getArguments(), args)) {
+      Value x = coerce(a.first, ty(p.getType()), a.second, loc);
+      if (!x) return fail("a lambda's parameter of another type");
+      map.map(p, x);
+    }
+    Value out = type ? slot(type, loc) : Value();
+    Block *exit = block();
+    if (!inlineBody(lam, exit, out, type)) return false;
+    if (!ended()) b.create<cf::BranchOp>(loc, exit);
+    b.setInsertionPointToEnd(exit);
+    given = out ? load(out, type, loc) : Value();
+    return true;
+  }
+
+  /// A call of one of Kotlin's inline functions on a lambda, as `inlined` has it.
+  bool lowerInlined(kir::CallOp call, kir::LambdaOp lam) {
+    Location loc = call.getLoc();
+    StringRef scope = call.getCallee().split('(').first.rsplit('.').second, kt;
+    SmallVector<std::pair<Value, StringRef>> args; // what it is given but the lambda: one at most
+    for (Value a : call.getArgs().drop_back()) {
+      if (!v(a)) return fail("a call of " + call.getCallee() + " on a value outside the core");
+      args.push_back({v(a), kt = kotlinType(a)});
+    }
+    Value x = args.empty() ? Value() : args[0].first, r;
+    Type result = lam.getFunctionType().getResult(0), gives = ty(result), i32 = b.getI32Type();
+    if (scope == "let" || scope == "run" || scope == "with") return run(lam, args, gives, r) && mapResult(call, r, kotlinType(result), loc);
+    if (scope == "also" || scope == "apply") return run(lam, args, {}, r) && mapResult(call, x, kt, loc);
+    if (scope == "takeIf" || scope == "takeUnless") {
+      if (!run(lam, args, b.getI1Type(), r)) return false;
+      Value box = coerce(x, ptr(), kt, loc), none = nullPtr(loc);
+      return mapResult(call, LLVM::SelectOp::create(b, loc, r, scope == "takeIf" ? box : none, scope == "takeIf" ? none : box), "", loc);
+    }
+    if (scope.starts_with("require") || scope.starts_with("check")) {
+      Value ok = x;
+      if (scope.ends_with("NotNull")) ok = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, coerce(x, ptr(), kt, loc), nullPtr(loc));
+      bool made = true;
+      guard(ok, scope.starts_with("require") ? "java.lang.IllegalArgumentException" : "java.lang.IllegalStateException", [&] {
+        Value said = (made = run(lam, {}, gives, r)) && r ? asString(r, kotlinType(result), loc) : Value();
+        if (!said) made = fail("a message of " + kotlinType(result));
+        else checkException(loc);
+        return said ? said : nullPtr(loc);
+      }, loc);
+      return made && (ok == x || mapResult(call, x, kt, loc));
+    }
+    if (scope == "buildString") {
+      Value sb = x ? this->call("__kir_sb_room", ptr(), x, loc) : this->call("__kir_sb_new", ptr(), {}, loc);
+      return run(lam, {{sb, ""}}, {}, r) && mapResult(call, this->call("__kir_sb_to_string", ptr(), sb, loc), "", loc);
+    }
+    // repeat(n), and an array of n elements: the lambda on each index
+    StringRef type = kotlinType(call.getResult());
+    Type element = elementOf(type);
+    Value array;
+    if (element) {
+      array = this->call("__kir_new_array", ptr(), {x, int32(runtimeId(type), loc)}, loc);
+      checkException(loc);
+    }
+    Value next = slot(i32, loc);
+    store(next, int32(0, loc), loc);
+    Block *more = block(), *body = block(), *after = block();
+    b.create<cf::BranchOp>(loc, more);
+    b.setInsertionPointToEnd(more);
+    Value i = load(next, i32, loc);
+    b.create<cf::CondBranchOp>(loc, arith::CmpIOp::create(b, loc, arith::CmpIPredicate::slt, i, x), body, after);
+    b.setInsertionPointToEnd(body);
+    if (!run(lam, {{i, "kotlin.Int"}}, element, r)) return false;
+    if (element) b.create<LLVM::StoreOp>(loc, r, LLVM::GEPOp::create(b, loc, ptr(), element, at(array, 8, loc), ArrayRef<LLVM::GEPArg>{i}));
+    store(next, arith::AddIOp::create(b, loc, i, int32(1, loc)), loc);
+    b.create<cf::BranchOp>(loc, more);
+    b.setInsertionPointToEnd(after);
+    return mapResult(call, array, "", loc);
   }
 
   /// A startCoroutine block that may suspend: lifted to its own coroutine function (captures as arguments, then the
@@ -445,33 +562,19 @@ struct Lowering {
     if (resumeWith.empty()) return fail("no resumeWith for the startCoroutine completion");
     SmallVector<Value> caps = capturesOf(lam);
     SmallVector<Type> ins;
-    SmallVector<Value> capVals;
+    SmallVector<Value> args;
     for (Value cap : caps) {
       Value x = v(cap);
       if (!x) return fail("a capture of the startCoroutine block outside the core");
       ins.push_back(x.getType());
-      capVals.push_back(x);
+      args.push_back(x);
     }
-    ins.push_back(ptr()); // the completion
-    ins.push_back(ptr()); // the CoroutineContext
-    std::string name = "__kir_block_" + std::to_string((*blockCounter)++);
-    func::FuncOp lifted;
-    {
-      OpBuilder::InsertionGuard guard(b);
-      b.setInsertionPointToEnd(module.getBody());
-      lifted = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), ins, {ptr()}));
-    }
+    ins.append(2, ptr()); // the completion and the CoroutineContext
+    func::FuncOp lifted = make("__kir_block_" + Twine(sh.blocks++), ins, ptr(), loc);
     lifted->setAttr("llvm.passthrough", b.getArrayAttr({b.getStringAttr("presplitcoroutine")}));
     lifted->setAttr("kir.name", b.getStringAttr("startCoroutine block"));
     Block *entry = lifted.addEntryBlock();
-    Lowering ll(b.getContext(), lifted);
-    ll.callees = callees; ll.classes = classes; ll.module = module; ll.objectsWanted = objectsWanted;
-    ll.stringCounter = stringCounter; ll.coroutines = coroutines; ll.blockCounter = blockCounter;
-    ll.usedMalloc = usedMalloc; ll.anyCoroutine = anyCoroutine;
-    ll.statics = statics; ll.clinitGuards = clinitGuards;
-    ll.externals = externals;
-    ll.lambdas = lambdas; ll.nextClassId = nextClassId; ll.lambdaCounter = lambdaCounter; ll.dispatchCounter = dispatchCounter;
-    ll.entry = false;
+    Lowering ll(sh, lifted);
     ll.coroutine = true;
     ll.completionResumeWith = resumeWith;
     for (auto [cap, arg] : llvm::zip(caps, entry->getArguments())) ll.map.map(cap, arg);
@@ -479,33 +582,21 @@ struct Lowering {
     ll.coroutineContext = entry->getArgument(entry->getNumArguments() - 1);
     ll.b.setInsertionPointToEnd(entry);
     ll.beginCoroutine(loc);
-    Block *exit = new Block();
-    Block *prevExit = ll.lambdaExit;
-    ll.lambdaExit = exit;
-    Value yielded;
-    bool ok = ll.region(lam.getBody(), yielded);
-    ll.lambdaExit = prevExit;
-    if (!ok) { lifted.erase(); return fail("the startCoroutine block: " + ll.why); }
+    Block *exit = ll.block();
+    if (!ll.inlineBody(lam, exit)) return fail("the startCoroutine block: " + ll.why);
     if (!ll.ended()) ll.b.create<cf::BranchOp>(loc, exit);
-    lifted.getBody().push_back(exit);
     ll.b.setInsertionPointToEnd(exit);
-    Value result = yielded ? ll.v(yielded) : Value();
-    if (!ll.coroutineReturn(loc, result)) { lifted.erase(); return fail(ll.why); }
+    if (!ll.coroutineReturn(loc, Value())) return fail(ll.why); // the completion is given Unit: a lambda's return is Unit's
     // at the call site: run it; if it finished without suspending, resume the completion now
-    Value context = contextOf(call.getArgs()[1], completionObj, loc);
-    SmallVector<Value> args(capVals.begin(), capVals.end());
     args.push_back(completionObj);
-    args.push_back(context);
+    args.push_back(contextOf(call.getArgs()[1], completionObj, loc));
     Value r = b.create<func::CallOp>(loc, lifted, args).getResult(0);
     checkException(loc);
-    Value sentinel = suspendedValue(loc);
-    Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, sentinel);
-    Block *notSuspended = new Block(), *after = new Block();
-    fn.getBody().push_back(notSuspended);
-    fn.getBody().push_back(after);
+    Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, suspendedValue(loc));
+    Block *notSuspended = block(), *after = block();
     b.create<cf::CondBranchOp>(loc, isSuspended, after, ValueRange{}, notSuspended, ValueRange{});
     b.setInsertionPointToEnd(notSuspended);
-    b.create<func::CallOp>(loc, callees->find(resumeWith)->second, ValueRange{completionObj, nullPtr(loc)});
+    b.create<func::CallOp>(loc, sh.callees.find(resumeWith)->second.fn, ValueRange{completionObj, nullPtr(loc)});
     b.create<cf::BranchOp>(loc, after);
     b.setInsertionPointToEnd(after);
     return true;
@@ -516,145 +607,352 @@ struct Lowering {
   bool lowerSuspendCoroutine(kir::CallOp call) {
     Location loc = call.getLoc();
     if (!coroutine || !coroHandle) return fail("suspendCoroutine outside a coroutine");
-    Operation *def = call.getArgs()[0].getDefiningOp();
-    auto lam = def ? dyn_cast<kir::LambdaOp>(def) : kir::LambdaOp();
+    auto lam = call.getArgs()[0].getDefiningOp<kir::LambdaOp>();
     if (!lam) return fail("a suspendCoroutine block that is not a lambda");
     if (lam.getBody().front().getNumArguments() != 1) return fail("a suspendCoroutine block of not one parameter");
     Value slot = entrySlot(ptr(), loc);
-    Value cont = b.create<func::CallOp>(loc, "__kir_cont_new", TypeRange{ptr()}, ValueRange{coroHandle, slot}).getResult(0);
-    Block *afterBody = new Block();
-    Block *saved = lambdaExit;
-    lambdaExit = afterBody;
+    Value cont = this->call("__kir_cont_new", ptr(), {coroHandle, slot}, loc);
+    Block *afterBody = block();
     map.map(lam.getBody().front().getArgument(0), cont);
-    Value yielded;
-    bool ok = region(lam.getBody(), yielded);
-    lambdaExit = saved;
-    if (!ok) return false;
+    if (!inlineBody(lam, afterBody)) return false;
     if (!ended()) b.create<cf::BranchOp>(loc, afterBody);
-    fn.getBody().push_back(afterBody);
     b.setInsertionPointToEnd(afterBody);
     // if the block resumed the continuation already, the result is in the slot; else suspend here
-    Value resumedPtr = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), cont, ArrayRef<LLVM::GEPArg>{24});
-    Value resumed = b.create<LLVM::LoadOp>(loc, b.getI8Type(), resumedPtr);
+    Value resumed = b.create<LLVM::LoadOp>(loc, b.getI8Type(), at(cont, 24, loc));
     Value zero = b.create<arith::ConstantOp>(loc, b.getI8IntegerAttr(0));
     Value wasResumed = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, resumed, zero);
-    Block *sync = new Block(), *after = new Block();
-    fn.getBody().push_back(sync);
-    fn.getBody().push_back(after);
+    Block *sync = block(), *after = block();
     b.create<cf::CondBranchOp>(loc, wasResumed, after, ValueRange{}, sync, ValueRange{});
     b.setInsertionPointToEnd(sync);
     suspendHere(loc, after, cont);
     b.setInsertionPointToEnd(after);
-    Value result = b.create<LLVM::LoadOp>(loc, ptr(), slot);
-    if (!unit(call.getResult().getType())) {
-      Value res = coerce(result, ty(call.getResult().getType()), loc);
-      if (!res) return fail("suspendCoroutine of a type not lowered: " + call.getCallee());
-      map.map(call.getResult(), res);
-    }
-    return true;
+    return mapResult(call, b.create<LLVM::LoadOp>(loc, ptr(), slot), {}, loc);
   }
 
   /// Resolve a static by the name kir gives it, running its class's initializer guard first when it has one.
   bool staticOf(Location loc, StringRef name, const StaticInfo *&info) {
-    info = nullptr;
-    if (!statics) return fail("a static outside the module's: " + name);
-    auto it = statics->find(name);
-    if (it == statics->end()) return fail("a static of no class of the module: " + name);
+    auto it = sh.statics.find(name);
+    if (it == sh.statics.end()) return fail("a static of no class of the module: " + name);
     if (!it->second.clinit.empty()) {
-      if (!callees || !callees->contains(it->second.clinit)) return fail("a static whose class initializer stays kir: " + name);
-      b.create<func::CallOp>(loc, it->second.clinitGuard, TypeRange{}, ValueRange{});
+      if (!sh.callees.contains(it->second.clinit)) return fail("a static whose class initializer stays kir: " + name);
+      call(it->second.clinitGuard, {}, {}, loc);
     }
     info = &it->second;
     return true;
   }
+  Value staticAddress(StringRef name, Location loc) {
+    return b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), staticSymbol(name)));
+  }
 
-  /// A region's ops; what its kir.yield gives (null for none, or a Unit).
+  /// A region's ops; the kir value its kir.yield gives (null for none).
   bool region(Region &r, Value &yielded) {
     yielded = {};
     for (Operation &op : r.front()) {
       reopen();
-      if (auto y = dyn_cast<kir::YieldOp>(op)) { yielded = v(y.getValue()); continue; }
+      if (auto y = dyn_cast<kir::YieldOp>(op)) { yielded = y.getValue(); continue; }
       if (!lower(op)) return false;
     }
     return true;
   }
 
-  /// Whether a class is the other or a subtype of it, by the names of the module's classes.
-  bool isSubtype(StringRef cls, StringRef of) const {
-    if (cls == of) return true;
-    auto it = classes->find(cls);
-    return it != classes->end() && llvm::is_contained(it->second.ancestors, of.str());
-  }
-
-  /// A function that dispatches a call on the receiver's class id: one case per class, llvm.unreachable otherwise.
-  func::FuncOp makeDispatch(ArrayRef<std::pair<unsigned, func::FuncOp>> table, ArrayRef<Value> a, Type rt, Location loc) {
-    std::string name = "__kir_dispatch_" + std::to_string((*dispatchCounter)++);
-    SmallVector<Type> ins;
-    for (Value x : a) ins.push_back(x.getType());
-    SmallVector<Type> outs;
-    if (rt) outs.push_back(rt);
-    func::FuncOp d;
-    {
-      OpBuilder::InsertionGuard g(b);
-      b.setInsertionPointToEnd(module.getBody());
-      d = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), ins, outs));
+  /// The end of a region that gives a value: the value into `slot`, and on to `next`.
+  bool give(Value yielded, Value slot, Type t, Block *next, Location loc) {
+    if (ended()) return true;
+    if (slot && yielded) {
+      Value x = as(yielded, t, loc);
+      if (!x) return fail("a value of another type than its when's or its try's");
+      store(slot, x, loc);
     }
-    Block *entry = d.addEntryBlock();
-    Block *after = new Block();
-    d.getBody().push_back(after);
-    if (rt) after->addArgument(rt, loc);
-    OpBuilder db = OpBuilder::atBlockEnd(entry);
-    Value id = db.create<LLVM::LoadOp>(loc, db.getI32Type(), entry->getArgument(0));
-    SmallVector<Value> args(entry->getArguments().begin(), entry->getArguments().end());
-    for (auto &[classId, target] : table) {
-      Value cid = db.create<arith::ConstantOp>(loc, db.getI32IntegerAttr(classId));
-      Value eq = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, id, cid);
-      Block *hit = new Block(), *next = new Block();
-      d.getBody().push_back(hit);
-      d.getBody().push_back(next);
-      db.create<cf::CondBranchOp>(loc, eq, hit, ValueRange{}, next, ValueRange{});
-      db.setInsertionPointToEnd(hit);
-      auto c = db.create<func::CallOp>(loc, target, args);
-      if (rt) db.create<cf::BranchOp>(loc, after, c.getResult(0));
-      else db.create<cf::BranchOp>(loc, after);
-      db.setInsertionPointToEnd(next);
-    }
-    db.create<LLVM::UnreachableOp>(loc); // no class of the module matches: fail closed
-    db.setInsertionPointToEnd(after);
-    if (rt) db.create<func::ReturnOp>(loc, after->getArgument(0));
-    else db.create<func::ReturnOp>(loc);
-    return d;
-  }
-
-  /// A member call on a class of the module: the one function every subtype's implementation is, or a dispatch on
-  /// the receiver's class id.  `target` is null when it is not a member call of the module's.
-  bool resolveMember(kir::CallOp call, ArrayRef<Value> a, Type rt, func::FuncOp &target) {
-    target = func::FuncOp();
-    if (!classes || !callees || a.empty() || a[0].getType() != ptr()) return true;
-    StringRef n = call.getCallee();
-    StringRef head = n.substr(0, n.find('('));
-    StringRef owner = head.rsplit('.').first;
-    if (!classes->contains(owner)) return true;
-    StringRef method = head.rsplit('.').second;
-    std::string methodAndArgs = (method + n.substr(n.find('('))).str();
-    SmallVector<std::pair<unsigned, func::FuncOp>> table;
-    for (auto &e : *classes) {
-      const ClassInfo &ci = e.second;
-      if (!ci.concrete) continue;
-      if (ci.name != owner.str() && !llvm::is_contained(ci.ancestors, owner.str())) continue;
-      bool found = false;
-      for (const std::string &c : ci.chain) {
-        auto it = callees->find(c + "." + methodAndArgs);
-        if (it != callees->end()) { table.push_back({ci.id, it->second}); found = true; break; }
-      }
-      if (!found) return fail("no lowered implementation of " + n + " for " + ci.name);
-    }
-    if (table.empty()) return true;
-    llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
-    // every concrete class under the receiver calls the same function: call it directly
-    if (llvm::all_of(table, [&](const auto &p) { return p.second == table[0].second; })) { target = table[0].second; return true; }
-    target = makeDispatch(table, a, rt, call.getLoc());
+    b.create<cf::BranchOp>(loc, next);
     return true;
+  }
+
+  //===- types ----------------------------------------------------------------===//
+
+  /// A kir type's name without its annotations and its nullable mark.
+  static StringRef baseName(StringRef n) {
+    while (n.starts_with("@[")) n = n.split("] ").second;
+    return n.ends_with('?') ? n.drop_back() : n;
+  }
+  static StringRef kotlinType(Type t) { auto k = dyn_cast<kir::TypeType>(t); return k ? k.getName().getValue() : StringRef(); }
+  static StringRef kotlinType(Value v) { return kotlinType(v.getType()); }
+
+  /// The class id of a Kotlin type that the runtime makes (lowered/kir/CcekRuntime.mlir), 0 for any other.
+  static uint32_t runtimeId(StringRef n) {
+    n = baseName(n).split('<').first;
+    return llvm::StringSwitch<uint32_t>(n)
+        .Case("kotlin.Int", 0x40000001).Case("kotlin.Long", 0x40000002).Case("kotlin.Boolean", 0x40000003)
+        .Case("kotlin.Byte", 0x40000004).Case("kotlin.Short", 0x40000005).Case("kotlin.Char", 0x40000006)
+        .Case("kotlin.Float", 0x40000007).Case("kotlin.Double", 0x40000008).Case("kotlin.String", 0x40000020)
+        .Case("java.lang.StringBuilder", 0x40000040).Case("kotlin.Array", 0x40000303).Case("kotlin.BooleanArray", 0x40000310)
+        .Case("kotlin.ByteArray", 0x40000320).Case("kotlin.CharArray", 0x40000331).Case("kotlin.ShortArray", 0x40000341)
+        .Case("kotlin.IntArray", 0x40000352).Case("kotlin.LongArray", 0x40000363).Case("kotlin.FloatArray", 0x40000372)
+        .Case("kotlin.DoubleArray", 0x40000383).Default(0);
+  }
+  /// The lowered type of an array's element, null for what is not an array.
+  Type elementOf(StringRef array) {
+    StringRef n = baseName(array).split('<').first;
+    if (!n.consume_back("Array") || !n.starts_with("kotlin.")) return {};
+    return n == "kotlin." ? ptr() : prim(n);
+  }
+
+  /// A value as another lowered type: a primitive of the Kotlin type `kt` (by default its lowered type's own) as its box, a
+  /// box as its primitive.  Null when it is neither.
+  Value coerce(Value x, Type to, StringRef kt, Location loc) {
+    Type from = x ? x.getType() : Type();
+    if (from == to) return x;
+    if (!from || !to || (from != ptr() && to != ptr())) return {};
+    if (from == ptr()) return b.create<LLVM::LoadOp>(loc, to, at(x, 16, loc));
+    kt = baseName(kt);
+    if (prim(kt) != from) {
+      kt = from.isInteger(1) ? "kotlin.Boolean" : from.isInteger(8) ? "kotlin.Byte" : from.isInteger(16) ? "kotlin.Char"
+         : from.isInteger(32) ? "kotlin.Int" : from.isInteger(64) ? "kotlin.Long" : from.isF32() ? "kotlin.Float" : "kotlin.Double";
+    }
+    Value bits = x;
+    if (isa<FloatType>(from)) bits = arith::BitcastOp::create(b, loc, b.getIntegerType(from.getIntOrFloatBitWidth()), bits);
+    if (from.getIntOrFloatBitWidth() < 64) {
+      if (kt == "kotlin.Char" || kt == "kotlin.Boolean") bits = arith::ExtUIOp::create(b, loc, b.getI64Type(), bits);
+      else bits = arith::ExtSIOp::create(b, loc, b.getI64Type(), bits);
+    }
+    return call("__kir_box", ptr(), {int32(runtimeId(kt), loc), bits}, loc);
+  }
+  /// Kotlin's Unit where a reference goes; as itself it has no lowered value.
+  Value unitObject(Location loc) { return b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), "__kir_unit")); }
+  /// A kir value, lowered, as the type of where it goes.
+  Value as(Value k, Type to, Location loc) {
+    if (unit(k.getType()) && to == ptr()) return unitObject(loc);
+    return coerce(v(k), to, kotlinType(k), loc);
+  }
+
+  /// `x is T`: x is not null and its class id is T's, or a module subclass's; a primitive T's is its box's.  Null when T
+  /// names no class the image knows.
+  Value instanceof(Value x, StringRef type, Location loc) {
+    if (!isa<LLVM::LLVMPointerType>(x.getType())) return {};
+    StringRef name = baseName(type);
+    Value notNull = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, x, nullPtr(loc));
+    if (name == "kotlin.Any") return notNull;
+    SmallVector<unsigned> ids;
+    if (unsigned id = runtimeId(name)) ids.push_back(id);
+    auto known = sh.classes.find(name.split('<').first);
+    for (auto &e : sh.classes)
+      if (e.second.concrete && (e.first() == name || llvm::is_contained(e.second.ancestors, name.str()))) ids.push_back(e.second.id);
+    if (ids.empty() && known == sh.classes.end()) return {};
+    llvm::sort(ids);
+    Block *some = block(), *join = block();
+    join->addArgument(b.getI1Type(), loc);
+    Value no = arith::ConstantOp::create(b, loc, b.getBoolAttr(false));
+    b.create<cf::CondBranchOp>(loc, notNull, some, ValueRange{}, join, ValueRange{no});
+    b.setInsertionPointToEnd(some);
+    Value id = LLVM::LoadOp::create(b, loc, b.getI32Type(), x), is = no;
+    for (unsigned c : ids) is = arith::OrIOp::create(b, loc, is, arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq, id, int32(c, loc)));
+    b.create<cf::BranchOp>(loc, join, ValueRange{is});
+    b.setInsertionPointToEnd(join);
+    return join->getArgument(0);
+  }
+
+  //===- dispatch -------------------------------------------------------------===//
+
+  using Table = SmallVector<std::pair<unsigned, Callee>>;
+
+  /// The function that is `signature` for a class: its own, or the nearest of its supertypes'.
+  Callee resolveMethod(StringRef className, StringRef signature) const {
+    if (auto it = sh.classes.find(className); it != sh.classes.end())
+      for (const std::string &c : it->second.chain)
+        if (auto f = sh.callees.find((c + "." + signature).str()); f != sh.callees.end()) return f->second;
+    return {};
+  }
+
+  /// The classes that something of the Kotlin type `of` can be, each with its `signature`; those that have none are let go,
+  /// and named when there is a `lacking` to name them in.
+  Table implementations(StringRef of, StringRef signature, std::string *lacking = nullptr) const {
+    Table table;
+    for (auto &e : sh.classes) {
+      const ClassInfo &ci = e.second;
+      if (!ci.concrete || (of != "kotlin.Any" && ci.name != of.str() && !llvm::is_contained(ci.ancestors, of.str()))) continue;
+      if (Callee c = resolveMethod(ci.name, signature); c.fn) table.push_back({ci.id, c});
+      else if (lacking) *lacking = ci.name;
+    }
+    llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
+    return table;
+  }
+
+  /// The one function that a call by class id comes to when every class has the same.
+  static bool oneFunction(const Table &t) {
+    return !t.empty() && llvm::all_of(t, [&](const auto &e) { return func::FuncOp(e.second.fn) == func::FuncOp(t[0].second.fn); });
+  }
+
+  /// A function that hands its arguments to the function of its first one's class.  `other` is the runtime's function for a
+  /// null and for an object of no class of the table; without one neither can come, and it traps.  Calls that choose
+  /// between the same functions share one.
+  func::FuncOp dispatcher(const Table &table, StringRef what, TypeRange ins, Type result, StringRef other, Location loc) {
+    std::string choice = (what + (result == ptr() ? " of a reference" : "")).str();
+    for (auto &[id, c] : table) choice += (" " + Twine(id) + ":" + func::FuncOp(c.fn).getSymName()).str();
+    auto [known, added] = sh.dispatchers.try_emplace(choice);
+    if (!added) return known->second;
+    func::FuncOp f = known->second =
+        make("__kir_" + what + "_" + Twine(sh.dispatchers.size() - 1), ins, result ? TypeRange{result} : TypeRange{}, loc);
+    Block *entry = f.addEntryBlock();
+    Lowering d(sh, f);
+    d.b.setInsertionPointToEnd(entry);
+    Block *none = d.block(), *some = d.block();
+    Value self = entry->getArgument(0);
+    d.b.create<cf::CondBranchOp>(loc, d.isNull(self, loc), none, ValueRange{}, some, ValueRange{});
+    SmallVector<int32_t> ids;
+    SmallVector<Block *> targets;
+    for (auto &[id, c] : table) {
+      ids.push_back(int32_t(id));
+      targets.push_back(d.block());
+      d.b.setInsertionPointToEnd(targets.back());
+      Callee callee = c;
+      auto r = func::CallOp::create(d.b, loc, callee.fn.getSymName(), callee.fn.getFunctionType().getResults(), entry->getArguments());
+      if (!result) { d.b.create<func::ReturnOp>(loc); continue; }
+      Value x = r.getNumResults() ? d.coerce(r.getResult(0), result, callee.kotlin ? kotlinType(callee.kotlin.getResult(0)) : "", loc) : d.unitObject(loc);
+      d.b.create<func::ReturnOp>(loc, x);
+    }
+    d.b.setInsertionPointToEnd(some);
+    Value id = d.b.create<LLVM::LoadOp>(loc, d.b.getI32Type(), self);
+    d.b.create<cf::SwitchOp>(loc, id, none, ValueRange{}, ArrayRef<int32_t>(ids), BlockRange(targets), SmallVector<ValueRange>(targets.size()));
+    d.b.setInsertionPointToEnd(none);
+    if (other.empty()) {
+      LLVM::Trap::create(d.b, loc);
+      d.b.create<LLVM::UnreachableOp>(loc);
+    } else d.b.create<func::ReturnOp>(loc, ValueRange{d.call(other, result, entry->getArguments(), loc)});
+    return f;
+  }
+
+  /// A member call on a class of the module: the one function that every class its receiver can be has, or a dispatcher.
+  /// `target` is none when it is not a member call of the module's.
+  bool resolveMember(StringRef n, ArrayRef<Value> a, Callee &target, Location loc) {
+    target = {};
+    size_t open = n.find('(');
+    auto [owner, method] = n.substr(0, open).rsplit('.');
+    if (a.empty() || a[0].getType() != ptr() || !sh.classes.contains(owner)) return true;
+    std::string lacking;
+    Table table = implementations(owner, (method + n.substr(open)).str(), &lacking);
+    if (!lacking.empty()) return fail("no lowered implementation of " + n + " for " + lacking);
+    if (table.empty()) return true;
+    target = table[0].second;
+    if (oneFunction(table)) return true;
+    // each answers as its own result has it: one type for all, or a reference
+    SmallVector<Type> ins = llvm::to_vector(ValueRange(a).getTypes());
+    if (target.coroutine) ins.append(2, ptr());
+    auto resultOf = [](Callee c) { auto r = c.fn.getFunctionType().getResults(); return r.empty() ? Type() : r[0]; };
+    Type result = resultOf(target);
+    for (auto &[id, c] : table) {
+      Callee callee = c;
+      if (callee.coroutine != target.coroutine) return fail("implementations of " + n + " that suspend and that do not");
+      if (callee.fn.getFunctionType().getInputs() != ArrayRef<Type>(ins)) return fail("implementations of " + n + " on other types");
+      if (resultOf(callee) != result) result = ptr();
+    }
+    target.fn = dispatcher(table, "dispatch", ins, result, "", loc);
+    if (result == ptr()) target.kotlin = {};
+    return true;
+  }
+
+  /// Kotlin's == on two references: the runtime's, or an equals(Any?) of the module's where the left can have one.
+  Value equalsCall(Value left, Value right, StringRef leftType, Location loc) {
+    Table table = implementations(baseName(leftType), "equals(kotlin.Any?)");
+    if (table.empty()) return call("__kir_eq", b.getI1Type(), {left, right}, loc);
+    return func::CallOp::create(b, loc, dispatcher(table, "equals", {ptr(), ptr()}, b.getI1Type(), "__kir_eq", loc), ValueRange{left, right}).getResult(0);
+  }
+
+  /// A value as a String: a number's digits, a Boolean, a Char, a String itself, and what else it is by its toString(): a
+  /// class's of the module, an enum's name, or the runtime's.  Null for a Float or a Double, whose text is not written yet.
+  Value asString(Value x, StringRef kt, Location loc) {
+    Type t = x.getType();
+    StringRef name = baseName(kt);
+    if (isa<FloatType>(t)) return {};
+    if (t.isInteger(1)) return call("__kir_bool_to_str", ptr(), x, loc);
+    if (name == "kotlin.Char" && t.isInteger(16)) return call("__kir_char_to_str", ptr(), x, loc);
+    if (t.isInteger(32)) return call("__kir_int_to_str", ptr(), x, loc);
+    if (t != ptr()) {
+      if (!t.isInteger(64)) x = arith::ExtSIOp::create(b, loc, b.getI64Type(), x);
+      return call("__kir_long_to_str", ptr(), x, loc);
+    }
+    if (kt == "kotlin.String") return x;
+    Table table = implementations(name, "toString()");
+    for (auto &e : sh.classes) // an enum that has none is its name
+      if (const ClassInfo &ci = e.second; ci.concrete && ci.enumClass && !resolveMethod(ci.name, "toString()").fn &&
+                                          (name == "kotlin.Any" || ci.name == name.str() || llvm::is_contained(ci.ancestors, name.str())))
+        table.push_back({ci.id, Callee{sh.library.lookup("kotlin.Enum.<get-name>()"), {}, false}});
+    if (table.empty()) return call("__kir_to_str", ptr(), x, loc);
+    llvm::sort(table, [](const auto &p, const auto &q) { return p.first < q.first; });
+    // a type that is no other's and is not null has one toString
+    if (!kt.ends_with('?') && name != "kotlin.Any" && oneFunction(table)) return call(table[0].second.fn.getSymName(), ptr(), x, loc);
+    return func::CallOp::create(b, loc, dispatcher(table, "tostring", ptr(), ptr(), "__kir_to_str", loc), ValueRange{x}).getResult(0);
+  }
+
+  //===- calls ----------------------------------------------------------------===//
+
+  /// Arguments as the callee's lowered types; false when one cannot be.
+  bool coerceArgs(SmallVectorImpl<Value> &args, ArrayRef<StringRef> kts, TypeRange to, Location loc, StringRef what) {
+    if (to.size() != args.size()) return fail("a call of " + what + " with the wrong number of arguments");
+    for (auto [i, t] : llvm::enumerate(to))
+      if (Value y = coerce(args[i], t, kts[i], loc)) args[i] = y;
+      else return fail("a call of " + what + " on another type");
+    return true;
+  }
+
+  /// Whether an op's value is what the function answers, with nothing left to do after it: a return takes it, or a when that
+  /// is in that place itself.
+  static bool inTail(Operation *op) {
+    for (Operation *next = op->getNextNode(); next; next = next->getNextNode()) {
+      if (auto c = dyn_cast<kir::ConstOp>(next); c && unit(c.getType())) continue;
+      if (!isa<kir::ReturnOp, kir::YieldOp>(next) || next->getNumOperands() != 1) return false;
+      Value given = next->getOperand(0);
+      if (given != op->getResult(0) && !unit(given.getType())) return false;
+      if (isa<kir::ReturnOp>(next)) return true;
+      break;
+    }
+    auto branch = dyn_cast<kir::BranchOp>(op->getParentOp());
+    return branch && op->getParentRegion() == &branch.getThen() && inTail(branch->getParentOp());
+  }
+
+  /// A call's kir result: the lowered one, as the caller's type.  Where the caller has a reference, a function of Unit gives
+  /// its object and one of Nothing, which does not come back, a null.
+  bool mapResult(kir::CallOp call, Value result, StringRef kt, Location loc) {
+    Type rt = ty(call.getResult().getType());
+    if (!rt) return true;
+    Value r = result ? coerce(result, rt, kt, loc) : rt != ptr() ? Value() : kt == "kotlin.Unit" ? unitObject(loc) : nullPtr(loc);
+    if (!r) return fail("a call of " + call.getCallee() + " with a result of another type");
+    map.map(call.getResult(), r);
+    return true;
+  }
+
+  /// Call a function of the module or of the runtime, and look at what it threw.
+  bool callTo(kir::CallOp call, Callee f, ArrayRef<Value> a, ArrayRef<StringRef> kts) {
+    Location loc = call.getLoc();
+    StringRef n = call.getCallee();
+    FunctionType ft = f.fn.getFunctionType();
+    SmallVector<Value> args(a);
+    if (!coerceArgs(args, kts, ft.getInputs().drop_back(f.coroutine ? 2 : 0), loc, n)) return false;
+    if (f.coroutine) return callCoroutine(call, f, args);
+    auto c = func::CallOp::create(b, loc, f.fn.getSymName(), ft.getResults(), args);
+    checkException(loc);
+    return mapResult(call, c.getNumResults() ? c.getResult(0) : Value(), f.kotlin ? kotlinType(f.kotlin.getResult(0)) : "", loc);
+  }
+
+  /// A call of a coroutine: the arguments, then this coroutine's continuation and context; suspends here when it does, and
+  /// gives the result slot after it resumes.
+  bool callCoroutine(kir::CallOp call, Callee f, SmallVectorImpl<Value> &args) {
+    Location loc = call.getLoc();
+    if (!coroutine || !coroHandle) return fail("a suspend call outside a coroutine: " + call.getCallee());
+    Value slot = entrySlot(ptr(), loc);
+    Value cont = this->call("__kir_cont_new", ptr(), {coroHandle, slot}, loc);
+    args.push_back(cont);
+    args.push_back(coroutineContext);
+    Value r = func::CallOp::create(b, loc, f.fn, args).getResult(0);
+    checkException(loc);
+    Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, suspendedValue(loc));
+    Block *goSuspend = block(), *sync = block(), *after = block();
+    b.create<cf::CondBranchOp>(loc, isSuspended, goSuspend, ValueRange{}, sync, ValueRange{});
+    b.setInsertionPointToEnd(sync);
+    b.create<LLVM::StoreOp>(loc, r, slot);
+    b.create<cf::BranchOp>(loc, after);
+    b.setInsertionPointToEnd(goSuspend);
+    suspendHere(loc, after, cont);
+    b.setInsertionPointToEnd(after);
+    return mapResult(call, b.create<LLVM::LoadOp>(loc, ptr(), slot), {}, loc);
   }
 
   /// Whether a lambda is lowered where it stands rather than as a value: a startCoroutine or suspendCoroutine block.
@@ -668,405 +966,179 @@ struct Lowering {
            n.starts_with("kotlin.coroutines.suspendCoroutineUninterceptedOrReturn(");
   }
 
-  /// The lifted function of a lambda argument of a call (a kir.lambda lowered before the call), or null.
-  func::FuncOp lambdaOf(Value kirArg) const {
-    if (!lambdas) return func::FuncOp();
-    Operation *def = kirArg.getDefiningOp();
-    if (!def) return func::FuncOp();
-    auto it = lambdas->find(def);
-    return it == lambdas->end() ? func::FuncOp() : it->second.second;
-  }
-
-  /// A lambda as a value: its body lifted to a function (self first, then its parameters), and a closure instance
-  /// with its class id at 0 and the values it captures from byte 16, 8 bytes each.
+  /// A lambda as a value: its body lifted to a function of the closure and its parameters, the entry by which whatever holds
+  /// it calls it (the runtime's file says how), and the closure.
   bool liftLambda(kir::LambdaOp lam, Location loc) {
-    SmallVector<Value> caps = capturesOf(lam);
-    SmallVector<Value> capVals;
-    for (Value cap : caps) {
-      Value x = v(cap);
-      if (!x) return fail("a lambda's capture outside the core");
-      capVals.push_back(x);
-    }
-    unsigned id = (*nextClassId)++;
-    std::string name = "__kir_lambda_" + std::to_string((*lambdaCounter)++);
-    Block &lamBody = lam.getBody().front();
+    SmallVector<Value> caps = capturesOf(lam), held;
+    for (Value cap : caps)
+      if (Value x = v(cap)) held.push_back(x);
+      else return fail("a lambda's capture outside the core");
+    // and the jumps of the functions that something in it returns from
+    StringRef label = lam.getLabel().value_or("");
+    llvm::SetVector<StringRef> left;
+    lam.getBody().walk([&](kir::ReturnOp r) { if (auto t = r.getTarget(); t && *t != label) left.insert(*t); });
+    lam.getBody().walk([&](kir::LambdaOp inner) { left.remove(inner.getLabel().value_or("")); });
+    for (StringRef name : left)
+      if (Value jump = jumps.lookup(name)) held.push_back(jump);
+      else return fail("a return from " + name + " in a block that is lowered in place");
+    unsigned number = sh.lambdas++, id = sh.nextClassId++;
+    Block &params = lam.getBody().front();
     SmallVector<Type> ins{ptr()};
-    for (BlockArgument arg : lamBody.getArguments()) {
-      Type t = ty(arg.getType());
-      if (!t) return fail("a lambda parameter outside the core");
-      ins.push_back(t);
+    for (BlockArgument p : params.getArguments()) {
+      if (!ty(p.getType())) return fail("a lambda parameter outside the core");
+      ins.push_back(ty(p.getType()));
     }
-    Type resultType = ty(lam.getFunctionType().getResult(0));
-    SmallVector<Type> outs;
-    if (resultType) outs.push_back(resultType);
-    func::FuncOp lifted;
-    {
-      OpBuilder::InsertionGuard g(b);
-      b.setInsertionPointToEnd(module.getBody());
-      lifted = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), ins, outs));
-    }
-    lifted->setAttr("kir.name", b.getStringAttr("lambda " + name));
+    Type kotlinResult = lam.getFunctionType().getResult(0), result = ty(kotlinResult);
+    func::FuncOp lifted = make("__kir_lambda_" + Twine(number), ins, result ? TypeRange{result} : TypeRange{}, loc);
     Block *entry = lifted.addEntryBlock();
-    Lowering ll(b.getContext(), lifted);
-    ll.callees = callees; ll.classes = classes; ll.module = module; ll.objectsWanted = objectsWanted;
-    ll.stringCounter = stringCounter; ll.usedMalloc = usedMalloc; ll.anyCoroutine = anyCoroutine;
-    ll.coroutines = coroutines; ll.blockCounter = blockCounter;
-    ll.statics = statics; ll.clinitGuards = clinitGuards;
-    ll.externals = externals;
-    ll.lambdas = lambdas; ll.nextClassId = nextClassId; ll.lambdaCounter = lambdaCounter; ll.dispatchCounter = dispatchCounter;
+    Lowering ll(sh, lifted);
     ll.b.setInsertionPointToEnd(entry);
-    for (auto [i, cap] : llvm::enumerate(caps)) {
-      Type t = capVals[i].getType();
-      Value fp = ll.b.create<LLVM::GEPOp>(loc, ptr(), ll.b.getI8Type(), entry->getArgument(0), ArrayRef<LLVM::GEPArg>{16 + 8 * int(i)});
-      ll.map.map(cap, ll.b.create<LLVM::LoadOp>(loc, t, fp));
+    for (auto [i, cap] : llvm::enumerate(caps))
+      ll.map.map(cap, ll.b.create<LLVM::LoadOp>(loc, held[i].getType(), ll.at(entry->getArgument(0), 16 + 8 * int(i), loc)));
+    for (auto [i, name] : llvm::enumerate(left))
+      ll.jumps[name] = ll.b.create<LLVM::LoadOp>(loc, ptr(), ll.at(entry->getArgument(0), 16 + 8 * int(caps.size() + i), loc));
+    for (auto [i, p] : llvm::enumerate(params.getArguments())) ll.map.map(p, entry->getArgument(1 + i));
+    ll.self = label;
+    if (!ll.body(lam.getBody(), loc)) return fail("the lambda: " + ll.why);
+    // the entry: the lambda itself when it takes and gives references alone
+    func::FuncOp door = lifted;
+    SmallVector<Type> refs(ins.size(), ptr());
+    if (result != ptr() || ins != refs) {
+      door = make("__kir_entry_" + Twine(number), refs, ptr(), loc);
+      Block *in = door.addEntryBlock();
+      Lowering d(sh, door);
+      d.b.setInsertionPointToEnd(in);
+      SmallVector<Value> args;
+      for (auto [x, t] : llvm::zip(in->getArguments(), ins)) args.push_back(d.coerce(x, t, "", loc));
+      auto c = d.b.create<func::CallOp>(loc, lifted, args);
+      d.b.create<func::ReturnOp>(loc, result ? d.coerce(c.getResult(0), ptr(), kotlinType(kotlinResult), loc) : d.unitObject(loc));
     }
-    for (auto [i, arg] : llvm::enumerate(lamBody.getArguments())) ll.map.map(arg, entry->getArgument(1 + i));
-    Block *body = ll.b.createBlock(&lifted.getBody());
-    ll.b.setInsertionPointToEnd(entry);
-    ll.b.create<cf::BranchOp>(loc, body);
-    ll.b.setInsertionPointToEnd(body);
-    Value yielded;
-    if (!ll.region(lam.getBody(), yielded)) { lifted.erase(); return fail("the lambda: " + ll.why); }
-    if (!ll.ended()) ll.b.create<LLVM::UnreachableOp>(loc);
-    // the closure, on the heap: class id at 0, captures from 16
-    if (usedMalloc) *usedMalloc = true;
-    Value size = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(16 + 8 * capVals.size()));
-    Value obj = b.create<func::CallOp>(loc, "malloc", TypeRange{ptr()}, ValueRange{size}).getResult(0);
-    Value cid = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(id));
-    b.create<LLVM::StoreOp>(loc, cid, obj);
-    for (auto [i, x] : llvm::enumerate(capVals)) {
-      Value fp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), obj, ArrayRef<LLVM::GEPArg>{16 + 8 * int(i)});
-      b.create<LLVM::StoreOp>(loc, x, fp);
-    }
+    Value obj = call("__kir_instance", ptr(), {int32(id, loc), int64(16 + 8 * held.size(), loc)}, loc);
+    Value address = func::ConstantOp::create(b, loc, door.getFunctionType(), door.getSymName());
+    b.create<LLVM::StoreOp>(loc, UnrealizedConversionCastOp::create(b, loc, ptr(), address).getResult(0), at(obj, 8, loc));
+    for (auto [i, x] : llvm::enumerate(held)) b.create<LLVM::StoreOp>(loc, x, at(obj, 16 + 8 * int(i), loc));
     map.map(lam.getResult(), obj);
-    (*lambdas)[lam] = {id, lifted};
     return true;
   }
 
-  /// A kir type's name without its nullable mark.
-  static StringRef baseName(StringRef n) { return n.ends_with('?') ? n.drop_back() : n; }
-  static StringRef kotlinTypeName(Value v) {
-    if (auto t = dyn_cast<kir::TypeType>(v.getType())) return t.getName().getValue();
-    return {};
-  }
-
-  /// The lowered function implementing `methodAndArgs` for a class: its own, or the nearest module ancestor's.
-  func::FuncOp resolveMethod(StringRef className, StringRef methodAndArgs) const {
-    if (!classes || !callees) return func::FuncOp();
-    auto it = classes->find(className);
-    if (it == classes->end()) return func::FuncOp();
-    for (const std::string &c : it->second.chain) {
-      auto f = callees->find((c + "." + methodAndArgs).str());
-      if (f != callees->end()) return f->second;
+  /// A function's body, after what its entry block holds already.
+  bool body(Region &r, Location loc) {
+    bool left = false; // whether a lambda in it, with a frame of its own, returns from it
+    r.walk([&](kir::ReturnOp ret) {
+      auto from = frameOf(ret);
+      left |= !self.empty() && ret.getTarget() == self && from && from.getOperation() != r.getParentOp();
+    });
+    if (left) {
+      Value jump = jumps[self] = b.create<LLVM::AllocaOp>(loc, ptr(), b.getI64Type(), int64(4, loc));
+      b.create<LLVM::StoreOp>(loc, stringConstant(loc, ""), at(jump, 24, loc));
     }
-    return func::FuncOp();
-  }
-
-  /// `x is T`: x is not null and its class id is T's, or a module subclass's.  For a primitive T on a
-  /// reference, the box's id.  Null when T names no class the image knows.
-  Value instanceof(Value x, StringRef typeName, Location loc) {
-    if (!isa<LLVM::LLVMPointerType>(x.getType())) return Value();
-    typeName = baseName(typeName);
-    SmallVector<unsigned> ids;
-    if (classes) for (auto &e : *classes) {
-      const ClassInfo &ci = e.second;
-      if (!ci.concrete) continue;
-      if (ci.name == typeName.str() || llvm::is_contained(ci.ancestors, typeName.str())) ids.push_back(ci.id);
-    }
-    if (ids.empty()) {
-      if (typeName == "kotlin.String") ids.push_back(0x40000020u);
-      else if (typeName == "kotlin.Int") ids.push_back(0x40000001u);
-      else if (typeName == "kotlin.Long") ids.push_back(0x40000002u);
-      else if (typeName == "kotlin.Boolean") ids.push_back(0x40000003u);
-      else if (typeName == "kotlin.Any") return LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, x, nullPtr(loc));
-      else if (classes && classes->contains(typeName)) return arith::ConstantOp::create(b, loc, b.getBoolAttr(false));
-      else return Value();
-    }
-    Value notNull = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, x, nullPtr(loc));
-    Block *then = new Block(), *els = new Block(), *join = new Block();
-    fn.getBody().push_back(then); fn.getBody().push_back(els); fn.getBody().push_back(join);
-    join->addArgument(b.getI1Type(), loc);
-    b.create<cf::CondBranchOp>(loc, notNull, then, ValueRange{}, els, ValueRange{});
-    b.setInsertionPointToEnd(then);
-    Value id = LLVM::LoadOp::create(b, loc, b.getI32Type(), x);
-    Value acc;
-    for (unsigned cid : ids) {
-      Value c = arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(int32_t(cid)));
-      Value eq = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::eq, id, c);
-      acc = acc ?
-Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
-    }
-    b.create<cf::BranchOp>(loc, join, ValueRange{acc});
-    b.setInsertionPointToEnd(els);
-    Value no = arith::ConstantOp::create(b, loc, b.getBoolAttr(false));
-    b.create<cf::BranchOp>(loc, join, ValueRange{no});
-    b.setInsertionPointToEnd(join);
-    return join->getArgument(0);
-  }
-
-  /// A function for Kotlin's == on references of a type whose classes override equals(kotlin.Any?): true when the two
-  /// are the same object, false when the left is null, else the left's class id picks its equals, and a class with
-  /// none falls back to __kir_eq (Strings by bytes, boxes by value).
-  func::FuncOp makeEqualsDispatch(ArrayRef<std::pair<unsigned, func::FuncOp>> table, Location loc) {
-    std::string name = "__kir_equals_" + std::to_string((*dispatchCounter)++);
-    func::FuncOp d;
-    {
-      OpBuilder::InsertionGuard g(b);
-      b.setInsertionPointToEnd(module.getBody());
-      d = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), {ptr(), ptr()}, {b.getI1Type()}));
-    }
-    Block *entry = d.addEntryBlock();
-    Block *same = new Block(), *notsame = new Block(), *ret = new Block();
-    d.getBody().push_back(same); d.getBody().push_back(notsame); d.getBody().push_back(ret);
-    ret->addArgument(b.getI1Type(), loc);
-    OpBuilder db = OpBuilder::atBlockEnd(entry);
-    Value left = entry->getArgument(0), right = entry->getArgument(1);
-    Value null = db.create<LLVM::ZeroOp>(loc, ptr());
-    Value identical = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, left, right);
-    db.create<cf::CondBranchOp>(loc, identical, same, ValueRange{}, notsame, ValueRange{});
-    db.setInsertionPointToEnd(same);
-    Value trueV = db.create<arith::ConstantOp>(loc, db.getBoolAttr(true));
-    db.create<cf::BranchOp>(loc, ret, ValueRange{trueV});
-    db.setInsertionPointToEnd(notsame);
-    Value isnull = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, left, null);
-    Block *dispatch = new Block(), *nullret = new Block();
-    d.getBody().push_back(dispatch); d.getBody().push_back(nullret);
-    db.create<cf::CondBranchOp>(loc, isnull, nullret, ValueRange{}, dispatch, ValueRange{});
-    db.setInsertionPointToEnd(nullret);
-    Value falseV = db.create<arith::ConstantOp>(loc, db.getBoolAttr(false));
-    db.create<cf::BranchOp>(loc, ret, ValueRange{falseV});
-    db.setInsertionPointToEnd(dispatch);
-    Value id = db.create<LLVM::LoadOp>(loc, db.getI32Type(), left);
-    for (auto &[cid, f] : table) {
-      Value c = db.create<arith::ConstantOp>(loc, db.getI32IntegerAttr(int32_t(cid)));
-      Value eq = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, id, c);
-      Block *hit = new Block(), *next = new Block();
-      d.getBody().push_back(hit); d.getBody().push_back(next);
-      db.create<cf::CondBranchOp>(loc, eq, hit, ValueRange{}, next, ValueRange{});
-      db.setInsertionPointToEnd(hit);
-      auto c1 = db.create<func::CallOp>(loc, f, ValueRange{left, right});
-      db.create<cf::BranchOp>(loc, ret, ValueRange{c1.getResult(0)});
-      db.setInsertionPointToEnd(next);
-    }
-    auto fallback = db.create<func::CallOp>(loc, "__kir_eq", TypeRange{db.getI1Type()}, ValueRange{left, right});
-    db.create<cf::BranchOp>(loc, ret, ValueRange{fallback.getResult(0)});
-    db.setInsertionPointToEnd(ret);
-    db.create<func::ReturnOp>(loc, ret->getArgument(0));
-    return d;
-  }
-
-  /// Kotlin's == on two references: __kir_eq when no class the left could be has a lowered equals(kotlin.Any?),
-  /// else the dispatch above.
-  Value equalsCall(Value left, Value right, Value kirLeft, Location loc) {
-    SmallVector<std::pair<unsigned, func::FuncOp>> table;
-    StringRef ta = baseName(kotlinTypeName(kirLeft));
-    if (classes && callees && !ta.empty()) {
-      for (auto &e : *classes) {
-        const ClassInfo &ci = e.second;
-        if (!ci.concrete) continue;
-        if (ta != "kotlin.Any" && ci.name != ta.str() && !llvm::is_contained(ci.ancestors, ta.str())) continue;
-        if (func::FuncOp f = resolveMethod(ci.name, "equals(kotlin.Any?)")) table.push_back({ci.id, f});
-      }
-    }
-    if (table.empty())
-      return func::CallOp::create(b, loc, "__kir_eq", TypeRange{b.getI1Type()}, ValueRange{left, right}).getResult(0);
-    llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
-    return func::CallOp::create(b, loc, makeEqualsDispatch(table, loc), ValueRange{left, right}).getResult(0);
-  }
-
-  /// Whether a kir type names a class whose supertypes include kotlin.Enum.
-  bool isEnumType(StringRef name) const {
-    if (!classes) return false;
-    auto it = classes->find(baseName(name));
-    return it != classes->end() && it->second.enumClass;
-  }
-
-  /// Convert a value to another lowered type across a boxing boundary: a primitive to its box (a reference), or a
-  /// box back to its primitive.  Returns null when there is no such conversion.
-  Value coerce(Value x, Type to, Location loc) {
-    Type from = x.getType();
-    if (from == to) return x;
-    if (to == ptr()) {
-      if (from.isInteger(1)) return b.create<func::CallOp>(loc, "__kir_box_bool", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-      if (from.isInteger(32)) return b.create<func::CallOp>(loc, "__kir_box_int", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-      if (from.isInteger(64)) return b.create<func::CallOp>(loc, "__kir_box_long", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-    }
-    if (from == ptr()) {
-      if (to.isInteger(1)) return b.create<func::CallOp>(loc, "__kir_unbox_bool", TypeRange{to}, ValueRange{x}).getResult(0);
-      if (to.isInteger(32)) return b.create<func::CallOp>(loc, "__kir_unbox_int", TypeRange{to}, ValueRange{x}).getResult(0);
-      if (to.isInteger(64)) return b.create<func::CallOp>(loc, "__kir_unbox_long", TypeRange{to}, ValueRange{x}).getResult(0);
-    }
-    return Value();
-  }
-
-  /// Coerce call arguments to the callee's lowered input types; false when one has no coercion.
-  bool coerceArgs(SmallVectorImpl<Value> &args, TypeRange to, Location loc, StringRef what) {
-    if (to.size() != args.size()) return fail("a call of " + what + " with the wrong number of arguments");
-    for (auto [i, t] : llvm::enumerate(to)) {
-      Value y = coerce(args[i], t, loc);
-      if (!y) return fail("a call of " + what + " on another type");
-      args[i] = y;
-    }
+    Block *first = block();
+    b.create<cf::BranchOp>(loc, first);
+    b.setInsertionPointToEnd(first);
+    Value unused;
+    if (!region(r, unused)) return false;
+    if (!ended()) b.create<LLVM::UnreachableOp>(loc);
     return true;
   }
 
-  /// A value as a string pointer: an integer or a Boolean by its digits, an enum by its name, a reference as it is
-  /// (a String, or a box turned into its text at run time by __kir_to_str).
-  Value asString(Value x, Value kirValue, Location loc) {
-    Type t = x.getType();
-    if (t.isInteger(1)) return b.create<func::CallOp>(loc, "__kir_bool_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-    if (t.isInteger(32)) return b.create<func::CallOp>(loc, "__kir_int_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-    if (t.isInteger(64)) return b.create<func::CallOp>(loc, "__kir_long_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-    if (t == ptr()) {
-      StringRef name = baseName(kotlinTypeName(kirValue));
-      if (isEnumType(name))
-        return b.create<func::CallOp>(loc, "__kir_enum_name", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-      if (func::FuncOp tos = resolveMethod(name, "toString()"))
-        return b.create<func::CallOp>(loc, tos, ValueRange{x}).getResult(0);
-      if (func::FuncOp dispatch = toStringDispatch(name, loc))
-        return b.create<func::CallOp>(loc, dispatch, ValueRange{x}).getResult(0);
-      return b.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{x}).getResult(0);
-    }
-    return Value();
-  }
+  //===- exceptions -----------------------------------------------------------===//
 
-  /// A function that calls the right class's toString() on a reference, or __kir_to_str for a class with none (a
-  /// String, a box) or an enum with no override (its name at byte 8).  Null when no class the static type could be
-  /// has a toString in the module.
-  func::FuncOp toStringDispatch(StringRef staticType, Location loc) {
-    if (!classes || !callees) return func::FuncOp();
-    SmallVector<std::pair<unsigned, func::FuncOp>> table;
-    bool allClasses = staticType.empty() || staticType == "kotlin.Any";
-    for (auto &e : *classes) {
-      const ClassInfo &ci = e.second;
-      if (!ci.concrete) continue;
-      if (!allClasses && ci.name != staticType.str() && !llvm::is_contained(ci.ancestors, staticType.str())) continue;
-      if (func::FuncOp f = resolveMethod(ci.name, "toString()")) table.push_back({ci.id, f});
-      else if (ci.enumClass) table.push_back({ci.id, func::FuncOp()});
-    }
-    if (table.empty()) return func::FuncOp();
-    llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
-    return makeToStringDispatch(table, loc);
-  }
-
-  func::FuncOp makeToStringDispatch(ArrayRef<std::pair<unsigned, func::FuncOp>> table, Location loc) {
-    std::string name = "__kir_tostring_" + std::to_string((*dispatchCounter)++);
-    func::FuncOp d;
-    {
-      OpBuilder::InsertionGuard g(b);
-      b.setInsertionPointToEnd(module.getBody());
-      d = b.create<func::FuncOp>(loc, name, FunctionType::get(b.getContext(), {ptr()}, {ptr()}));
-    }
-    Block *entry = d.addEntryBlock();
-    Block *fallback = new Block(), *dispatch = new Block(), *ret = new Block();
-    d.getBody().push_back(fallback);
-    d.getBody().push_back(dispatch);
-    d.getBody().push_back(ret);
-    ret->addArgument(ptr(), loc);
-    OpBuilder db = OpBuilder::atBlockEnd(entry);
-    Value p = entry->getArgument(0);
-    Value null = db.create<LLVM::ZeroOp>(loc, ptr());
-    Value isnull = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, p, null);
-    db.create<cf::CondBranchOp>(loc, isnull, fallback, ValueRange{}, dispatch, ValueRange{});
-    // a null projects to the "null" text through __kir_to_str
-    db.setInsertionPointToEnd(fallback);
-    auto fb = db.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{p});
-    db.create<cf::BranchOp>(loc, ret, ValueRange{fb.getResult(0)});
-    // otherwise the class id picks the class's toString, an enum's name, or __kir_to_str
-    db.setInsertionPointToEnd(dispatch);
-    Value id = db.create<LLVM::LoadOp>(loc, db.getI32Type(), p);
-    for (auto &[cid, f] : table) {
-      Value c = db.create<arith::ConstantOp>(loc, db.getI32IntegerAttr(int32_t(cid)));
-      Value eq = db.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, id, c);
-      Block *hit = new Block(), *next = new Block();
-      d.getBody().push_back(hit);
-      d.getBody().push_back(next);
-      db.create<cf::CondBranchOp>(loc, eq, hit, ValueRange{}, next, ValueRange{});
-      db.setInsertionPointToEnd(hit);
-      if (f) {
-        auto c1 = db.create<func::CallOp>(loc, f, ValueRange{p});
-        db.create<cf::BranchOp>(loc, ret, ValueRange{c1.getResult(0)});
-      } else {
-        auto c1 = db.create<func::CallOp>(loc, "__kir_enum_name", TypeRange{ptr()}, ValueRange{p});
-        db.create<cf::BranchOp>(loc, ret, ValueRange{c1.getResult(0)});
-      }
-      db.setInsertionPointToEnd(next);
-    }
-    auto dflt = db.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{p});
-    db.create<cf::BranchOp>(loc, ret, ValueRange{dflt.getResult(0)});
-    db.setInsertionPointToEnd(ret);
-    db.create<func::ReturnOp>(loc, ret->getArgument(0));
-    return d;
-  }
-
-  /// Map a call's lowered result to its kir result, converting it back to the caller's type when it is boxed.
-  bool mapResult(kir::CallOp call, Value result, Type rt, Location loc) {
-    if (!rt) return true;
-    Value res = coerce(result, rt, loc);
-    if (!res) return fail("a call of " + call.getCallee() + " on another type");
-    map.map(call.getResult(), res);
-    return true;
-  }
-
-  /// The address of the module's @__kir_exception global.
+  /// The address of the runtime's @__kir_exception, read in the entry block so that it dominates every block.
   Value exceptionGlobal(Location loc) {
     if (!exceptionAddr) {
-      // in the entry block, so every block of the function is dominated by it
       OpBuilder::InsertionGuard g(b);
       b.setInsertionPointToStart(&fn.getBody().front());
       exceptionAddr = b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), "__kir_exception"));
     }
     return exceptionAddr;
   }
+  /// Where an exception goes from here: the try we are in, or out of the function.
+  Block *thrown(Location loc) { return exceptionTarget ? exceptionTarget : getExceptionExit(loc); }
 
-  /// After a call that may throw: if @__kir_exception is set, branch to the catch block of the try we are in, else
-  /// leave the function (or, in @main, print it).
+  /// After a call: what it threw goes there.
   void checkException(Location loc) {
     Value e = b.create<LLVM::LoadOp>(loc, ptr(), exceptionGlobal(loc));
-    Value thrown = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, e, nullPtr(loc));
-    Block *target = exceptionTarget ? exceptionTarget : getExceptionExit(loc);
-    Block *cont = new Block();
-    fn.getBody().push_back(cont);
-    b.create<cf::CondBranchOp>(loc, thrown, target, ValueRange{}, cont, ValueRange{});
-    b.setInsertionPointToEnd(cont);
+    Block *on = block();
+    b.create<cf::CondBranchOp>(loc, isNull(e, loc), on, ValueRange{}, thrown(loc), ValueRange{});
+    b.setInsertionPointToEnd(on);
+  }
+
+  /// A class of the runtime's exceptions and all it extends, each between colons; empty for one the runtime does not know.
+  static std::string classesOf(StringRef name) {
+    if (name != "java.lang.Throwable" && throwableAbove(name).empty()) return {};
+    std::string all = ":";
+    for (StringRef c = name; !c.empty(); c = throwableAbove(c)) all += (c + ":").str();
+    return all + "kotlin.Throwable:";
+  }
+  /// Throw a runtime exception where `ok` does not hold; its message is made there.
+  void guard(Value ok, StringRef name, llvm::function_ref<Value()> message, Location loc) {
+    Block *bad = block(), *on = block();
+    b.create<cf::CondBranchOp>(loc, ok, on, ValueRange{}, bad, ValueRange{});
+    b.setInsertionPointToEnd(bad);
+    Value said = message();
+    call("__kir_throw", {}, {stringConstant(loc, name), said, stringConstant(loc, classesOf(name))}, loc);
+    b.create<cf::BranchOp>(loc, thrown(loc));
+    b.setInsertionPointToEnd(on);
   }
 
   /// The block an exception leaves this function from: a coroutine resumes its completion, @main prints what was not
   /// caught, and any other function returns the zero of its result type.
   Block *getExceptionExit(Location loc) {
     if (exceptionExit) return exceptionExit;
-    exceptionExit = new Block();
-    fn.getBody().push_back(exceptionExit);
+    exceptionExit = block();
     OpBuilder::InsertionGuard guard(b);
     b.setInsertionPointToEnd(exceptionExit);
+    if (Value jump = jumps.lookup(self)) { // a return from here that a lambda made
+      Block *mine = block(), *thrown = block();
+      Value is = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::eq, b.create<LLVM::LoadOp>(loc, ptr(), exceptionGlobal(loc)), jump);
+      b.create<cf::CondBranchOp>(loc, is, mine, ValueRange{}, thrown, ValueRange{});
+      b.setInsertionPointToEnd(mine);
+      b.create<LLVM::StoreOp>(loc, nullPtr(loc), exceptionGlobal(loc));
+      Value x = b.create<LLVM::LoadOp>(loc, ptr(), at(jump, 16, loc));
+      auto results = fn.getFunctionType().getResults();
+      if (coroutine) coroutineReturn(loc, x);
+      else b.create<func::ReturnOp>(loc, results.empty() ? ValueRange{} : ValueRange{coerce(x, results[0], "", loc)});
+      b.setInsertionPointToEnd(thrown);
+    }
     if (coroutine) {
       // a startCoroutine block hands its failure to its completion (as Kotlin's coroutine machinery does): clear the
       // exception, call resumeWith, and return the suspended sentinel so the call site does not call it again
-      if (!completionResumeWith.empty() && callees) {
-        auto it = callees->find(completionResumeWith);
-        if (it != callees->end()) {
-          b.create<LLVM::StoreOp>(loc, nullPtr(loc), exceptionGlobal(loc));
-          b.create<func::CallOp>(loc, it->second, ValueRange{completion, nullPtr(loc)});
-          Value mem = b.create<LLVM::CoroFreeOp>(loc, ptr(), coroToken, coroHandle);
-          b.create<func::CallOp>(loc, "free", TypeRange{}, ValueRange{mem});
-          b.create<cf::BranchOp>(loc, getCoroReturn(loc), ValueRange{suspendedValue(loc)});
-          return exceptionExit;
-        }
-      }
-      coroutineReturn(loc, nullPtr(loc));
+      if (auto it = sh.callees.find(completionResumeWith); it != sh.callees.end()) {
+        b.create<LLVM::StoreOp>(loc, nullPtr(loc), exceptionGlobal(loc));
+        b.create<func::CallOp>(loc, it->second.fn, ValueRange{completion, nullPtr(loc)});
+        Value mem = b.create<LLVM::CoroFreeOp>(loc, ptr(), coroToken, coroHandle);
+        call("free", {}, mem, loc);
+        b.create<cf::BranchOp>(loc, getCoroReturn(loc), ValueRange{suspendedValue(loc)});
+      } else coroutineReturn(loc, nullPtr(loc));
       return exceptionExit;
     }
     if (entry) {
-      b.create<func::CallOp>(loc, "__kir_uncaught", TypeRange{}, ValueRange{});
-      Value one = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(1));
-      b.create<func::CallOp>(loc, "exit", TypeRange{}, ValueRange{one});
+      call("__kir_uncaught", {}, {}, loc);
+      call("exit", {}, int32(1, loc), loc);
     }
     if (fn.getFunctionType().getNumResults() == 1) {
       Type t = fn.getFunctionType().getResult(0);
-      Value z = isa<LLVM::LLVMPointerType>(t) ? Value(nullPtr(loc)) : Value(b.create<arith::ConstantOp>(loc, b.getZeroAttr(t)));
+      Value z = t == ptr() ? nullPtr(loc) : Value(b.create<arith::ConstantOp>(loc, b.getZeroAttr(t)));
       b.create<func::ReturnOp>(loc, z);
     } else b.create<func::ReturnOp>(loc);
     return exceptionExit;
+  }
+
+  /// Run the finallies that a jump out of all but the outermost `keep` of them leaves, the innermost first.
+  bool leave(size_t keep) {
+    auto held = finallies;
+    Block *target = exceptionTarget;
+    bool ok = true;
+    while (ok && finallies.size() > keep) {
+      auto [last, outside] = finallies.pop_back_val();
+      exceptionTarget = outside;
+      Value unused;
+      ok = region(*last, unused);
+      reopen();
+    }
+    finallies = held;
+    exceptionTarget = target;
+    return ok;
   }
 
   /// kir.try: the body runs with the catches as its exception target; a catch whose type matches clears the exception,
@@ -1076,119 +1148,111 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     Location loc = tr.getLoc();
     if (tr.getFinally().size() > 1) return fail("a try with more than one finally region");
     bool hasFinally = tr.getFinally().size() == 1;
-    auto kt = dyn_cast<kir::TypeType>(tr.getResult().getType());
-    bool noResult = !kt || kt.getName() == "kotlin.Unit" || kt.getName() == "kotlin.Nothing" || kt.getName() == "kotlin.Nothing?";
-    Type rt = noResult ? Type() : ty(tr.getResult().getType());
-    if (!noResult && !rt) return fail("a try of another type");
+    StringRef kt = baseName(kotlinType(tr.getResult()));
+    Type rt = kt == "kotlin.Nothing" ? Type() : ty(tr.getResult().getType());
     Value resultSlot = rt ? slot(rt, loc) : Value();
-    Block *catchStart = new Block(), *finallyStart = new Block(), *after = new Block();
-    fn.getBody().push_back(catchStart);
-    if (hasFinally) fn.getBody().push_back(finallyStart);
-    fn.getBody().push_back(after);
-    Block *savedTarget = exceptionTarget;
-    Block *normal = hasFinally ? finallyStart : after;
+    Block *catchStart = block(), *finallyStart = hasFinally ? block() : nullptr, *after = block();
+    Block *outside = exceptionTarget, *normal = hasFinally ? finallyStart : after;
+    if (hasFinally) finallies.push_back({&tr.getFinally().front(), outside});
     exceptionTarget = catchStart;
     Value yielded;
-    if (!region(tr.getBody(), yielded)) return false;
-    if (!ended()) {
-      if (resultSlot && yielded) store(resultSlot, yielded, loc);
-      b.create<cf::BranchOp>(loc, normal);
-    }
-    exceptionTarget = savedTarget;
-    // at the catch blocks: load the exception once and test each catch type in order
+    if (!region(tr.getBody(), yielded) || !give(yielded, resultSlot, rt, normal, loc)) return false;
+    // at the catch blocks: load the exception once and test each catch type in order; what a catch throws is not theirs
+    exceptionTarget = hasFinally ? finallyStart : outside;
     b.setInsertionPointToEnd(catchStart);
     Value excAddr = exceptionGlobal(loc);
     Value exc = b.create<LLVM::LoadOp>(loc, ptr(), excAddr);
-    SmallVector<kir::CatchOp> catches;
     if (!tr.getCatches().empty())
-      for (Operation &c : tr.getCatches().front())
-        if (auto co = dyn_cast<kir::CatchOp>(c)) catches.push_back(co);
-    for (kir::CatchOp co : catches) {
-      Value typeName = stringConstant(loc, co.getType());
-      Value matched = b.create<func::CallOp>(loc, "__kir_exception_matches", TypeRange{b.getI1Type()}, ValueRange{exc, typeName}).getResult(0);
-      Block *handler = new Block(), *next = new Block();
-      fn.getBody().push_back(handler);
-      fn.getBody().push_back(next);
-      b.create<cf::CondBranchOp>(loc, matched, handler, ValueRange{}, next, ValueRange{});
-      b.setInsertionPointToEnd(handler);
-      b.create<LLVM::StoreOp>(loc, nullPtr(loc), excAddr);
-      Value savedExc = currentException;
-      currentException = exc;
-      exceptionTarget = savedTarget;
-      Value caught;
-      if (!region(co.getBody(), caught)) return false;
-      currentException = savedExc;
-      if (!ended()) {
-        if (resultSlot && caught) store(resultSlot, caught, loc);
-        b.create<cf::BranchOp>(loc, normal);
+      for (kir::CatchOp co : tr.getCatches().front().getOps<kir::CatchOp>()) {
+        Value matched = call("__kir_exception_matches", b.getI1Type(), {exc, stringConstant(loc, (":" + baseName(co.getType()) + ":").str())}, loc);
+        Block *handler = block(), *next = block();
+        b.create<cf::CondBranchOp>(loc, matched, handler, ValueRange{}, next, ValueRange{});
+        b.setInsertionPointToEnd(handler);
+        b.create<LLVM::StoreOp>(loc, nullPtr(loc), excAddr);
+        Value outer = currentException;
+        currentException = exc;
+        Value caught;
+        if (!region(co.getBody(), caught) || !give(caught, resultSlot, rt, normal, loc)) return false;
+        currentException = outer;
+        b.setInsertionPointToEnd(next);
       }
-      b.setInsertionPointToEnd(next);
-    }
     // no catch matched: the exception stays pending; run finally, then propagate
-    b.create<cf::BranchOp>(loc, hasFinally ? finallyStart : (savedTarget ? savedTarget : getExceptionExit(loc)));
+    b.create<cf::BranchOp>(loc, thrown(loc));
     if (hasFinally) {
+      finallies.pop_back();
+      exceptionTarget = outside;
       b.setInsertionPointToEnd(finallyStart);
       Value pending = b.create<LLVM::LoadOp>(loc, ptr(), excAddr);
       b.create<LLVM::StoreOp>(loc, nullPtr(loc), excAddr);
-      exceptionTarget = savedTarget;
-      Value fy;
-      if (!region(tr.getFinally().front(), fy)) return false;
-      if (!ended()) {
-        Value now = b.create<LLVM::LoadOp>(loc, ptr(), excAddr);
-        Value threw = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, now, nullPtr(loc));
-        Value isPending = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, pending, nullPtr(loc));
-        Block *threwBlock = new Block(), *notThrew = new Block(), *pendingBlock = new Block(), *done = new Block();
-        fn.getBody().push_back(threwBlock);
-        fn.getBody().push_back(notThrew);
-        fn.getBody().push_back(pendingBlock);
-        fn.getBody().push_back(done);
-        b.create<cf::CondBranchOp>(loc, threw, threwBlock, ValueRange{}, notThrew, ValueRange{});
-        b.setInsertionPointToEnd(threwBlock);
-        b.create<cf::BranchOp>(loc, savedTarget ? savedTarget : getExceptionExit(loc));
-        b.setInsertionPointToEnd(notThrew);
-        b.create<cf::CondBranchOp>(loc, isPending, pendingBlock, ValueRange{}, done, ValueRange{});
-        b.setInsertionPointToEnd(pendingBlock);
+      Value unused;
+      if (!region(tr.getFinally().front(), unused)) return false;
+      if (!ended()) { // what it threw itself has gone already: after each call and throw of its own
+        Block *again = block();
+        b.create<cf::CondBranchOp>(loc, isNull(pending, loc), after, ValueRange{}, again, ValueRange{});
+        b.setInsertionPointToEnd(again);
         b.create<LLVM::StoreOp>(loc, pending, excAddr);
-        b.create<cf::BranchOp>(loc, savedTarget ? savedTarget : getExceptionExit(loc));
-        b.setInsertionPointToEnd(done);
-        b.create<cf::BranchOp>(loc, after);
+        b.create<cf::BranchOp>(loc, thrown(loc));
       }
-      exceptionTarget = savedTarget;
     }
+    exceptionTarget = outside;
     b.setInsertionPointToEnd(after);
     if (after->hasNoPredecessors()) b.create<LLVM::UnreachableOp>(loc);
-    if (resultSlot) map.map(tr.getResult(), load(resultSlot, rt, loc));
+    else if (rt) map.map(tr.getResult(), load(resultSlot, rt, loc));
     return true;
   }
 
-  /// The element type of a Kotlin array type name (IntArray, ByteArray, Array<T>, ...), or null.
-  Type arrayElementType(StringRef name) {
-    name = baseName(name);
-    if (name == "kotlin.BooleanArray") return b.getI1Type();
-    if (name == "kotlin.ByteArray") return b.getI8Type();
-    if (name == "kotlin.CharArray" || name == "kotlin.ShortArray") return b.getI16Type();
-    if (name == "kotlin.IntArray") return b.getI32Type();
-    if (name == "kotlin.LongArray") return b.getI64Type();
-    if (name == "kotlin.FloatArray") return b.getF32Type();
-    if (name == "kotlin.DoubleArray") return b.getF64Type();
-    if (name.starts_with("kotlin.Array")) return ptr();
-    return Type();
+  /// The address of an array's element, past either end of which the JVM throws.
+  Value elementAt(Value array, Value index, Type element, Location loc) {
+    Value n = b.create<LLVM::LoadOp>(loc, b.getI32Type(), at(array, 4, loc));
+    Block *bad = block(), *on = block();
+    b.create<cf::CondBranchOp>(loc, arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ult, index, n), on, ValueRange{}, bad, ValueRange{});
+    b.setInsertionPointToEnd(bad);
+    call("__kir_throw_index", {}, {index, n}, loc);
+    b.create<cf::BranchOp>(loc, thrown(loc));
+    b.setInsertionPointToEnd(on);
+    return LLVM::GEPOp::create(b, loc, ptr(), element, at(array, 8, loc), ArrayRef<LLVM::GEPArg>{index});
   }
 
-  /// The address of element `index` of an array: byte 8 + 8 * index.
-  Value arrayElementAddress(Value array, Value index, Location loc) {
-    Value idx64 = arith::ExtSIOp::create(b, loc, b.getI64Type(), index);
-    Value c8 = arith::ConstantOp::create(b, loc, b.getI64IntegerAttr(8));
-    Value off = arith::AddIOp::create(b, loc, arith::MulIOp::create(b, loc, idx64, c8), c8);
-    return LLVM::GEPOp::create(b, loc, ptr(), b.getI8Type(), array, ArrayRef<LLVM::GEPArg>{off});
+  /// kir.return of `value` (null for Unit), its finallies run first.
+  bool lowerReturn(kir::ReturnOp r) {
+    Location loc = r.getLoc();
+    if (r.getValues().size() != 1) return fail("a return of no value");
+    for (InPlace from : llvm::reverse(inPlace)) // of a lambda that is lowered in place here
+      if (!r.getTarget() || *r.getTarget() == from.label) {
+        Value x = from.slot ? as(r.getValues()[0], from.type, loc) : Value();
+        if (from.slot && !x) return fail("a return of another type than the lambda's");
+        if (x) store(from.slot, x, loc);
+        if (!leave(from.finallies)) return false;
+        b.create<cf::BranchOp>(loc, from.exit);
+        return true;
+      }
+    if (r.getTarget() && r.getTarget() != self) { // out of a function around this lambda
+      Value jump = jumps.lookup(*r.getTarget()), x = as(r.getValues()[0], ptr(), loc);
+      if (!jump || !x) return fail("a return from " + *r.getTarget() + " in a block that is lowered in place");
+      if (!leave(0)) return false;
+      b.create<LLVM::StoreOp>(loc, x, at(jump, 16, loc));
+      b.create<LLVM::StoreOp>(loc, jump, exceptionGlobal(loc));
+      b.create<cf::BranchOp>(loc, getExceptionExit(loc));
+      return true;
+    }
+    Type t = coroutine ? ptr() : fn.getFunctionType().getNumResults() ? fn.getFunctionType().getResult(0) : Type();
+    Value x;
+    if (t && !(coroutine && unit(r.getValues()[0].getType())))
+      if (x = as(r.getValues()[0], t, loc); !x) return fail("a return of another type than the function's");
+    if (!leave(0)) return false;
+    if (coroutine) return coroutineReturn(loc, x);
+    b.create<func::ReturnOp>(loc, x ? ValueRange{x} : ValueRange{});
+    return true;
   }
+
+  //===- the ops --------------------------------------------------------------===//
 
   bool lower(Operation &op) {
     Location loc = op.getLoc();
     if (auto c = dyn_cast<kir::ConstOp>(op)) {
       if (unit(c.getType())) return true;
       Type t = ty(c.getType());
-      if (!t) return fail("a constant of " + Twine(cast<kir::TypeType>(c.getType()).getName().getValue()));
+      if (!t) return fail("a constant of " + kotlinType(c.getType()));
       Attribute a = c.getValue();
       if (t == ptr()) {
         if (auto s = dyn_cast<StringAttr>(a)) { map.map(c.getResult(), stringConstant(loc, s.getValue())); return true; }
@@ -1204,10 +1268,16 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       return fail("a constant that is not a number or a Boolean");
     }
     if (auto c = dyn_cast<kir::CellOp>(op)) {
-      Type t = ty(c.getType());
-      if (!t || !v(c.getInit())) return fail("a cell of another type");
-      Value m = slot(t, loc);
-      store(m, v(c.getInit()), loc);
+      Type t = held(c.getResult());
+      Value init = t ? as(c.getInit(), t, loc) : Value();
+      if (!init) return fail("a cell of another type");
+      // one that a lambda or another function is given can outlive this frame
+      auto home = frameOf(&op);
+      bool shared = llvm::any_of(c.getResult().getUsers(), [&](Operation *u) {
+        return !isa<kir::CellGetOp, kir::CellSetOp>(u) || frameOf(u) != home;
+      });
+      Value m = shared ? call("malloc", ptr(), int64(8, loc), loc) : slot(t, loc);
+      store(m, init, loc);
       map.map(c.getResult(), m); return true;
     }
     if (auto g = dyn_cast<kir::CellGetOp>(op)) {
@@ -1217,133 +1287,123 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       map.map(g.getResult(), load(v(g.getCell()), t, loc)); return true;
     }
     if (auto s = dyn_cast<kir::CellSetOp>(op)) {
-      if (!v(s.getCell()) || !v(s.getValue())) return fail("a cell outside the core");
-      store(v(s.getCell()), v(s.getValue()), loc); return true;
+      Value x = v(s.getCell()) ? as(s.getValue(), held(s.getCell()), loc) : Value();
+      if (!x) return fail("a write of another type into a cell");
+      store(v(s.getCell()), x, loc); return true;
     }
     if (auto call = dyn_cast<kir::CallOp>(op)) return lowerCall(call);
-    if (auto r = dyn_cast<kir::ReturnOp>(op)) {
-      if (r.getTarget() || r.getValues().size() != 1) return fail("a return of no core value");
-      if (lambdaExit) { b.create<cf::BranchOp>(loc, lambdaExit); return true; }
-      if (coroutine) {
-        Value x = unit(r.getValues()[0].getType()) ? Value() : v(r.getValues()[0]);
-        if (!unit(r.getValues()[0].getType()) && !x) return fail("a return of no core value");
-        return coroutineReturn(loc, x);
-      }
-      if (unit(r.getValues()[0].getType())) { b.create<func::ReturnOp>(loc); return true; }
-      if (!v(r.getValues()[0])) return fail("a return of no core value");
-      b.create<func::ReturnOp>(loc, v(r.getValues()[0])); return true;
-    }
+    if (auto r = dyn_cast<kir::ReturnOp>(op)) return lowerReturn(r);
     if (auto g = dyn_cast<kir::GetStaticOp>(op)) {
       const StaticInfo *info = nullptr;
       if (!staticOf(loc, g.getField(), info)) return false;
-      Value addr = b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), staticSymbol(g.getField())));
-      map.map(g.getResult(), b.create<LLVM::LoadOp>(loc, info->type, addr));
+      map.map(g.getResult(), b.create<LLVM::LoadOp>(loc, info->type, staticAddress(g.getField(), loc)));
       return true;
     }
     if (auto s = dyn_cast<kir::SetStaticOp>(op)) {
       const StaticInfo *info = nullptr;
       if (!staticOf(loc, s.getField(), info)) return false;
-      Value x = v(s.getValue());
+      Value x = as(s.getValue(), info->type, loc);
       if (!x) return fail("a static write of a value outside the core");
-      Value addr = b.create<LLVM::AddressOfOp>(loc, ptr(), FlatSymbolRefAttr::get(b.getContext(), staticSymbol(s.getField())));
-      b.create<LLVM::StoreOp>(loc, x, addr);
+      b.create<LLVM::StoreOp>(loc, x, staticAddress(s.getField(), loc));
       return true;
     }
-    // an array of the elements: [class id 0x40000030][length][elements from byte 8, 8 bytes each]
     if (auto va = dyn_cast<kir::VarargOp>(op)) {
-      SmallVector<Value> els;
-      for (Value x : va.getElements()) { if (!v(x)) return fail("a vararg of a value outside the core"); els.push_back(v(x)); }
-      if (usedMalloc) *usedMalloc = true;
-      Value bytes = b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(8 + 8 * els.size()));
-      Value buf = b.create<func::CallOp>(loc, "malloc", TypeRange{ptr()}, ValueRange{bytes}).getResult(0);
-      Value id = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(0x40000030));
-      b.create<LLVM::StoreOp>(loc, id, buf);
-      Value len = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(int32_t(els.size())));
-      Value lp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), buf, ArrayRef<LLVM::GEPArg>{4});
-      b.create<LLVM::StoreOp>(loc, len, lp);
-      for (auto [i, x] : llvm::enumerate(els)) {
-        Value at = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), buf, ArrayRef<LLVM::GEPArg>{8 + 8 * int(i)});
-        b.create<LLVM::StoreOp>(loc, x, at);
+      StringRef array = kotlinType(va.getResult());
+      Type element = elementOf(array);
+      if (!element) return fail("a vararg of " + array);
+      Value buf = call("__kir_new_array", ptr(), {int32(va.getElements().size(), loc), int32(runtimeId(array), loc)}, loc);
+      for (auto [i, e] : llvm::enumerate(va.getElements())) {
+        Value x = as(e, element, loc);
+        if (!x) return fail("a vararg of a value outside the core");
+        b.create<LLVM::StoreOp>(loc, x, LLVM::GEPOp::create(b, loc, ptr(), element, at(buf, 8, loc), ArrayRef<LLVM::GEPArg>{int32_t(i)}));
       }
       map.map(va.getResult(), buf);
       return true;
     }
     if (auto sc = dyn_cast<kir::StringConcatOp>(op)) {
-      if (sc.getParts().empty()) return fail("a string_concat of no parts");
-      Value first = v(sc.getParts()[0]);
-      if (!first) return fail("a string_concat of a value outside the core");
-      Value acc = asString(first, sc.getParts()[0], loc);
-      if (!acc) return fail("a string_concat of a type not made text yet");
-      for (Value part : llvm::drop_begin(sc.getParts())) {
-        Value y = v(part);
-        if (!y) return fail("a string_concat of a value outside the core");
-        Value text = asString(y, part, loc);
-        if (!text) return fail("a string_concat of a type not made text yet");
-        acc = b.create<func::CallOp>(loc, "__kir_str_concat", TypeRange{ptr()}, ValueRange{acc, text}).getResult(0);
+      Value acc;
+      for (Value part : sc.getParts()) {
+        Value text = unit(part.getType()) ? stringConstant(loc, "kotlin.Unit") : v(part) ? asString(v(part), kotlinType(part), loc) : Value();
+        if (!text) return fail("a string_concat of " + kotlinType(part));
+        checkException(loc);
+        acc = acc ? call("__kir_str_concat", ptr(), {acc, text}, loc) : text;
       }
+      if (!acc) return fail("a string_concat of no parts");
       map.map(sc.getResult(), acc);
       return true;
     }
     if (auto t = dyn_cast<kir::TypeOp>(op)) {
       Value x = v(t.getOperand());
-      if (!x) return fail("a type_op on a value outside the core");
-      StringRef kind = t.getKind();
-      if (kind == "IMPLICIT_CAST" || kind == "IMPLICIT_NOTNULL" || kind == "CAST") { map.map(t.getResult(), x); return true; }
+      StringRef kind = t.getKind(), type = t.getOperandType();
       if (kind == "IMPLICIT_COERCION_TO_UNIT") return true; // the value is discarded; Unit has no lowered value
-      if (kind == "INSTANCEOF" || kind == "NOT_INSTANCEOF") {
-        Value is = instanceof(x, t.getOperandType(), loc);
-        if (!is) return fail("an instanceof of a type the image does not name: " + t.getOperandType());
-        if (kind == "NOT_INSTANCEOF") {
-          Value yes = arith::ConstantOp::create(b, loc, b.getBoolAttr(true));
-          is = arith::XOrIOp::create(b, loc, is, yes);
-        }
+      if (!x) return fail("a type_op on a value outside the core");
+      if (kind == "INSTANCEOF" || kind == "NOT_INSTANCEOF" || kind == "SAFE_CAST") {
+        Value is = instanceof(coerce(x, ptr(), kotlinType(t.getOperand()), loc), type, loc);
+        if (!is) return fail("an instanceof of a type the image does not name: " + type);
+        if (kind == "SAFE_CAST") is = b.create<arith::SelectOp>(loc, is, x, nullPtr(loc));
+        if (kind == "NOT_INSTANCEOF") is = arith::XOrIOp::create(b, loc, is, arith::ConstantOp::create(b, loc, b.getBoolAttr(true)));
         map.map(t.getResult(), is);
         return true;
       }
-      return fail("a type_op " + kind);
+      if (kind != "IMPLICIT_CAST" && kind != "IMPLICIT_NOTNULL" && kind != "CAST") return fail("a type_op " + kind);
+      if (kind == "CAST" && x.getType() == ptr())
+        if (Value is = instanceof(x, type, loc)) { // a type the image does not name is not checked, as an erased one is not
+          if (type.ends_with('?')) is = arith::OrIOp::create(b, loc, is, isNull(x, loc));
+          guard(is, "java.lang.ClassCastException", [&] { return stringConstant(loc, ("not a " + type).str()); }, loc);
+        }
+      Value y = coerce(x, ty(t.getResult().getType()), kotlinType(t.getOperand()), loc);
+      if (!y) return fail("a " + kind + " to " + type);
+      map.map(t.getResult(), y);
+      return true;
     }
     if (auto g = dyn_cast<kir::GetFieldOp>(op)) {
       Value recv = v(g.getReceiver());
-      if (!recv) return fail("a field read on a value outside the core");
-      std::optional<int> off = fieldOffset(g.getField());
-      if (!off) return fail("a field of a class not in the module: " + g.getField());
-      Type t = ty(g.getResult().getType());
-      if (!t) return fail("a field of another type");
-      Value p = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), recv, ArrayRef<LLVM::GEPArg>{*off});
-      map.map(g.getResult(), b.create<LLVM::LoadOp>(loc, t, p)); return true;
+      const auto *f = field(g.getField());
+      if (!recv || !f) return fail("a field of a class not in the module: " + g.getField());
+      Value x = coerce(b.create<LLVM::LoadOp>(loc, f->second, at(recv, f->first, loc)), ty(g.getResult().getType()), "", loc);
+      if (!x) return fail("a field of another type: " + g.getField());
+      map.map(g.getResult(), x); return true;
     }
     if (auto s = dyn_cast<kir::SetFieldOp>(op)) {
-      Value recv = v(s.getReceiver()), x = v(s.getValue());
-      if (!recv || !x) return fail("a field write on a value outside the core");
-      std::optional<int> off = fieldOffset(s.getField());
-      if (!off) return fail("a field of a class not in the module: " + s.getField());
-      Value p = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), recv, ArrayRef<LLVM::GEPArg>{*off});
-      b.create<LLVM::StoreOp>(loc, x, p); return true;
+      Value recv = v(s.getReceiver());
+      const auto *f = field(s.getField());
+      if (!recv || !f) return fail("a field of a class not in the module: " + s.getField());
+      Value x = as(s.getValue(), f->second, loc);
+      if (!x) return fail("a write of another type into the field " + s.getField());
+      b.create<LLVM::StoreOp>(loc, x, at(recv, f->first, loc)); return true;
     }
     if (auto o = dyn_cast<kir::ObjectOp>(op)) {
       StringRef name = o.getName();
       // the empty context is the null pointer
-      if (name == "kotlin.coroutines.EmptyCoroutineContext") { map.map(o.getResult(), Value(b.create<LLVM::ZeroOp>(loc, ptr()))); return true; }
-      if (!classes || !classes->count(name)) return fail("an object of a class not in the module: " + name);
-      if (clinitGuards) if (auto g = clinitGuards->find(name); g != clinitGuards->end()) {
-        std::string full = (name + ".<clinit>()").str();
-        if (!callees || !callees->contains(full)) return fail("an object whose class initializer stays kir: " + name);
-        b.create<func::CallOp>(loc, g->second, TypeRange{}, ValueRange{});
+      if (name == "kotlin.coroutines.EmptyCoroutineContext") { map.map(o.getResult(), nullPtr(loc)); return true; }
+      if (!sh.classes.count(name)) return fail("an object of a class not in the module: " + name);
+      if (!sh.callees.contains((name + ".<init>()").str())) return fail("an object whose constructor stays kir: " + name);
+      if (auto g = sh.clinitGuards.find(name); g != sh.clinitGuards.end()) {
+        if (!sh.callees.contains((name + ".<clinit>()").str())) return fail("an object whose class initializer stays kir: " + name);
+        call(g->second, {}, {}, loc);
       }
-      objectsWanted->insert(name);
-      Value r = b.create<func::CallOp>(loc, "__kir_object_" + ident(name), TypeRange{ptr()}, ValueRange{}).getResult(0);
-      map.map(o.getResult(), r); return true;
+      sh.objects.insert(name);
+      map.map(o.getResult(), call("__kir_object_" + ident(name), ptr(), {}, loc)); return true;
     }
     if (auto lam = dyn_cast<kir::LambdaOp>(op)) {
-      if (isInlineBlock(lam)) return true; // lowered where it is called: a startCoroutine or suspendCoroutine block
+      if (isInlineBlock(lam) || isInlined(lam)) return true; // lowered where it is called
       return liftLambda(lam, loc);
     }
     if (auto th = dyn_cast<kir::ThrowOp>(op)) {
       Value x = v(th.getValue());
-      if (!x) return fail("a throw of a value outside the core");
+      StringRef name = baseName(kotlinType(th.getValue()));
+      if (!x || sh.classes.contains(name)) return fail("a throw of " + name);
       b.create<LLVM::StoreOp>(loc, x, exceptionGlobal(loc));
-      Block *target = exceptionTarget ? exceptionTarget : getExceptionExit(loc);
-      b.create<cf::BranchOp>(loc, target);
+      b.create<cf::BranchOp>(loc, thrown(loc));
+      return true;
+    }
+    if (isa<kir::BreakOp, kir::ContinueOp>(op)) {
+      auto depth = op.getAttrOfType<IntegerAttr>("depth");
+      size_t inside = depth ? depth.getInt() : 0; // the loops inside the one it is of
+      if (loops.size() <= inside) return fail("a jump of a loop around a lambda");
+      Loop l = loops[loops.size() - 1 - inside];
+      if (!leave(l.finallies)) return false;
+      b.create<cf::BranchOp>(loc, isa<kir::BreakOp>(op) ? l.after : l.condition);
       return true;
     }
     if (auto cp = dyn_cast<kir::CatchParamOp>(op)) {
@@ -1357,82 +1417,111 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     if (auto w = dyn_cast<kir::WhileOp>(op)) return lowerWhile(w);
     return fail("an op " + op.getName().getStringRef());
   }
-
-  /// A call: the comparisons and operators of primitives, Kotlin's coroutine context (the CCEK lookup), printing, the
-  /// constructors and functions of the module, and the primitive arithmetic, as the JVM computes it.  Integer
-  /// arithmetic wraps, a shift count is taken modulo the width (ishl masks it), and what the JVM traps or saturates
-  /// (integer division, a float to an integer) is refused.
-  /// A call of a coroutine (a top-level function or a member, the receiver first in `a`): the arguments, then this
-  /// coroutine's continuation and context; suspends here when it does, and gives the result slot after it resumes.
-  bool lowerCoroutineCall(kir::CallOp call, func::FuncOp callee, ArrayRef<Value> a, Location loc, Type rt) {
-    StringRef n = call.getCallee();
-    if (!coroutine || !coroHandle) return fail("a suspend call outside a coroutine: " + n);
-    bool unitResult = unit(call.getResult().getType());
-    FunctionType ct = callee.getFunctionType();
-    if (ct.getNumInputs() != a.size() + 2) return fail("a call of " + n + " with its defaults");
-    Value slot = entrySlot(ptr(), loc);
-    Value cont = b.create<func::CallOp>(loc, "__kir_cont_new", TypeRange{ptr()}, ValueRange{coroHandle, slot}).getResult(0);
-    SmallVector<Value> args(a.begin(), a.end());
-    if (!coerceArgs(args, ct.getInputs().drop_back(2), loc, n)) return false;
-    args.push_back(cont);
-    args.push_back(coroutineContext);
-    Value r = b.create<func::CallOp>(loc, callee, args).getResult(0);
-    checkException(loc);
-    Value sentinel = suspendedValue(loc);
-    Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, sentinel);
-    Block *goSuspend = new Block(), *sync = new Block(), *after = new Block();
-    fn.getBody().push_back(goSuspend); fn.getBody().push_back(sync); fn.getBody().push_back(after);
-    b.create<cf::CondBranchOp>(loc, isSuspended, goSuspend, ValueRange{}, sync, ValueRange{});
-    b.setInsertionPointToEnd(sync);
-    b.create<LLVM::StoreOp>(loc, r, slot);
-    b.create<cf::BranchOp>(loc, after);
-    b.setInsertionPointToEnd(goSuspend);
-    suspendHere(loc, after, cont);
-    b.setInsertionPointToEnd(after);
-    Value value = b.create<LLVM::LoadOp>(loc, ptr(), slot);
-    if (!unitResult && !mapResult(call, value, rt, loc)) return false;
-    return true;
+  /// A `for`'s calls of its iterator over an Int progression or an array; false in `done` for any other's.
+  bool lowerFor(kir::CallOp call, bool &done) {
+    auto said = call->getAttrOfType<StringAttr>("origin");
+    StringRef origin = said ? said.getValue() : "";
+    Location loc = call.getLoc();
+    Type i32 = b.getI32Type();
+    if (!origin.starts_with("FOR_LOOP_") || call.getArgs().size() != 1) return true;
+    Value of = call.getArgs()[0];
+    if (origin == "FOR_LOOP_ITERATOR") {
+      Value x = v(of);
+      StringRef type = baseName(kotlinType(of));
+      if (!x) return fail("a for over a value outside the core");
+      Counter c;
+      c.next = slot(i32, loc);
+      if (elementOf(type)) {
+        c.array = x;
+        c.last = this->call("__kir_len", i32, x, loc);
+        store(c.next, int32(0, loc), loc);
+      } else if (type == "kotlin.ranges.IntRange" || type == "kotlin.ranges.IntProgression") {
+        Value first = this->call("__kir_first", i32, x, loc);
+        c.last = this->call("__kir_last", i32, x, loc);
+        c.step = this->call("__kir_step_of", i32, x, loc);
+        c.more = slot(b.getI1Type(), loc);
+        store(c.next, first, loc);
+        auto compare = [&](arith::CmpIPredicate p, Value l, Value r) -> Value { return arith::CmpIOp::create(b, loc, p, l, r); };
+        store(c.more, arith::SelectOp::create(b, loc, compare(arith::CmpIPredicate::sgt, c.step, int32(0, loc)), compare(arith::CmpIPredicate::sle, first, c.last),
+                                              compare(arith::CmpIPredicate::sge, first, c.last)), loc);
+        // a range that the runtime made for the loop alone has given all it holds
+        if (auto made = of.getDefiningOp<kir::CallOp>(); made && of.hasOneUse() && sh.library.contains(made.getCallee())) this->call("free", {}, x, loc);
+      } else return true;
+      counters[call.getResult()] = c;
+      return done = true;
+    }
+    auto it = counters.find(of);
+    if (it == counters.end()) return true;
+    Counter c = it->second;
+    done = true;
+    if (origin == "FOR_LOOP_HAS_NEXT") {
+      Value more = c.array ? Value(arith::CmpIOp::create(b, loc, arith::CmpIPredicate::slt, load(c.next, i32, loc), c.last)) : load(c.more, b.getI1Type(), loc);
+      map.map(call.getResult(), more);
+      return true;
+    }
+    Value x = load(c.next, i32, loc);
+    if (c.array) {
+      Type element = elementOf(kotlinType(call.getArgs()[0].getDefiningOp<kir::CallOp>().getArgs()[0]));
+      store(c.next, arith::AddIOp::create(b, loc, x, int32(1, loc)), loc);
+      Value p = LLVM::GEPOp::create(b, loc, ptr(), element, at(c.array, 8, loc), ArrayRef<LLVM::GEPArg>{x});
+      return mapResult(call, b.create<LLVM::LoadOp>(loc, element, p), "", loc);
+    }
+    // the last is not stepped past, so no counter overflows
+    Value on = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, x, c.last);
+    store(c.next, arith::SelectOp::create(b, loc, on, arith::AddIOp::create(b, loc, x, c.step), x), loc);
+    store(c.more, on, loc);
+    return mapResult(call, x, "", loc);
   }
 
+  /// A call: what Kotlin's compiler does itself (the comparisons and operators of primitives, as the JVM computes them; a
+  /// String made of parts; an array's elements), the coroutine machinery and the CCEK lookup, the constructors, members and
+  /// functions of the module, a lambda by its entry, and the runtime's functions by their Kotlin names.  Integer arithmetic
+  /// wraps, a shift count is taken modulo the width (ishl masks it), and a float to an integer is refused.
   bool lowerCall(kir::CallOp call) {
     Location loc = call.getLoc();
     StringRef n = call.getCallee();
     auto head = n.substr(0, n.find('('));
+    bool done = false;
+    if (!lowerFor(call, done)) return false;
+    if (done) return true;
+    if (auto lam = inlined(call)) return lowerInlined(call, lam);
     // kotlin.coroutines.startCoroutine(block, completion): the block is a lambda.  One that may suspend is lifted to a
     // coroutine of its own; one that does not suspends nowhere, so its body is lowered in place.
     if (head == "kotlin.coroutines.startCoroutine" && call.getArgs().size() == 2) {
-      Operation *def = call.getArgs()[0].getDefiningOp();
-      auto lam = def ? dyn_cast<kir::LambdaOp>(def) : kir::LambdaOp();
+      auto lam = call.getArgs()[0].getDefiningOp<kir::LambdaOp>();
       if (!lam) return fail("a startCoroutine of a block that is not a lambda");
       if (lam.getBody().front().getNumArguments() != 0) return fail("a startCoroutine block with parameters");
-      if (maySuspendIn(lam, coroutines, /*lambdas=*/true)) return liftSuspendBlock(loc, call, lam);
+      if (maySuspendIn(lam, sh.coroutines, /*lambdas=*/true)) return liftSuspendBlock(loc, call, lam);
       Value completionObj = v(call.getArgs()[1]);
       if (!completionObj) return fail("a startCoroutine with an unlowered completion");
       std::string resumeWith = resumeWithOf(call.getArgs()[1]);
       if (resumeWith.empty()) return fail("no resumeWith for the startCoroutine completion");
-      Block *after = new Block();
-      Block *saved = lambdaExit;
-      lambdaExit = after;
-      Value yielded;
-      bool ok = region(lam.getBody(), yielded);
-      lambdaExit = saved;
-      if (!ok) return false;
+      Block *after = block();
+      if (!inlineBody(lam, after)) return false;
       if (!ended()) b.create<cf::BranchOp>(loc, after);
-      fn.getBody().push_back(after);
       b.setInsertionPointToEnd(after);
-      b.create<func::CallOp>(loc, callees->find(resumeWith)->second, ValueRange{completionObj, nullPtr(loc)});
+      b.create<func::CallOp>(loc, sh.callees.find(resumeWith)->second.fn, ValueRange{completionObj, nullPtr(loc)});
       return true;
     }
     // kotlin.coroutines.suspendCoroutine(block): the continuation of this suspension point, to the block
     if (n.starts_with("kotlin.coroutines.suspendCoroutine(") && call.getArgs().size() == 1)
       return lowerSuspendCoroutine(call);
     SmallVector<Value> a;
-    for (Value x : call.getArgs()) { if (!v(x)) return fail("a call of " + call.getCallee() + " on a value outside the core"); a.push_back(v(x)); }
+    SmallVector<StringRef> kts;
+    for (Value x : call.getArgs()) {
+      Value given = unit(x.getType()) ? unitObject(loc) : v(x);
+      if (!given) return fail("a call of " + n + " on a value outside the core");
+      a.push_back(given);
+      kts.push_back(kotlinType(x));
+    }
     Type rt = ty(call.getResult().getType());
     Value r;
-    // the comparisons kotlin.internal.ir names, on two values of one type
-    if (head.starts_with("kotlin.internal.ir.") && a.size() == 2 && a[0].getType() == a[1].getType()) {
+    auto give = [&](Value x) { map.map(call.getResult(), x); return true; };
+    // the comparisons kotlin.internal.ir names, on two values of one type; == of a primitive and a reference is of two boxes
+    if (head.starts_with("kotlin.internal.ir.") && a.size() == 2) {
       StringRef op = head.drop_front(strlen("kotlin.internal.ir."));
+      if (a[0].getType() != a[1].getType())
+        for (unsigned i : {0, 1}) if (!(a[i] = coerce(a[i], ptr(), kts[i], loc))) return fail("a call of " + n);
       Type t = a[0].getType();
       if (isa<FloatType>(t)) {
         auto p = llvm::StringSwitch<std::optional<arith::CmpFPredicate>>(op)
@@ -1446,462 +1535,142 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
             .Case("lessOrEqual", u ? arith::CmpIPredicate::ule : arith::CmpIPredicate::sle).Case("greaterOrEqual", u ? arith::CmpIPredicate::uge : arith::CmpIPredicate::sge)
             .Case("EQEQ", arith::CmpIPredicate::eq).Case("EQEQEQ", arith::CmpIPredicate::eq).Default(std::nullopt);
         if (p) r = b.create<arith::CmpIOp>(loc, *p, a[0], a[1]);
-      } else if (isa<LLVM::LLVMPointerType>(t)) {
+      } else if (t == ptr()) {
         // Kotlin's == on references: identity, Strings by bytes, boxes by value, and equals(kotlin.Any?) where a class
         // of the module lowers it; === is identity only
-        if (op == "EQEQEQ")
-          r = b.create<func::CallOp>(loc, "__kir_eq", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0);
-        else if (op == "EQEQ")
-          r = equalsCall(a[0], a[1], call.getArgs()[0], loc);
+        if (op == "EQEQEQ") r = this->call("__kir_eq", b.getI1Type(), a, loc);
+        else if (op == "EQEQ") { r = equalsCall(a[0], a[1], kts[0], loc); checkException(loc); }
       }
-      if (!r) return fail("a call of " + n);
-      map.map(call.getResult(), r); return true;
+      return r ? give(r) : fail("a call of " + n);
     }
     // the context of this coroutine
-    if (n == "kotlinx.coroutines.currentCoroutineContext()" && a.empty()) {
-      if (!coroutine || !coroutineContext) return fail("currentCoroutineContext outside a coroutine");
-      map.map(call.getResult(), coroutineContext);
-      return true;
-    }
-    // Kotlin's coroutine context: the Element found by its Key, and the context made of elements.  The runtime is
-    // lowered/kir/CcekRuntime.mlir; its functions are called by name.
+    if (n == "kotlinx.coroutines.currentCoroutineContext()" && a.empty())
+      return coroutine && coroutineContext ? give(coroutineContext) : fail("currentCoroutineContext outside a coroutine");
+    // Kotlin's coroutine context: the Element found by its Key, and the context made of elements
     if (head == "kotlin.coroutines.AbstractCoroutineContextElement.<init>" && a.size() == 2 && a[0].getType() == ptr()) {
-      Value kp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), a[0], ArrayRef<LLVM::GEPArg>{8});
-      b.create<LLVM::StoreOp>(loc, a[1], kp);
+      b.create<LLVM::StoreOp>(loc, a[1], at(a[0], 8, loc));
       return true;
     }
-    if (a.size() == 2 && n.starts_with("kotlin.coroutines.") && head.ends_with(".get") && n.contains("CoroutineContext.Key<")) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_ctx_get", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0));
-      return true;
-    }
-    if (a.size() == 2 && n.starts_with("kotlin.coroutines.") && head.ends_with(".plus") && n.contains("(kotlin.coroutines.CoroutineContext)")) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_ctx_plus", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0));
-      return true;
-    }
-    if (a.size() == 2 && n.starts_with("kotlin.coroutines.") && head.ends_with(".minusKey")) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_ctx_minus", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0));
-      return true;
-    }
+    if (a.size() == 2 && n.starts_with("kotlin.coroutines.") && head.ends_with(".get") && n.contains("CoroutineContext.Key<"))
+      return give(this->call("__kir_ctx_get", ptr(), a, loc));
+    if (a.size() == 2 && n.starts_with("kotlin.coroutines.") && head.ends_with(".plus") && n.contains("(kotlin.coroutines.CoroutineContext)"))
+      return give(this->call("__kir_ctx_plus", ptr(), a, loc));
+    if (a.size() == 2 && n.starts_with("kotlin.coroutines.") && head.ends_with(".minusKey"))
+      return give(this->call("__kir_ctx_minus", ptr(), a, loc));
     if (a.size() == 2 && n.starts_with("kotlin.coroutines.resume(")) {
-      Value x = coerce(a[1], ptr(), loc);
+      Value x = coerce(a[1], ptr(), kts[1], loc);
       if (!x) return fail("a resume of a type not lowered: " + n);
-      b.create<func::CallOp>(loc, "__kir_cont_resume", TypeRange{}, ValueRange{a[0], x});
+      this->call("__kir_cont_resume", {}, {a[0], x}, loc);
       return true;
     }
     // `x!!`: the null check, and the value
-    if (head == "kotlin.internal.ir.CHECK_NOT_NULL" && a.size() == 1 && a[0].getType() == ptr()) {
-      Value null = nullPtr(loc);
-      Value notNull = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, a[0], null);
-      b.create<cf::AssertOp>(loc, notNull, "java.lang.NullPointerException");
-      map.map(call.getResult(), a[0]);
-      return true;
+    if (head == "kotlin.internal.ir.CHECK_NOT_NULL" && a.size() == 1) {
+      if (a[0].getType() == ptr())
+        guard(LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ne, a[0], nullPtr(loc)), "java.lang.NullPointerException", [&] { return nullPtr(loc); }, loc);
+      return mapResult(call, a[0], kts[0], loc);
     }
-    // printing: the runtime's, by the argument's type
-    if (a.size() == 1 && n.starts_with("kotlin.io.println(")) {
-      if (a[0].getType() == ptr()) {
-        Value text = asString(a[0], call.getArgs()[0], loc);
-        if (!text) return fail("a call of " + n);
-        b.create<func::CallOp>(loc, "__kir_print_any", TypeRange{}, ValueRange{text});
-      }
-      else if (a[0].getType().isInteger(1)) {
-        Value text = b.create<func::CallOp>(loc, "__kir_bool_to_str", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0);
-        b.create<func::CallOp>(loc, "__kir_print_any", TypeRange{}, ValueRange{text});
-      }
-      else if (a[0].getType().isInteger(32)) b.create<func::CallOp>(loc, "__kir_print_int", TypeRange{}, ValueRange{a[0]});
-      else if (a[0].getType().isInteger(64)) b.create<func::CallOp>(loc, "__kir_print_long", TypeRange{}, ValueRange{a[0]});
-      else return fail("a call of " + n);
-      return true;
-    }
-    // String operations: + as concatenation, length, isNotBlank
-    if (head == "kotlin.String.plus" && a.size() == 2 && a[0].getType() == ptr()) {
-      Value text = asString(a[1], call.getArgs()[1], loc);
-      if (!text) return fail("a String plus a type not made text yet: " + n);
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_concat", TypeRange{ptr()}, ValueRange{a[0], text}).getResult(0));
-      return true;
-    }
-    if (head == "kotlin.String.<get-length>" && a.size() == 1 && a[0].getType() == ptr()) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_len", TypeRange{b.getI32Type()}, ValueRange{a[0]}).getResult(0));
-      return true;
-    }
-    if (head == "kotlin.text.isNotBlank" && a.size() == 1 && a[0].getType() == ptr()) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_not_blank", TypeRange{b.getI1Type()}, ValueRange{a[0]}).getResult(0));
-      return true;
-    }
-    // String operations: hashCode, isEmpty/isNotEmpty, startsWith, endsWith, contains, indexOf, substring, get, trim
-    if (head == "kotlin.String.hashCode" && a.size() == 1 && a[0].getType() == ptr()) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_hash", TypeRange{b.getI32Type()}, ValueRange{a[0]}).getResult(0));
-      return true;
-    }
-    if (head == "kotlin.Int.hashCode" && a.size() == 1 && a[0].getType().isInteger(32)) { map.map(call.getResult(), a[0]); return true; }
-    if (head == "kotlin.Long.hashCode" && a.size() == 1 && a[0].getType().isInteger(64)) {
-      Value hi = b.create<arith::ShRUIOp>(loc, a[0], b.create<arith::ConstantOp>(loc, b.getI64IntegerAttr(32)));
-      Value x = b.create<arith::XOrIOp>(loc, a[0], hi);
-      map.map(call.getResult(), Value(b.create<arith::TruncIOp>(loc, b.getI32Type(), x)));
-      return true;
-    }
-    if (head == "kotlin.Enum.hashCode" && a.size() == 1 && a[0].getType() == ptr()) {
-      Value p = b.create<LLVM::PtrToIntOp>(loc, b.getI64Type(), a[0]);
-      map.map(call.getResult(), Value(b.create<arith::TruncIOp>(loc, b.getI32Type(), p)));
-      return true;
-    }
-    if (head == "kotlin.text.isEmpty" && a.size() == 1 && a[0].getType() == ptr()) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_is_empty", TypeRange{b.getI1Type()}, ValueRange{a[0]}).getResult(0));
-      return true;
-    }
-    if (head == "kotlin.text.isNotEmpty" && a.size() == 1 && a[0].getType() == ptr()) {
-      Value e = b.create<func::CallOp>(loc, "__kir_str_is_empty", TypeRange{b.getI1Type()}, ValueRange{a[0]}).getResult(0);
-      map.map(call.getResult(), Value(b.create<arith::XOrIOp>(loc, e, b.create<arith::ConstantOp>(loc, b.getBoolAttr(true)))));
-      return true;
-    }
-    auto isFalseConst = [](Value x) {
-      auto c = x.getDefiningOp<arith::ConstantOp>();
-      return c && isa<BoolAttr>(c.getValue()) && !cast<BoolAttr>(c.getValue()).getValue();
-    };
-    if ((head == "kotlin.text.startsWith" || head == "kotlin.text.startsWith$default") && a.size() >= 2 && a[0].getType() == ptr() && a[1].getType() == ptr()) {
-      if (a.size() > 2 && !isFalseConst(a[2])) return fail("startsWith with ignoreCase not lowered: " + n);
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_starts_with", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0));
-      return true;
-    }
-    if ((head == "kotlin.text.endsWith" || head == "kotlin.text.endsWith$default") && a.size() >= 2 && a[0].getType() == ptr() && a[1].getType() == ptr()) {
-      if (a.size() > 2 && !isFalseConst(a[2])) return fail("endsWith with ignoreCase not lowered: " + n);
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_ends_with", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0));
-      return true;
-    }
-    if ((head == "kotlin.text.contains" || head == "kotlin.text.contains$default") && a.size() >= 2 && a[0].getType() == ptr() && a[1].getType() == ptr()) {
-      if (a.size() > 2 && !isFalseConst(a[2])) return fail("contains with ignoreCase not lowered: " + n);
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_contains", TypeRange{b.getI1Type()}, ValueRange{a[0], a[1]}).getResult(0));
-      return true;
-    }
-    if ((head == "kotlin.text.indexOf" || head == "kotlin.text.indexOf$default") && a.size() >= 2 && a[0].getType() == ptr() && a[1].getType() == ptr()) {
-      Value start;
-      if (head == "kotlin.text.indexOf$default") {
-        if (a.size() < 6 || !a[2].getType().isInteger(32) || !isFalseConst(a[3])) return fail("indexOf of another shape: " + n);
-        start = a[2];
-      } else if (a.size() == 2) start = b.create<arith::ConstantOp>(loc, b.getI32IntegerAttr(0));
-      else if (a.size() == 3 && a[2].getType().isInteger(32)) start = a[2];
-      else return fail("indexOf of another shape: " + n);
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_index_of", TypeRange{b.getI32Type()}, ValueRange{a[0], a[1], start}).getResult(0));
-      return true;
-    }
-    if (head == "kotlin.text.substring" && a.size() >= 2 && a.size() <= 3 && a[0].getType() == ptr() && a[1].getType().isInteger(32)) {
-      Value to = a.size() == 3 ? a[2] : b.create<func::CallOp>(loc, "__kir_str_len", TypeRange{b.getI32Type()}, ValueRange{a[0]}).getResult(0);
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_substring", TypeRange{ptr()}, ValueRange{a[0], a[1], to}).getResult(0));
-      return true;
-    }
-    if (head == "kotlin.String.get" && a.size() == 2 && a[0].getType() == ptr() && a[1].getType().isInteger(32)) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_char_at", TypeRange{b.getI16Type()}, ValueRange{a[0], a[1]}).getResult(0));
-      return true;
-    }
-    if (head == "kotlin.text.trim" && a.size() == 1 && a[0].getType() == ptr()) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_str_trim", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
-      return true;
-    }
-    // Kotlin's inline scopes and guards: let, also, apply, run, with, takeIf, takeUnless, requireNotNull,
-    // checkNotNull, error.  Each lambda argument is lowered to a closure before the call; the call here is direct.
-    if ((head == "kotlin.let" || head == "kotlin.also" || head == "kotlin.apply" || head == "kotlin.run" || head == "kotlin.with" ||
-         head == "kotlin.takeIf" || head == "kotlin.takeUnless") && (a.size() == 1 || a.size() == 2) && a.back().getType() == ptr()) {
-      func::FuncOp target = lambdaOf(call.getArgs().back());
-      if (!target) return fail("no lambda for " + n);
-      bool noArg = a.size() == 1;
-      Value result;
-      if (noArg) result = b.create<func::CallOp>(loc, target, ValueRange{a[0]}).getResult(0);
-      else result = b.create<func::CallOp>(loc, target, ValueRange{a[1], a[0]}).getResult(0);
+    // what is made text: printed, given to toString(), joined to a String or appended to a StringBuilder
+    bool print = a.size() == 1 && (head == "kotlin.io.println" || head == "kotlin.io.print");
+    bool plus = head == "kotlin.String.plus" && a.size() == 2, append = head == "java.lang.StringBuilder.append" && a.size() == 2;
+    if (print || plus || append || (a.size() == 1 && head.ends_with(".toString") && !kts[0].ends_with('?') && !n.starts_with("java."))) {
+      Value text = asString(a.back(), kts.back(), loc);
+      if (!text) return fail("a call of " + n);
       checkException(loc);
-      if (head == "kotlin.also" || head == "kotlin.apply" || head == "kotlin.with") {
-        Value mapped = coerce(a[0], rt, loc);
-        if (!mapped) return fail("a call of " + n + " on another type");
-        map.map(call.getResult(), mapped);
-      } else if (head == "kotlin.takeIf" || head == "kotlin.takeUnless") {
-        if (rt != ptr()) return fail("takeIf of a non-reference result: " + n);
-        Value pred = result;
-        if (head == "kotlin.takeUnless")
-          pred = b.create<arith::XOrIOp>(loc, pred, b.create<arith::ConstantOp>(loc, b.getBoolAttr(true)));
-        Value boxed = coerce(a[0], ptr(), loc);
-        if (!boxed) return fail("a call of " + n + " on another type");
-        Block *yes = new Block(), *no = new Block(), *join = new Block();
-        fn.getBody().push_back(yes); fn.getBody().push_back(no); fn.getBody().push_back(join);
-        join->addArgument(ptr(), loc);
-        b.create<cf::CondBranchOp>(loc, pred, yes, ValueRange{}, no, ValueRange{});
-        b.setInsertionPointToEnd(yes);
-        b.create<cf::BranchOp>(loc, join, ValueRange{boxed});
-        b.setInsertionPointToEnd(no);
-        b.create<cf::BranchOp>(loc, join, ValueRange{nullPtr(loc)});
-        b.setInsertionPointToEnd(join);
-        map.map(call.getResult(), join->getArgument(0));
-      } else {
-        if (!mapResult(call, result, rt, loc)) return false;
-      }
-      return true;
-    }
-    if ((head == "kotlin.requireNotNull" || head == "kotlin.checkNotNull") && (a.size() == 1 || a.size() == 2) && a[0].getType() == ptr()) {
-      bool isRequire = head == "kotlin.requireNotNull";
-      StringRef className = isRequire ? "java.lang.IllegalArgumentException" : "java.lang.IllegalStateException";
-      Value notNull = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::ne, a[0], nullPtr(loc));
-      Block *ok = new Block(), *isNull = new Block();
-      fn.getBody().push_back(ok); fn.getBody().push_back(isNull);
-      b.create<cf::CondBranchOp>(loc, notNull, ok, ValueRange{}, isNull, ValueRange{});
-      b.setInsertionPointToEnd(isNull);
-      Value message;
-      if (a.size() == 2) {
-        func::FuncOp target = lambdaOf(call.getArgs()[1]);
-        if (!target) return fail("no lambda for " + n);
-        Value raw = b.create<func::CallOp>(loc, target, ValueRange{a[1]}).getResult(0);
-        message = b.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{raw}).getResult(0);
-      } else message = stringConstant(loc, "Required value was null.");
-      Value nameStr = stringConstant(loc, className);
-      Value obj = b.create<func::CallOp>(loc, "__kir_make_exception", TypeRange{ptr()}, ValueRange{nameStr, message}).getResult(0);
-      b.create<LLVM::StoreOp>(loc, obj, exceptionGlobal(loc));
-      b.create<cf::BranchOp>(loc, exceptionTarget ? exceptionTarget : getExceptionExit(loc));
-      b.setInsertionPointToEnd(ok);
-      if (!mapResult(call, a[0], rt, loc)) return false;
-      return true;
-    }
-    if (head == "kotlin.error" && a.size() == 1 && a[0].getType() == ptr()) {
-      Value nameStr = stringConstant(loc, "java.lang.IllegalStateException");
-      Value obj = b.create<func::CallOp>(loc, "__kir_make_exception", TypeRange{ptr()}, ValueRange{nameStr, a[0]}).getResult(0);
-      b.create<LLVM::StoreOp>(loc, obj, exceptionGlobal(loc));
-      b.create<cf::BranchOp>(loc, exceptionTarget ? exceptionTarget : getExceptionExit(loc));
-      return true;
-    }
-    // StringBuilder: [i32 class id 0x40000040][i32 length at 4][i32 capacity at 8][4 bytes][ptr data at 16]
-    if (head == "java.lang.StringBuilder.<init>") {
-      if (a.empty() || (a.size() == 1 && a[0].getType().isInteger(32))) {
-        map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_sb_new", TypeRange{ptr()}, ValueRange{}).getResult(0));
+      if (print) {
+        this->call(head.ends_with("ln") ? "__kir_print_any" : "__kir_put_chars", {}, text, loc);
         return true;
       }
-      if (a.size() == 1 && a[0].getType() == ptr()) {
-        Value sb = b.create<func::CallOp>(loc, "__kir_sb_new", TypeRange{ptr()}, ValueRange{}).getResult(0);
-        Value text = asString(a[0], call.getArgs()[0], loc);
-        if (!text) return fail("StringBuilder of a type not made text yet: " + n);
-        map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_sb_append_str", TypeRange{ptr()}, ValueRange{sb, text}).getResult(0));
+      return give(plus ? this->call("__kir_str_concat", ptr(), {a[0], text}, loc) : append ? this->call("__kir_sb_append", ptr(), {a[0], text}, loc) : text);
+    }
+    // arrays: made empty, by a lambda or of a vararg, read and written
+    if (head.ends_with("Array.<init>") && runtimeId(head.drop_back(strlen(".<init>"))) && a.size() <= 2 && a[0].getType().isInteger(32)) {
+      a.push_back(int32(runtimeId(head.drop_back(strlen(".<init>"))), loc));
+      r = this->call(a.size() == 2 ? "__kir_new_array" : "__kir_array_init", ptr(), a, loc);
+      checkException(loc);
+      return give(r);
+    }
+    if (n.starts_with("kotlin.") && a.size() == 1 && elementOf(kts[0]) && (head == "kotlin.arrayOf" || head.ends_with("ArrayOf"))) return give(a[0]);
+    if (Type element = a.size() >= 2 && a[1].getType().isInteger(32) ? elementOf(kts[0]) : Type()) {
+      if (a.size() == 2 && head.ends_with("Array.get")) return mapResult(call, b.create<LLVM::LoadOp>(loc, element, elementAt(a[0], a[1], element, loc)), "", loc);
+      if (a.size() == 3 && head.ends_with("Array.set")) {
+        Value x = coerce(a[2], element, kts[2], loc);
+        if (!x) return fail("a store of another type into an array: " + n);
+        b.create<LLVM::StoreOp>(loc, x, elementAt(a[0], a[1], element, loc));
         return true;
       }
-      return fail("StringBuilder of another shape: " + n);
-    }
-    if (head == "java.lang.StringBuilder.append" && a.size() == 2 && a[0].getType() == ptr()) {
-      Type t = a[1].getType();
-      Value res;
-      if (t == ptr()) {
-        Value text = asString(a[1], call.getArgs()[1], loc);
-        if (!text) return fail("StringBuilder.append of a type not made text yet: " + n);
-        res = b.create<func::CallOp>(loc, "__kir_sb_append_str", TypeRange{ptr()}, ValueRange{a[0], text}).getResult(0);
-      } else if (t.isInteger(32)) res = b.create<func::CallOp>(loc, "__kir_sb_append_int", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0);
-      else if (t.isInteger(64)) res = b.create<func::CallOp>(loc, "__kir_sb_append_long", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0);
-      else if (t.isInteger(1)) res = b.create<func::CallOp>(loc, "__kir_sb_append_bool", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0);
-      else if (t.isInteger(16)) res = b.create<func::CallOp>(loc, "__kir_sb_append_char", TypeRange{ptr()}, ValueRange{a[0], a[1]}).getResult(0);
-      else return fail("StringBuilder.append of another type: " + n);
-      map.map(call.getResult(), res);
-      return true;
-    }
-    if (head == "java.lang.StringBuilder.toString" && a.size() == 1 && a[0].getType() == ptr()) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_sb_to_string", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
-      return true;
-    }
-    if (head == "java.lang.StringBuilder.<get-length>" && a.size() == 1 && a[0].getType() == ptr()) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_sb_length", TypeRange{b.getI32Type()}, ValueRange{a[0]}).getResult(0));
-      return true;
-    }
-    // Arrays: [i32 class id 0x40000030][i32 length at 4][elements from byte 8, 8 bytes each]
-    if (head.starts_with("kotlin.") && head.ends_with("Array.<init>") && a.size() == 1 && a[0].getType().isInteger(32)) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_new_array", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
-      return true;
-    }
-    if ((head == "kotlin.intArrayOf" || head == "kotlin.longArrayOf" || head == "kotlin.byteArrayOf" || head == "kotlin.shortArrayOf" ||
-         head == "kotlin.charArrayOf" || head == "kotlin.booleanArrayOf" || head == "kotlin.floatArrayOf" || head == "kotlin.doubleArrayOf" ||
-         head == "kotlin.arrayOf") && a.size() == 1) {
-      map.map(call.getResult(), a[0]);
-      return true;
-    }
-    if (head.starts_with("kotlin.") && head.ends_with("Array.<get-size>") && a.size() == 1 && a[0].getType() == ptr()) {
-      Value lp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), a[0], ArrayRef<LLVM::GEPArg>{4});
-      map.map(call.getResult(), Value(b.create<LLVM::LoadOp>(loc, b.getI32Type(), lp)));
-      return true;
-    }
-    if (head.starts_with("kotlin.") && head.ends_with("Array.get") && a.size() == 2 && a[0].getType() == ptr() && a[1].getType().isInteger(32)) {
-      Type elem = arrayElementType(kotlinTypeName(call.getArgs()[0]));
-      if (!elem) return fail("an array of another element type: " + n);
-      Value at = arrayElementAddress(a[0], a[1], loc);
-      map.map(call.getResult(), Value(b.create<LLVM::LoadOp>(loc, elem, at)));
-      return true;
-    }
-    if (head.starts_with("kotlin.") && head.ends_with("Array.set") && a.size() == 3 && a[0].getType() == ptr() && a[1].getType().isInteger(32)) {
-      Type elem = arrayElementType(kotlinTypeName(call.getArgs()[0]));
-      if (!elem) return fail("an array of another element type: " + n);
-      Value value = coerce(a[2], elem, loc);
-      if (!value) return fail("a store into an array of another type: " + n);
-      Value at = arrayElementAddress(a[0], a[1], loc);
-      b.create<LLVM::StoreOp>(loc, value, at);
-      return true;
-    }
-    if (head.starts_with("kotlin.") && head.ends_with("Array.clone") && a.size() == 1 && a[0].getType() == ptr()) {
-      map.map(call.getResult(), b.create<func::CallOp>(loc, "__kir_array_clone", TypeRange{ptr()}, ValueRange{a[0]}).getResult(0));
-      return true;
     }
     if (n == "kotlin.Any.<init>()") return true;
-    // an enum's base constructor: its name at byte 8 (where an Element keeps its Key)
-    if (head == "kotlin.Enum.<init>" && a.size() == 3 && a[0].getType() == ptr()) {
-      Value np = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), a[0], ArrayRef<LLVM::GEPArg>{8});
-      b.create<LLVM::StoreOp>(loc, a[1], np);
-      return true;
+    // an enum's entries are its values (the list's members are not lowered), and one of them by its name
+    if (head == "kotlin.enums.enumEntries" && a.size() == 1) return give(a[0]);
+    if (n == "kotlin.enumValueOf(kotlin.String)" && a.size() == 1) {
+      StringRef e = kotlinType(call.getResult());
+      auto values = sh.callees.find((e + ".values()").str());
+      if (values == sh.callees.end()) return fail("an enum of no lowered values(): " + e);
+      Value all = this->call(values->second.fn.getSymName(), ptr(), {}, loc);
+      r = this->call("__kir_enum_value_of", ptr(), {all, a[0], stringConstant(loc, (e + ".").str())}, loc);
+      checkException(loc);
+      return give(r);
     }
-    // enumEntries(array): the array itself (values() and entries() are not lowered yet)
-    if (head == "kotlin.enums.enumEntries" && a.size() == 1) {
-      map.map(call.getResult(), a[0]);
-      return true;
-    }
-    // an exception being made: java.lang.IllegalArgumentException("...") and its like
-    if (head.ends_with(".<init>") && (head.starts_with("java.lang.") || head.starts_with("kotlin.")) &&
-        (head.contains("Exception") || head.contains("Error"))) {
-      StringRef className = head.drop_back(strlen(".<init>"));
-      Value message = a.empty() ? nullPtr(loc) : (a.size() == 1 && a[0].getType() == ptr() ? a[0] : Value());
-      if (!message) return fail("an exception of another shape: " + n);
-      Value nameStr = stringConstant(loc, className);
-      Value obj = b.create<func::CallOp>(loc, "__kir_make_exception", TypeRange{ptr()}, ValueRange{nameStr, message}).getResult(0);
-      map.map(call.getResult(), obj);
-      return true;
-    }
-    // Throwable.message: the message at byte 16
-    if (head.ends_with(".<get-message>") && (head.starts_with("java.lang.") || head.starts_with("kotlin.")) && a.size() == 1 && a[0].getType() == ptr()) {
-      Value mp = b.create<LLVM::GEPOp>(loc, ptr(), b.getI8Type(), a[0], ArrayRef<LLVM::GEPArg>{16});
-      map.map(call.getResult(), b.create<LLVM::LoadOp>(loc, ptr(), mp));
-      return true;
-    }
-    // kotlin.check / kotlin.require: if false, an IllegalStateException / IllegalArgumentException; the message is
-    // the second argument, a lambda called here, or the default
-    if ((head == "kotlin.check" || head == "kotlin.require") && a.size() >= 1 && a.size() <= 2 && a[0].getType().isInteger(1)) {
-      bool isCheck = head == "kotlin.check";
-      StringRef className = isCheck ? "java.lang.IllegalStateException" : "java.lang.IllegalArgumentException";
-      StringRef defaultMessage = isCheck ? "Check failed." : "Failed requirement.";
-      Block *ok = new Block(), *failBlock = new Block();
-      fn.getBody().push_back(ok);
-      fn.getBody().push_back(failBlock);
-      b.create<cf::CondBranchOp>(loc, a[0], ok, ValueRange{}, failBlock, ValueRange{});
-      b.setInsertionPointToEnd(failBlock);
-      Value message;
-      if (a.size() == 2) {
-        Operation *def = call.getArgs()[1].getDefiningOp();
-        func::FuncOp target;
-        if (def && lambdas) if (auto it = lambdas->find(def); it != lambdas->end()) target = it->second.second;
-        if (!target) return fail("a lazy message that is not a lambda: " + n);
-        Value raw = b.create<func::CallOp>(loc, target, ValueRange{a[1]}).getResult(0);
-        message = b.create<func::CallOp>(loc, "__kir_to_str", TypeRange{ptr()}, ValueRange{raw}).getResult(0);
-      } else message = stringConstant(loc, defaultMessage);
-      Value nameStr = stringConstant(loc, className);
-      Value obj = b.create<func::CallOp>(loc, "__kir_make_exception", TypeRange{ptr()}, ValueRange{nameStr, message}).getResult(0);
-      b.create<LLVM::StoreOp>(loc, obj, exceptionGlobal(loc));
-      Block *target = exceptionTarget ? exceptionTarget : getExceptionExit(loc);
-      b.create<cf::BranchOp>(loc, target);
-      b.setInsertionPointToEnd(ok);
-      return true;
-    }
+    // an exception made, of a message or none and of a cause, which is not kept; and its message
+    if (StringRef made = head; made.consume_back(".<init>"))
+      if (std::string classes = classesOf(made); !classes.empty()) {
+        unsigned params = n.ends_with("()") ? 0 : 1 + n.count(',');
+        if (a.size() != params || (params && baseName(n.substr(head.size() + 1).split(',').first.rtrim(')')) != "kotlin.String")) return fail("a call of " + n);
+        return give(this->call("__kir_make_exception", ptr(), {stringConstant(loc, made), params ? a[0] : nullPtr(loc), stringConstant(loc, classes)}, loc));
+      }
+    if (StringRef of = head; of.consume_back(".<get-message>") && a.size() == 1 && !classesOf(of).empty())
+      return give(b.create<LLVM::LoadOp>(loc, ptr(), at(a[0], 16, loc)));
     // a constructor of a class of the module: with the receiver first it is a call on an instance (super/this); without
     // it, it makes an instance
-    if (head.ends_with(".<init>") && classes) {
-      StringRef owner = head.drop_back(strlen(".<init>"));
-      if (auto ci = classes->find(owner); ci != classes->end()) {
-        if (!callees) return fail("a constructor outside the module's functions: " + n);
-        auto it = callees->find(n);
-        if (it == callees->end()) return fail("a constructor that stays kir: " + n);
-        func::FuncOp ctor = it->second;
-        FunctionType ct = ctor.getFunctionType();
-        if (ct.getNumInputs() == a.size() + 1) {
-          Value obj = allocate(ci->second, loc);
-          SmallVector<Value> args{obj};
-          args.append(a.begin(), a.end());
-          if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
-          b.create<func::CallOp>(loc, ctor, args);
-          checkException(loc);
-          map.map(call.getResult(), obj);
-          return true;
-        }
-        if (ct.getNumInputs() == a.size()) {
-          SmallVector<Value> args(a.begin(), a.end());
-          if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
-          auto c = b.create<func::CallOp>(loc, ctor, args);
-          checkException(loc);
-          if (c.getNumResults() == 1) map.map(call.getResult(), c.getResult(0));
-          return true;
-        }
-        return fail("a call of " + n + " with the wrong number of arguments");
+    if (StringRef owner = head; owner.consume_back(".<init>"))
+      if (auto ci = sh.classes.find(owner); ci != sh.classes.end()) {
+        auto it = sh.callees.find(n);
+        if (it == sh.callees.end()) return fail("a constructor that stays kir: " + n);
+        if (ci->second.function) return fail("an object that is called as a function: " + owner);
+        if (it->second.fn.getFunctionType().getNumInputs() == a.size()) return callTo(call, it->second, a, kts);
+        Value obj = allocate(ci->second, loc);
+        a.insert(a.begin(), obj);
+        kts.insert(kts.begin(), "");
+        return callTo(call, it->second, a, kts) && give(obj);
       }
-    }
-    // a call through a function value: dispatch on the closure's class id among the lowered lambdas of this signature
-    if (head.ends_with(".invoke") && lambdas && !lambdas->empty() && !a.empty() && a[0].getType() == ptr()) {
-      SmallVector<std::pair<unsigned, func::FuncOp>> table;
-      for (auto &e : *lambdas) {
-        func::FuncOp f = e.second.second;
-        FunctionType ft = f.getFunctionType();
-        if (ft.getNumInputs() != a.size()) continue;
-        bool same = true;
-        for (unsigned i = 0; i < a.size(); ++i) if (ft.getInput(i) != a[i].getType()) same = false;
-        if (rt) same = same && ft.getNumResults() == 1 && ft.getResult(0) == rt;
-        else same = same && ft.getNumResults() == 0;
-        if (same) table.push_back(e.second);
-      }
-      if (!table.empty()) {
-        llvm::sort(table, [](const auto &x, const auto &y) { return x.first < y.first; });
-        func::FuncOp target = table.size() == 1 ? table[0].second : makeDispatch(table, a, rt, loc);
-        SmallVector<Value> args(a.begin(), a.end());
-        if (!coerceArgs(args, target.getFunctionType().getInputs(), loc, n)) return false;
-        auto c = b.create<func::CallOp>(loc, target, args);
-        checkException(loc);
-        if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
-        return true;
-      }
-    }
-    // a member call on a class of the module: the one implementation, or a dispatch on the receiver's class id
-    func::FuncOp member;
-    if (!resolveMember(call, a, rt, member)) return false;
-    if (member) {
-      if (coroutines) if (auto kn = member->getAttrOfType<StringAttr>("kir.name"); kn && coroutines->contains(kn.getValue()))
-        return lowerCoroutineCall(call, member, a, loc, rt);
-      SmallVector<Value> args(a.begin(), a.end());
-      if (!coerceArgs(args, member.getFunctionType().getInputs(), loc, n)) return false;
-      auto c = b.create<func::CallOp>(loc, member, args);
+    // a call through a function value: by its entry, everything a reference
+    if (n.starts_with("kotlin.Function") && head.ends_with(".invoke") && !a.empty() && a[0].getType() == ptr()) {
+      SmallVector<Type> refs(a.size(), ptr());
+      if (!coerceArgs(a, kts, refs, loc, n)) return false;
+      a.insert(a.begin(), b.create<LLVM::LoadOp>(loc, ptr(), at(a[0], 8, loc)));
+      Value x = LLVM::CallOp::create(b, loc, LLVM::LLVMFunctionType::get(ptr(), refs), a).getResult();
       checkException(loc);
-      if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
+      return mapResult(call, x, "", loc);
+    }
+    // a tailrec function's call of itself in tail position: a loop, as deep as it goes
+    if (again && fn->getAttrOfType<StringAttr>("kir.name").getValue() == n && !exceptionTarget && inPlace.empty() && inTail(call)) {
+      if (!coerceArgs(a, kts, again->getArgumentTypes(), loc, n)) return false;
+      b.create<cf::BranchOp>(loc, again, a);
+      reopen();
+      if (rt) map.map(call.getResult(), LLVM::PoisonOp::create(b, loc, rt)); // the return after it, which nothing reaches
       return true;
     }
-    // a call of another function of the module being written; one that is a coroutine takes this coroutine's
-    // continuation as its last argument, and suspends here when it does
-    if (callees) if (auto it = callees->find(n); it != callees->end()) {
-      func::FuncOp callee = it->second; FunctionType ct = callee.getFunctionType();
-      if (coroutines && coroutines->contains(n)) return lowerCoroutineCall(call, callee, a, loc, rt);
-      SmallVector<Value> args(a.begin(), a.end());
-      if (!coerceArgs(args, ct.getInputs(), loc, n)) return false;
-      auto c = b.create<func::CallOp>(loc, callee, args);
+    // a member of a class of the module, a function of it, a function of the runtime
+    Callee f;
+    if (!resolveMember(n, a, f, loc)) return false;
+    if (auto it = sh.callees.find(n); !f.fn && it != sh.callees.end()) f = it->second;
+    if (!f.fn) f.fn = sh.library.lookup(n);
+    if (f.fn) return callTo(call, f, a, kts);
+    if (SymbolTable::lookupSymbolIn(sh.module, n)) return fail("a call of " + n + ", which stays kir");
+    // an external function of the kernel runtime, by the last name of the call: `external fun await(): Long` of a package
+    // is @await; utils/mach/runtime.mlir defines it on the metal, HostRuntime.mlir in a hosted run
+    auto [owner, leaf] = head.rsplit('.');
+    static const llvm::StringSet<> known = {"await", "machine_start", "tick", "ticks", "sleep", "irqs_off", "irqs_on",
+                                             "putchar", "virtio_mmio", "malloc", "free",
+                                             "nic_mac", "nic_poll", "nic_byte", "nic_put", "nic_commit"};
+    if (known.contains(leaf) && !owner.starts_with("kotlin") && !owner.starts_with("java") && llvm::isLower(owner.rsplit('.').second.empty() ? owner[0] : owner.rsplit('.').second[0])) {
+      if (f.fn = sh.module.lookupSymbol<func::FuncOp>(leaf); f.fn) return callTo(call, f, a, kts);
+      SmallVector<Type> outs;
+      if (rt) outs.push_back(rt);
+      sh.externals[leaf] = FunctionType::get(b.getContext(), llvm::to_vector(ValueRange(a).getTypes()), outs);
+      auto c = b.create<func::CallOp>(loc, leaf, outs, a);
       checkException(loc);
-      if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
-      return true;
-    }
-    // an external function of the kernel runtime, by the last name of the call: `external fun await(): Long` is
-    // @await; utils/mach/runtime.mlir defines it on the metal, HostRuntime.mlir in a hosted run
-    if (module) {
-      StringRef leaf = head.rsplit('.').second;
-      static const llvm::StringSet<> known = {"await", "machine_start", "tick", "ticks", "sleep", "irqs_off", "irqs_on",
-                                               "putchar", "virtio_mmio", "malloc", "free",
-                                               "nic_mac", "nic_poll", "nic_byte", "nic_put", "nic_commit"};
-      if (known.contains(leaf)) {
-        func::FuncOp f = module.lookupSymbol<func::FuncOp>(leaf);
-        SmallVector<Type> want;
-        if (f) for (Type t : f.getFunctionType().getInputs()) want.push_back(t);
-        else for (Value x : a) want.push_back(x.getType());
-        SmallVector<Value> args(a.begin(), a.end());
-        if (!coerceArgs(args, want, loc, n)) return false;
-        if (f) {
-          auto c = b.create<func::CallOp>(loc, f, args);
-          checkException(loc);
-          if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
-          return true;
-        }
-        SmallVector<Type> outs;
-        if (rt) outs.push_back(rt);
-        if (externals) (*externals)[leaf] = FunctionType::get(b.getContext(), want, outs);
-        auto c = b.create<func::CallOp>(loc, leaf, outs, args);
-        checkException(loc);
-        if (c.getNumResults() == 1 && !mapResult(call, c.getResult(0), rt, loc)) return false;
-        return true;
-      }
+      return mapResult(call, rt ? c.getResult(0) : Value(), "", loc);
     }
     // a Float's or Double's bits, as the JVM's floatToRawIntBits / doubleToRawLongBits
     if ((n == "kotlin.toRawBits(kotlin.Float)" || n == "kotlin.toRawBits(kotlin.Double)") && rt && a.size() == 1) {
@@ -1917,7 +1686,7 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     }
     if (n == "kotlin.Boolean.not()") r = b.create<arith::XOrIOp>(loc, a[0], b.create<arith::ConstantOp>(loc, b.getBoolAttr(true)));
     else if (n == "kotlin.<get-code>(kotlin.Char)") r = b.create<arith::ExtUIOp>(loc, b.getI32Type(), a[0]);
-    else if (!rt || a.empty()) return fail("a call of " + n);
+    else if (!rt || a.empty() || !prim(owner)) return fail("a call of " + n);
     else {
       // a member of a primitive: receiver.op(argument)
       StringRef m = n.substr(0, n.find('(')).rsplit('.').second;
@@ -1943,19 +1712,19 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
       else if (in && (t.isInteger(32) || t.isInteger(64)) && same && m == "plus") r = b.create<arith::AddIOp>(loc, a[0], a[1]);
       else if (in && (t.isInteger(32) || t.isInteger(64)) && same && m == "minus") r = b.create<arith::SubIOp>(loc, a[0], a[1]);
       else if (in && (t.isInteger(32) || t.isInteger(64)) && same && m == "times") r = b.create<arith::MulIOp>(loc, a[0], a[1]);
-      // idiv / irem: a zero divisor is the JVM's ArithmeticException (here a failed assertion, which aborts); MIN / -1 wraps
-      // to MIN and MIN % -1 is 0, where LLVM's sdiv and srem are undefined, so a -1 divisor is computed apart
+      // idiv / irem: a zero divisor throws; MIN / -1 wraps to MIN and MIN % -1 is 0, where LLVM's sdiv and srem are undefined,
+      // so a -1 divisor is computed apart
       else if (in && (t.isInteger(32) || t.isInteger(64)) && same && (m == "div" || m == "rem")) {
         Value zero = b.create<arith::ConstantOp>(loc, b.getIntegerAttr(t, 0)), minus1 = b.create<arith::ConstantOp>(loc, b.getIntegerAttr(t, -1));
-        b.create<cf::AssertOp>(loc, b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne, a[1], zero), "java.lang.ArithmeticException: / by zero");
+        guard(b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne, a[1], zero), "java.lang.ArithmeticException", [&] { return stringConstant(loc, "/ by zero"); }, loc);
         Value isM1 = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, a[1], minus1);
         Value d = b.create<arith::SelectOp>(loc, isM1, b.create<arith::ConstantOp>(loc, b.getIntegerAttr(t, 1)), a[1]);
         if (m == "div") r = b.create<arith::SelectOp>(loc, isM1, b.create<arith::SubIOp>(loc, zero, a[0]), b.create<arith::DivSIOp>(loc, a[0], d));
         else r = b.create<arith::RemSIOp>(loc, a[0], d); // x % 1 is 0, as x % -1
       }
-      else if (in && (t.isInteger(32) || t.isInteger(64)) && same && m == "and") r = b.create<arith::AndIOp>(loc, a[0], a[1]);
-      else if (in && (t.isInteger(32) || t.isInteger(64)) && same && m == "or") r = b.create<arith::OrIOp>(loc, a[0], a[1]);
-      else if (in && (t.isInteger(32) || t.isInteger(64)) && same && m == "xor") r = b.create<arith::XOrIOp>(loc, a[0], a[1]);
+      else if (isa<IntegerType>(t) && same && m == "and") r = b.create<arith::AndIOp>(loc, a[0], a[1]);
+      else if (isa<IntegerType>(t) && same && m == "or") r = b.create<arith::OrIOp>(loc, a[0], a[1]);
+      else if (isa<IntegerType>(t) && same && m == "xor") r = b.create<arith::XOrIOp>(loc, a[0], a[1]);
       else if (in && (t.isInteger(32) || t.isInteger(64)) && a.size() == 1 && rt == t && m == "unaryMinus")
         r = b.create<arith::SubIOp>(loc, b.create<arith::ConstantOp>(loc, b.getIntegerAttr(t, 0)), a[0]);
       else if ((in || fl) && a.size() == 1 && rt == t && (m == "inc" || m == "dec")) {
@@ -1992,25 +1761,18 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
 
   bool lowerWhen(kir::WhenOp w) {
     Location loc = w.getLoc();
-    Value slot;
-    if (!unit(w.getType())) { Type t = ty(w.getType()); if (!t) return fail("a when of another type"); slot = this->slot(t, loc); }
+    Type t = unit(w.getType()) || baseName(kotlinType(w.getType())) == "kotlin.Nothing" ? Type() : ty(w.getType());
+    Value slot = t ? this->slot(t, loc) : Value();
     Block *after = new Block();
-    for (Operation &o : w.getBranches().front()) {
-      auto br = dyn_cast<kir::BranchOp>(o);
-      if (!br) return fail("a when holding " + o.getName().getStringRef());
+    for (kir::BranchOp br : w.getBranches().front().getOps<kir::BranchOp>()) {
       Value c;
       if (!region(br.getCondition(), c)) return false;
-      if (!c) return fail("a branch condition that yields nothing");
-      Block *then = new Block(), *next = new Block();
-      fn.getBody().push_back(then); fn.getBody().push_back(next);
-      b.create<cf::CondBranchOp>(loc, c, then, next);
+      if (!c || !v(c)) return fail("a branch condition that yields nothing");
+      Block *then = block(), *next = block();
+      b.create<cf::CondBranchOp>(loc, v(c), then, next);
       b.setInsertionPointToEnd(then);
       Value y;
-      if (!region(br.getThen(), y)) return false;
-      if (!ended()) {
-        if (slot && y) store(slot, y, loc);
-        b.create<cf::BranchOp>(loc, after);
-      }
+      if (!region(br.getThen(), y) || !give(y, slot, t, after, loc)) return false;
       b.setInsertionPointToEnd(next);
     }
     // no branch held: of a Unit when (Kotlin's `if` without `else`) the path goes on after it; a value when has an
@@ -2019,34 +1781,71 @@ Value(arith::OrIOp::create(b, loc, acc, eq)) : eq;
     else b.create<LLVM::UnreachableOp>(loc);
     fn.getBody().push_back(after);
     b.setInsertionPointToEnd(after);
-    if (slot) map.map(w.getResult(), load(slot, ty(w.getType()), loc));
+    if (after->hasNoPredecessors()) b.create<LLVM::UnreachableOp>(loc);
+    else if (slot) map.map(w.getResult(), load(slot, t, loc));
     return true;
   }
 
   bool lowerWhile(kir::WhileOp w) {
     Location loc = w.getLoc();
-    Block *cond = new Block(), *body = new Block(), *exit = new Block();
-    fn.getBody().push_back(cond); fn.getBody().push_back(body); fn.getBody().push_back(exit);
+    Block *cond = block(), *body = block(), *exit = block();
     b.create<cf::BranchOp>(loc, cond);
     b.setInsertionPointToEnd(cond);
     Value c;
     if (!region(w.getCondition(), c)) return false;
-    if (!c) return fail("a loop condition that yields nothing");
-    b.create<cf::CondBranchOp>(loc, c, body, exit);
+    if (!c || !v(c)) return fail("a loop condition that yields nothing");
+    b.create<cf::CondBranchOp>(loc, v(c), body, exit);
     b.setInsertionPointToEnd(body);
+    loops.push_back({cond, exit, finallies.size()});
     Value y;
     if (!region(w.getBody(), y)) return false;
+    loops.pop_back();
     if (!ended()) b.create<cf::BranchOp>(loc, cond);
     b.setInsertionPointToEnd(exit);
     return true;
   }
 };
 
+/// The runtime a module links what it calls of: lowered/kir/CcekRuntime.mlir and CoroutineRuntime.mlir.
+static const char runtimeText[] =
+#include "KirRuntime.inc"
+    ;
+
+/// Bring what the module names and does not define from the runtime, with what that names in turn.  A module that calls the
+/// runtime itself declares what it calls, and is given the definition.
+static void link(ModuleOp module, ModuleOp runtime) {
+  llvm::StringSet<> have;
+  SymbolTable of(runtime);
+  for (Operation &op : llvm::make_early_inc_range(*module.getBody()))
+    if (auto n = op.getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName())) {
+      auto declared = dyn_cast<func::FuncOp>(op), known = of.lookup<func::FuncOp>(n.getValue());
+      if (declared && known && declared.isDeclaration() && !known.isDeclaration()) declared.erase();
+      else have.insert(n.getValue());
+    }
+  SmallVector<Region *> from{&module.getBodyRegion()}; // the regions whose names are still to be looked at
+  while (!from.empty()) {
+    auto uses = SymbolTable::getSymbolUses(from.pop_back_val());
+    for (SymbolTable::SymbolUse use : *uses) {
+      StringRef name = use.getSymbolRef().getRootReference().getValue();
+      Operation *def = of.lookup(name);
+      if (!def || !have.insert(name).second) continue;
+      Operation *copy = def->clone();
+      module.push_back(copy);
+      copy->removeAttr("kir.names");
+      if (auto f = dyn_cast<func::FuncOp>(copy); f && !f.isDeclaration())
+        f->setAttr("llvm.linkage", LLVM::LinkageAttr::get(module.getContext(), LLVM::Linkage::Internal));
+      for (Region &r : copy->getRegions()) from.push_back(&r);
+    }
+  }
+}
+
 struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(KirToStdPass)
   KirToStdPass() = default;
   KirToStdPass(const KirToStdPass &o) : PassWrapper(o) {}
   Option<bool> dropKept{*this, "drop-kept", llvm::cl::desc("Erase what stays kir: the module holds only the shared dialects (for mlir-opt)"),
+                        llvm::cl::init(false)};
+  Option<bool> internal{*this, "internal", llvm::cl::desc("Give what is written internal linkage: an image calls the module's other functions"),
                         llvm::cl::init(false)};
   StringRef getArgument() const override { return "kir-to-std"; }
   StringRef getDescription() const override {
@@ -2059,10 +1858,17 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     ModuleOp m = getOperation();
     MLIRContext *cx = &getContext();
     Type ptrType = LLVM::LLVMPointerType::get(cx);
+    OwningOpRef<ModuleOp> runtime = parseSourceString<ModuleOp>(runtimeText, cx);
+    if (!runtime) return signalPassFailure();
+    Shared sh;
+    sh.module = m;
+    for (func::FuncOp f : runtime->getOps<func::FuncOp>())
+      if (auto names = f->getAttrOfType<ArrayAttr>("kir.names"))
+        for (StringAttr n : names.getAsRange<StringAttr>()) sh.library[n.getValue()] = f;
+    Lowering lw(sh, func::FuncOp{});
     // the module's classes: each instance's fields, inherited ones first, from byte 16 (class id at 0, key at 8)
-    ClassTable classes;
     {
-      struct Raw { std::string superclass; std::vector<std::string> supertypes; std::vector<std::pair<std::string, Type>> own; unsigned id; bool concrete; bool enumClass = false; };
+      struct Raw { std::string superclass; std::vector<std::string> supertypes; std::vector<std::pair<std::string, Type>> own; unsigned id; bool concrete; bool enumClass = false, function = false; };
       llvm::StringMap<Raw> raw;
       unsigned nextId = 2;
       m.walk([&](kir::ClassOp c) {
@@ -2072,11 +1878,13 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
           std::string base = cast<StringAttr>(s).getValue().split('<').first.str();
           r.supertypes.push_back(base);
           if (base == "kotlin.Enum") r.enumClass = true;
+          if (StringRef(base).starts_with("kotlin.Function") || StringRef(base).contains("SuspendFunction")) r.function = true;
         }
         if (r.superclass == "kotlin.Enum") r.enumClass = true;
-        for (kir::FieldOp f : c.getBody().front().getOps<kir::FieldOp>()) r.own.emplace_back(f.getName().str(), f.getType());
+        for (kir::FieldOp f : c.getBody().front().getOps<kir::FieldOp>())
+          if (!f.getIsStatic()) r.own.emplace_back(f.getName().str(), lw.ty(f.getType()));
         StringRef kind = c.getKind().value_or("");
-        r.concrete = (kind == "CLASS" || kind == "OBJECT") && !c.getAbstract();
+        r.concrete = kind != "INTERFACE" && kind != "ANNOTATION_CLASS" && !c.getAbstract();
         raw[c.getSymName()] = std::move(r);
       });
       // class ids in name order, so the lowered IR does not depend on hash order
@@ -2087,10 +1895,10 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
       for (auto &e : raw) {
         std::vector<std::string> chain;
         std::string cur = e.first().str();
-        llvm::SmallPtrSet<const void *, 8> seen;
+        llvm::StringSet<> seen;
         while (true) {
           auto it = raw.find(cur);
-          if (it == raw.end() || !seen.insert(&*it).second) break;
+          if (it == raw.end() || !seen.insert(cur).second) break;
           chain.push_back(cur);
           cur = it->second.superclass;
         }
@@ -2100,15 +1908,16 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         info.superclass = e.second.superclass;
         info.concrete = e.second.concrete;
         info.enumClass = e.second.enumClass;
+        info.function = e.second.function;
         int count = 0;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
-          for (auto &f : raw.find(*it)->second.own) info.fieldOffsets[*it + "." + f.first] = 16 + 8 * count++;
+          for (auto &f : raw.find(*it)->second.own) info.fields[*it + "." + f.first] = {16 + 8 * count++, f.second};
         info.size = 16 + 8 * count;
-        classes[e.first()] = std::move(info);
+        sh.classes[e.first()] = std::move(info);
       }
       // each class's chain: itself, then its supertypes that are the module's, breadth first
       for (auto &e : raw) {
-        ClassInfo &info = classes[e.first()];
+        ClassInfo &info = sh.classes[e.first()];
         info.chain.push_back(info.name);
         for (size_t at = 0; at < info.chain.size(); ++at) {
           auto r = raw.find(info.chain[at]);
@@ -2129,19 +1938,14 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     // every kir.func, those inside kir.class too
     SmallVector<kir::FuncOp> fns;
     m.walk([&](kir::FuncOp f) { fns.push_back(f); });
-    Lowering lw(cx, func::FuncOp{});
     // which suspend functions are coroutines: one that calls suspendCoroutine, or calls a coroutine (fixed point).
     // A lambda's body does not count for the function around it; a startCoroutine block is decided at its call.
-    llvm::StringSet<> coroutines;
-    for (kir::FuncOp k : fns)
-      if (k->hasAttr("suspend") && !k.getBody().front().empty() && Lowering::maySuspendIn(k, &coroutines, /*lambdas=*/false))
-        coroutines.insert(k.getSymName());
     for (bool changed = true; changed;) {
       changed = false;
-      for (kir::FuncOp k : fns) {
-        if (!k->hasAttr("suspend") || k.getBody().front().empty() || coroutines.contains(k.getSymName())) continue;
-        if (Lowering::maySuspendIn(k, &coroutines, /*lambdas=*/false)) { coroutines.insert(k.getSymName()); changed = true; }
-      }
+      for (kir::FuncOp k : fns)
+        if (k->hasAttr("suspend") && !k.getBody().front().empty() && !sh.coroutines.contains(k.getSymName()) &&
+            Lowering::maySuspendIn(k, sh.coroutines, /*lambdas=*/false))
+          changed = sh.coroutines.insert(k.getSymName()).second;
     }
     // the classes' static initializers, by the class they initialize
     llvm::StringMap<std::string> clinitOf;
@@ -2150,13 +1954,11 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         StringRef full = k.getSymName();
         clinitOf[full.substr(0, full.find('(')).rsplit('.').first] = full.str();
       }
-    llvm::StringMap<std::string> clinitGuards;
-    for (auto &e : clinitOf) clinitGuards[e.first()] = "__kir_clinit_" + ident(e.first());
+    for (auto &e : clinitOf) sh.clinitGuards[e.first()] = "__kir_clinit_" + ident(e.first());
     // the module's statics: each class's static fields and each top-level property (kir.static)
-    llvm::StringMap<StaticInfo> statics;
     auto staticInfo = [&](StringRef owner) -> StaticInfo {
       auto c = clinitOf.find(owner);
-      return c == clinitOf.end() ? StaticInfo{} : StaticInfo{Type{}, c->second, clinitGuards[owner]};
+      return c == clinitOf.end() ? StaticInfo{} : StaticInfo{Type{}, c->second, sh.clinitGuards[owner]};
     };
     m.walk([&](kir::ClassOp c) {
       for (kir::FieldOp f : c.getBody().front().getOps<kir::FieldOp>()) {
@@ -2165,7 +1967,7 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         if (!t) continue;
         StaticInfo info = staticInfo(c.getSymName());
         info.type = t;
-        statics[c.getSymName().str() + "." + f.getName().str()] = std::move(info);
+        sh.statics[c.getSymName().str() + "." + f.getName().str()] = std::move(info);
       }
     });
     for (Operation &op : m.getBody()->getOperations()) {
@@ -2177,10 +1979,10 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
       std::replace(owner.begin(), owner.end(), '/', '.');
       StaticInfo info = staticInfo(owner);
       info.type = t;
-      statics[s.getName().str()] = std::move(info);
+      sh.statics[s.getName().str()] = std::move(info);
     }
     // one llvm.mlir.global per static, zeroed
-    for (auto &e : statics) {
+    for (auto &e : sh.statics) {
       OpBuilder ob(cx);
       ob.setInsertionPointToStart(m.getBody());
       Type t = e.second.type;
@@ -2191,14 +1993,15 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
       LLVM::GlobalOp::create(ob, m.getLoc(), t, /*isConstant=*/false, LLVM::Linkage::Internal, staticSymbol(e.first()), init);
     }
     llvm::StringMap<std::string> why; // the functions that stay kir, and why
-    llvm::StringMap<std::string> sym; // the candidates' func.func names
+    llvm::StringMap<std::string> sym; // the candidates' func.func names; a name of the runtime's is not one
     llvm::StringMap<unsigned> taken;
+    for (Operation &op : *runtime->getBody()) taken[SymbolTable::getSymbolName(&op)]++;
     SmallVector<kir::FuncOp> live;
     for (kir::FuncOp k : fns) {
       if (k.getBody().front().empty()) continue;
       StringRef full = k.getSymName();
       FunctionType ft = k.getFunctionType();
-      bool isCoro = coroutines.contains(full);
+      bool isCoro = sh.coroutines.contains(full);
       auto outside = [&](Type t) { return !Lowering::unit(t) && !lw.ty(t); };
       if (llvm::any_of(ft.getInputs(), outside) || ft.getNumResults() != 1 || (!isCoro && outside(ft.getResult(0)))) {
         why[full] = "a parameter or result outside the core"; continue;
@@ -2215,24 +2018,13 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
       for (std::string base = name; unsigned n = taken[base]++; ) { name = base + "_" + std::to_string(n); break; }
       sym[full] = name; live.push_back(k);
     }
-    llvm::StringSet<> objectsWanted;
-    unsigned stringCounter = 0;
-    unsigned blockCounter = 0;
-    unsigned lambdaCounter = 0;
-    unsigned dispatchCounter = 0;
-    unsigned nextClassId = 2 + classes.size();
-    llvm::DenseMap<Operation *, std::pair<unsigned, func::FuncOp>> lambdas;
-    llvm::StringMap<FunctionType> externals;
-    bool usedMalloc = false;
-    bool anyCoroutine = false;
-    llvm::StringMap<func::FuncOp> out;
     // rounds: every live function written, calling the others as func.call; one that fails stays kir and the round is
     // redone without it (its callers then fail in turn), until a round writes every live function
     while (true) {
-      out.clear();
+      sh.nextClassId = 2 + sh.classes.size();
       for (kir::FuncOp k : live) {
         FunctionType ft = k.getFunctionType();
-        bool isCoro = coroutines.contains(k.getSymName());
+        bool isCoro = sh.coroutines.contains(k.getSymName());
         SmallVector<Type> ins, outs;
         for (Type t : ft.getInputs()) ins.push_back(lw.ty(t));
         if (isCoro) { ins.push_back(ptrType); ins.push_back(ptrType); outs.push_back(ptrType); }
@@ -2252,195 +2044,103 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         if (isCoro) fn->setAttr("llvm.passthrough", ArrayAttr::get(cx, {StringAttr::get(cx, "presplitcoroutine")}));
         if (auto fc = k.getFacade()) fn->setAttr("kir.facade", StringAttr::get(cx, *fc));
         fn->setAttr("kir.name", StringAttr::get(cx, k.getSymName()));
-        out[k.getSymName()] = fn;
+        if (internal) fn->setAttr("llvm.linkage", LLVM::LinkageAttr::get(cx, LLVM::Linkage::Internal));
+        sh.callees[k.getSymName()] = {fn, ft, isCoro};
       }
-      SmallVector<kir::FuncOp> failed;
-      SmallVector<Operation *, 8> lambdasBefore;
-      for (auto &e : lambdas) lambdasBefore.push_back(e.first);
-      unsigned blocksBefore = blockCounter, dispatchBefore = dispatchCounter;
+      llvm::StringSet<> failed;
       for (kir::FuncOp k : live) {
-        func::FuncOp fn = out[k.getSymName()];
-        bool isCoro = coroutines.contains(k.getSymName());
-        Lowering l(cx, fn);
-        l.callees = &out;
-        l.classes = &classes;
-        l.module = m;
-        l.objectsWanted = &objectsWanted;
-        l.stringCounter = &stringCounter;
-        l.usedMalloc = &usedMalloc;
-        l.anyCoroutine = &anyCoroutine;
-        l.coroutines = &coroutines;
-        l.blockCounter = &blockCounter;
-        l.statics = &statics;
-        l.clinitGuards = &clinitGuards;
-        l.externals = &externals;
-        l.lambdas = &lambdas;
-        l.nextClassId = &nextClassId;
-        l.lambdaCounter = &lambdaCounter;
-        l.dispatchCounter = &dispatchCounter;
-        l.coroutine = isCoro;
+        Callee c = sh.callees.lookup(k.getSymName());
+        Lowering l(sh, c.fn);
+        l.coroutine = c.coroutine;
         l.entry = sym[k.getSymName()] == "main";
-        Block *entry = fn.addEntryBlock();
+        Block *entry = c.fn.addEntryBlock();
         for (auto [ka, fa] : llvm::zip(k.getBody().front().getArguments(), entry->getArguments())) l.map.map(ka, fa);
         l.b.setInsertionPointToEnd(entry);
-        if (isCoro) {
+        if (c.coroutine) {
           l.completion = entry->getArgument(entry->getNumArguments() - 2);
           l.coroutineContext = entry->getArgument(entry->getNumArguments() - 1);
           l.beginCoroutine(k.getLoc());
         }
-        Block *body = l.b.createBlock(&fn.getBody());
-        l.b.setInsertionPointToEnd(entry);
-        l.b.create<cf::BranchOp>(k.getLoc(), body);
-        l.b.setInsertionPointToEnd(body);
-        Value unused;
-        if (!l.region(k.getBody(), unused)) { why[k.getSymName()] = l.why; failed.push_back(k); continue; }
-        if (!l.ended()) l.b.create<LLVM::UnreachableOp>(k.getLoc());
+        l.self = k.getSymName();
+        if (k.getTailrec() && !c.coroutine) {
+          l.again = l.block();
+          for (auto [ka, fa] : llvm::zip(k.getBody().front().getArguments(), entry->getArguments()))
+            l.map.map(ka, l.again->addArgument(fa.getType(), k.getLoc()));
+          l.b.create<cf::BranchOp>(k.getLoc(), l.again, entry->getArguments());
+          l.b.setInsertionPointToEnd(l.again);
+        }
+        if (l.body(k.getBody(), k.getLoc())) continue;
+        why[k.getSymName()] = l.why;
+        failed.insert(k.getSymName());
       }
       if (failed.empty()) break;
-      for (auto &e : out) e.second.erase();
-      // a lambda, a startCoroutine block or a dispatch function made while a failed function was lowered goes with it
-      for (Operation &op : llvm::make_early_inc_range(m.getBody()->getOperations())) {
-        auto f = dyn_cast<func::FuncOp>(op);
-        if (!f) continue;
-        StringRef name = f.getSymName();
-        bool orphan = false;
-        if (name.starts_with("__kir_block_")) orphan = std::stoul(name.drop_front(strlen("__kir_block_")).str()) >= blocksBefore;
-        if (name.starts_with("__kir_dispatch_")) orphan = std::stoul(name.drop_front(strlen("__kir_dispatch_")).str()) >= dispatchBefore;
-        if (orphan) f.erase();
-      }
-      SmallVector<Operation *, 8> liftedNow;
-      for (auto &e : lambdas)
-        if (!llvm::is_contained(lambdasBefore, e.first)) {
-          if (func::FuncOp f = e.second.second; f && f->getParentOp() == m) f.erase();
-          liftedNow.push_back(e.first);
-        }
-      for (Operation *op : liftedNow) lambdas.erase(op);
-      llvm::DenseSet<Operation *> drop;
-      for (kir::FuncOp k : failed) drop.insert(k);
-      llvm::erase_if(live, [&](kir::FuncOp k) { return drop.contains(k); });
-    }
-    // the runtime functions the module calls and does not define: lowered/kir/CcekRuntime.mlir provides the
-    // __kir_* ones, and malloc/aligned_alloc/free come from the host or from the image's runtime
-    auto hasSymbol = [&](StringRef name) {
-      for (Operation &op : m.getBody()->getOperations())
-        if (auto n = op.getAttrOfType<StringAttr>("sym_name"); n && n.getValue() == name) return true;
-      return false;
-    };
-    auto declare = [&](StringRef name, ArrayRef<Type> ins, ArrayRef<Type> outs) {
-      if (hasSymbol(name)) return;
-      OpBuilder ob(cx);
-      ob.setInsertionPointToStart(m.getBody());
-      ob.create<func::FuncOp>(m.getLoc(), name, FunctionType::get(cx, ins, outs)).setPrivate();
-    };
-    llvm::StringSet<> called;
-    m.walk([&](func::CallOp c) { called.insert(c.getCallee()); });
-    Type i32Type = IntegerType::get(cx, 32), i64Type = IntegerType::get(cx, 64);
-    if (called.contains("malloc")) declare("malloc", {i64Type}, {ptrType});
-    if (called.contains("aligned_alloc")) declare("aligned_alloc", {i64Type, i64Type}, {ptrType});
-    if (called.contains("free")) declare("free", {ptrType}, {});
-    if (called.contains("__kir_ctx_get")) declare("__kir_ctx_get", {ptrType, ptrType}, {ptrType});
-    if (called.contains("__kir_ctx_plus")) declare("__kir_ctx_plus", {ptrType, ptrType}, {ptrType});
-    if (called.contains("__kir_ctx_minus")) declare("__kir_ctx_minus", {ptrType, ptrType}, {ptrType});
-    if (called.contains("__kir_print_any")) declare("__kir_print_any", {ptrType}, {});
-    if (called.contains("__kir_print_int")) declare("__kir_print_int", {i32Type}, {});
-    if (called.contains("__kir_print_long")) declare("__kir_print_long", {i64Type}, {});
-    if (called.contains("__kir_cont_new")) declare("__kir_cont_new", {ptrType, ptrType}, {ptrType});
-    if (called.contains("__kir_cont_resume")) declare("__kir_cont_resume", {ptrType, ptrType}, {});
-    if (called.contains("__kir_eq")) declare("__kir_eq", {ptrType, ptrType}, {IntegerType::get(cx, 1)});
-    if (called.contains("__kir_make_exception")) declare("__kir_make_exception", {ptrType, ptrType}, {ptrType});
-    if (called.contains("__kir_exception_matches")) declare("__kir_exception_matches", {ptrType, ptrType}, {IntegerType::get(cx, 1)});
-    if (called.contains("__kir_uncaught")) declare("__kir_uncaught", {}, {});
-    if (called.contains("exit")) declare("exit", {i32Type}, {});
-    for (auto &e : externals) declare(e.first(), e.second.getInputs(), e.second.getResults());
-    if (!hasSymbol("__kir_exception")) {
-      OpBuilder ob(cx);
-      ob.setInsertionPointToStart(m.getBody());
-      LLVM::GlobalOp::create(ob, m.getLoc(), ptrType, /*isConstant=*/false, LLVM::Linkage::Internal, "__kir_exception", Attribute());
-    }
-    // the COROUTINE_SUSPENDED sentinel: the address of a private global, compared by address only
-    if (anyCoroutine && !hasSymbol("__kir_suspended")) {
-      OpBuilder ob(cx);
-      ob.setInsertionPointToStart(m.getBody());
-      LLVM::GlobalOp::create(ob, m.getLoc(), LLVM::LLVMArrayType::get(ob.getI8Type(), 1), /*isConstant=*/true,
-                              LLVM::Linkage::Internal, "__kir_suspended", ob.getStringAttr(StringRef("\0", 1)));
+      for (auto &e : sh.callees) e.second.fn.erase();
+      for (Operation *op : sh.made) op->erase();
+      sh.callees.clear(), sh.externals.clear(), sh.objects.clear(), sh.strings.clear(), sh.made.clear(), sh.dispatchers.clear();
+      sh.blocks = sh.lambdas = 0;
+      llvm::erase_if(live, [&](kir::FuncOp k) { return failed.contains(k.getSymName()); });
     }
     // a declaration of a function that the lowering defines (a mixed MLIR/kir module, like a mach kernel whose
     // subscriber is Kotlin) gives way to the definition
-    SmallVector<StringRef> defined;
-    for (auto &e : out) defined.push_back(e.second.getSymName());
-    for (Operation &op : llvm::make_early_inc_range(m.getBody()->getOperations())) {
-      auto f = dyn_cast<func::FuncOp>(op);
-      if (f && f.isDeclaration() && llvm::is_contained(defined, f.getSymName())) f.erase();
-    }
-    // a class's static initializer, run once: the guard that the first read or write of its statics calls
-    for (auto &e : clinitOf) {
-      auto it = out.find(e.second);
-      if (it == out.end()) continue; // the initializer stays kir: the statics of this class stay kir too
-      std::string guard = "__kir_clinit_" + ident(e.first());
-      std::string slotName = "__kir_clinit_done_" + ident(e.first());
-      OpBuilder ob(cx);
+    llvm::StringSet<> defined;
+    for (auto &e : sh.callees) defined.insert(e.second.fn.getSymName());
+    for (func::FuncOp f : llvm::make_early_inc_range(m.getOps<func::FuncOp>()))
+      if (f.isDeclaration() && defined.contains(f.getSymName())) f.erase();
+    OpBuilder ob(cx);
+    Location loc = m.getLoc();
+    ob.setInsertionPointToStart(m.getBody());
+    for (auto &e : sh.externals)
+      if (!m.lookupSymbol(e.first())) func::FuncOp::create(ob, loc, e.first(), e.second).setPrivate();
+    // a function of the module that runs once: `slot`, a zero of the type `is`, says whether it has
+    auto once = [&](const Twine &name, const Twine &slot, Type is, TypeRange outs, llvm::function_ref<Value(Lowering &, Value)> run) {
       ob.setInsertionPointToStart(m.getBody());
-      Location loc = m.getLoc();
-      auto slot = LLVM::GlobalOp::create(ob, loc, ob.getI8Type(), /*isConstant=*/false, LLVM::Linkage::Internal, slotName, ob.getI8IntegerAttr(0));
-      auto guardFn = func::FuncOp::create(ob, loc, guard, FunctionType::get(cx, {}, {}));
-      Block *entry = guardFn.addEntryBlock(), *init = new Block(), *done = new Block();
-      guardFn.getBody().push_back(init);
-      guardFn.getBody().push_back(done);
-      OpBuilder hb = OpBuilder::atBlockBegin(entry);
-      Value slotAddr = hb.create<LLVM::AddressOfOp>(loc, slot);
-      Value v = hb.create<LLVM::LoadOp>(loc, hb.getI8Type(), slotAddr);
-      Value zero = hb.create<arith::ConstantOp>(loc, hb.getI8IntegerAttr(0));
-      Value isZero = hb.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, v, zero);
-      hb.create<cf::CondBranchOp>(loc, isZero, init, ValueRange{}, done, ValueRange{});
-      hb.setInsertionPointToEnd(init);
-      Value one = hb.create<arith::ConstantOp>(loc, hb.getI8IntegerAttr(1));
-      hb.create<LLVM::StoreOp>(loc, one, slotAddr);
-      hb.create<func::CallOp>(loc, it->second, ValueRange{});
-      hb.create<cf::BranchOp>(loc, done);
-      hb.setInsertionPointToEnd(done);
-      hb.create<func::ReturnOp>(loc);
+      // the zero is written: a global with no value is undefined, and LLVM may take it to be anything
+      auto global = LLVM::GlobalOp::create(ob, loc, is, /*isConstant=*/false, LLVM::Linkage::Internal, slot.str(), LLVM::ZeroAttr::get(cx));
+      auto f = func::FuncOp::create(ob, loc, name.str(), FunctionType::get(cx, {}, outs));
+      f->setAttr("llvm.linkage", LLVM::LinkageAttr::get(cx, LLVM::Linkage::Internal));
+      Block *entry = f.addEntryBlock();
+      Lowering l(sh, f);
+      l.b.setInsertionPointToEnd(entry);
+      Block *first = l.block(), *done = l.block();
+      Value slotAddr = l.b.create<LLVM::AddressOfOp>(loc, global);
+      Value v = l.b.create<LLVM::LoadOp>(loc, is, slotAddr);
+      Value zero = l.b.create<LLVM::ZeroOp>(loc, is);
+      l.b.create<cf::CondBranchOp>(loc, l.b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, v, zero), first, ValueRange{}, done, ValueRange{});
+      l.b.setInsertionPointToEnd(first);
+      l.b.create<LLVM::StoreOp>(loc, run(l, slotAddr), slotAddr);
+      l.b.create<cf::BranchOp>(loc, done);
+      l.b.setInsertionPointToEnd(done);
+      l.b.create<func::ReturnOp>(loc, outs.empty() ? ValueRange{} : ValueRange{l.b.create<LLVM::LoadOp>(loc, is, slotAddr)});
+    };
+    // a class's static initializer: the guard that the first read or write of its statics calls.  It has run once it has
+    // begun, so what it calls can read the statics it has set
+    for (auto &e : clinitOf)
+      if (auto it = sh.callees.find(e.second); it != sh.callees.end())
+        once("__kir_clinit_" + ident(e.first()), "__kir_clinit_done_" + ident(e.first()), ob.getI8Type(), {}, [&](Lowering &l, Value slot) {
+          Value one = l.b.create<arith::ConstantOp>(loc, l.b.getI8IntegerAttr(1));
+          l.b.create<LLVM::StoreOp>(loc, one, slot);
+          l.b.create<func::CallOp>(loc, it->second.fn, ValueRange{});
+          return one;
+        });
+    // a singleton object: made on first use, by its constructor
+    for (const auto &name : sh.objects) {
+      const ClassInfo &ci = sh.classes.find(name.getKey())->second;
+      once("__kir_object_" + ident(name.getKey()), "__kir_object_slot_" + ident(name.getKey()), ptrType, ptrType, [&](Lowering &l, Value) {
+        Value obj = l.allocate(ci, loc);
+        l.b.create<func::CallOp>(loc, sh.callees.find(ci.name + ".<init>()")->second.fn, ValueRange{obj});
+        return obj;
+      });
     }
-    // a singleton object's instance: its slot, a global pointer, is made on first use; its no-argument constructor runs
-    // once, then
-    for (const auto &name : objectsWanted) {
-      auto ci = classes.find(name.getKey());
-      if (ci == classes.end()) continue;
-      std::string helperName = "__kir_object_" + ident(name.getKey());
-      std::string slotName = "__kir_object_slot_" + ident(name.getKey());
-      OpBuilder ob(cx);
-      ob.setInsertionPointToStart(m.getBody());
-      Location loc = m.getLoc();
-      auto slot = LLVM::GlobalOp::create(ob, loc, ptrType, /*isConstant=*/false, LLVM::Linkage::Internal, slotName, Attribute());
-      auto helper = func::FuncOp::create(ob, loc, helperName, FunctionType::get(cx, {}, {ptrType}));
-      Block *entry = helper.addEntryBlock();
-      Block *make = new Block(), *done = new Block();
-      helper.getBody().push_back(make);
-      helper.getBody().push_back(done);
-      done->addArgument(ptrType, loc);
-      OpBuilder hb = OpBuilder::atBlockBegin(entry);
-      Value slotAddr = hb.create<LLVM::AddressOfOp>(loc, slot);
-      Value current = hb.create<LLVM::LoadOp>(loc, ptrType, slotAddr);
-      Value null = hb.create<LLVM::ZeroOp>(loc, ptrType);
-      Value missing = hb.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, current, null);
-      hb.create<cf::CondBranchOp>(loc, missing, make, ValueRange{}, done, ValueRange{current});
-      hb.setInsertionPointToEnd(make);
-      Value size = hb.create<arith::ConstantOp>(loc, hb.getI64IntegerAttr(ci->second.size));
-      Value obj = hb.create<func::CallOp>(loc, "malloc", TypeRange{ptrType}, ValueRange{size}).getResult(0);
-      Value id = hb.create<arith::ConstantOp>(loc, hb.getI32IntegerAttr(ci->second.id));
-      hb.create<LLVM::StoreOp>(loc, id, obj);
-      if (auto ctor = out.find(ci->second.name + ".<init>()"); ctor != out.end())
-        hb.create<func::CallOp>(loc, ctor->second, ValueRange{obj});
-      hb.create<LLVM::StoreOp>(loc, obj, slotAddr);
-      hb.create<cf::BranchOp>(loc, done, ValueRange{obj});
-      hb.setInsertionPointToEnd(done);
-      hb.create<func::ReturnOp>(loc, done->getArgument(0));
-    }
+    link(m, *runtime);
+    // what follows a jump in kir is in a block that nothing reaches, which a dialect conversion would leave as it is
+    IRRewriter rewriter(cx);
+    for (func::FuncOp f : m.getOps<func::FuncOp>()) (void)eraseUnreachableBlocks(rewriter, f->getRegions());
     for (kir::FuncOp k : fns)
       if (auto it = why.find(k.getSymName()); it != why.end()) k.emitRemark() << "kir-to-std: " << k.getSymName() << " stays kir: " << it->second;
     for (kir::FuncOp k : live) k.erase();
     if (dropKept)
       for (Operation &op : llvm::make_early_inc_range(m.getBody()->getOperations()))
-        if (op.getName().getDialectNamespace() == "kir") op.erase();
+        if (StringRef d = op.getName().getDialectNamespace(); d == "kir" || d == "son") op.erase(); // son.pool holds a schedule's lambdas
     m->setAttr("kir.to_std", StringAttr::get(cx, std::to_string(live.size()) + " written, " + std::to_string(why.size()) + " kept as kir"));
   }
 };

@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts > $d/run.mlir && { mlir-runner -O2 $d/run.mlir -e main -entry-point-result=void > $d/out.txt; code=$?; } && test $code = 1 && FileCheck %s --check-prefix=OUT < $d/out.txt
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: d=$(mktemp -d) && mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts > $d/run.mlir && { mlir-runner -O2 $d/run.mlir -e main -entry-point-result=void > $d/out.txt; code=$?; } && test $code = 1 && FileCheck %s --check-prefix=OUT < $d/out.txt
 
 // Exceptions: a Kotlin program as TrikeShed's kir plugin imports it, with no change to the Kotlin.  `guarded` throws
 // IllegalArgumentException inside a try and catches it; `checked` calls kotlin.check with a lazy message; main calls
@@ -33,12 +33,10 @@
 //
 // CHECK: module attributes {kir.to_std = "3 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @guarded(%{{.*}}: i32) -> !llvm.ptr
-// CHECK-DAG: call @__kir_make_exception(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK-DAG: call @__kir_make_exception(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK-DAG: call @__kir_exception_matches(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
 // CHECK-LABEL: func.func @checked(%{{.*}}: i32) -> !llvm.ptr
-// CHECK: call @__kir_lambda_0(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_to_str(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_make_exception(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK: call @__kir_throw(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> ()
 // CHECK-LABEL: func.func @main()
 // CHECK: call @__kir_uncaught() : () -> ()
 // OUT: ok

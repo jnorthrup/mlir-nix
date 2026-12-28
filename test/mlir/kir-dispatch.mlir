@@ -1,5 +1,5 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // Virtual dispatch: an interface with two implementations, called through the interface.  The kir is the
 // importer's, with no change to the Kotlin.  `areaOf` calls `demo.Shape.area()`, which the interface does not
@@ -18,12 +18,13 @@
 // CHECK-LABEL: func.func @areaOf(%{{.*}}: !llvm.ptr) -> i32
 // CHECK: call @__kir_dispatch_0(%{{.*}}) : (!llvm.ptr) -> i32
 // CHECK-LABEL: func.func @__kir_dispatch_0(%{{.*}}: !llvm.ptr) -> i32
+// CHECK: llvm.intr.trap
 // CHECK: llvm.load %{{.*}} : !llvm.ptr -> i32
-// CHECK: arith.constant 2 : i32
+// CHECK: cf.switch %{{.*}} : i32, [
+// CHECK: 2: ^
+// CHECK: 4: ^
 // CHECK: call @area_1(%{{.*}}) : (!llvm.ptr) -> i32
-// CHECK: arith.constant 4 : i32
 // CHECK: call @area(%{{.*}}) : (!llvm.ptr) -> i32
-// CHECK: llvm.unreachable
 // OUT: 9
 // OUT-NEXT: 10
 module {

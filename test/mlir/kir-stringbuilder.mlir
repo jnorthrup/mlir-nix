@@ -1,10 +1,10 @@
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
-// RUN: d=$(mktemp -d) && (echo 'module {'; cat %S/../../lowered/kir/CcekRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') > $d/t.mlir && mlnix-opt $d/t.mlir --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" 2>&1 | FileCheck %s
+// RUN: mlnix-opt %s --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts | mlir-runner -O2 -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT
 
 // StringBuilder: a Kotlin program as TrikeShed's kir plugin imports it, with no change to the Kotlin.
 // A StringBuilder is [i32 class id 0x40000040][i32 length at 4][i32 capacity at 8][4 bytes][ptr data at 16],
-// with a growable heap buffer; append(String?, Int, Long, Boolean, Char) answers the builder itself, so chained
-// appends work; toString makes a String object; length reads the count.
+// with a growable heap buffer; append makes what it is given text and answers the builder itself, so chained appends
+// work; toString makes a String object; length reads the count.
 //
 //   package demo
 //   fun main() {
@@ -22,12 +22,12 @@
 // CHECK: module attributes {kir.to_std = "1 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @main()
 // CHECK: call @__kir_sb_new() : () -> !llvm.ptr
-// CHECK: call @__kir_sb_append_str(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_sb_append_int(%{{.*}}, %{{.*}}) : (!llvm.ptr, i32) -> !llvm.ptr
-// CHECK: call @__kir_sb_append_char(%{{.*}}, %{{.*}}) : (!llvm.ptr, i16) -> !llvm.ptr
-// CHECK: call @__kir_sb_append_bool(%{{.*}}, %{{.*}}) : (!llvm.ptr, i1) -> !llvm.ptr
+// CHECK: call @__kir_sb_append(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK: call @__kir_int_to_str(%{{.*}}) : (i32) -> !llvm.ptr
+// CHECK: call @__kir_char_to_str(%{{.*}}) : (i16) -> !llvm.ptr
+// CHECK: call @__kir_bool_to_str(%{{.*}}) : (i1) -> !llvm.ptr
 // CHECK: call @__kir_sb_to_string(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_sb_length(%{{.*}}) : (!llvm.ptr) -> i32
+// CHECK: call @__kir_len(%{{.*}}) : (!llvm.ptr) -> i32
 // OUT: hello 42!true
 // OUT-NEXT: a1b
 // OUT-NEXT: n=3
