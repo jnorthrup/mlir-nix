@@ -436,8 +436,9 @@ struct Lowering {
     b.create<cf::BranchOp>(loc, freeIt);
     b.setInsertionPointToEnd(freeIt);
     Value mem = b.create<LLVM::CoroFreeOp>(loc, ptr(), coroToken, coroHandle);
-    call("free", {}, mem, loc);
-    b.create<cf::BranchOp>(loc, ret, ValueRange{result ? result : nullPtr(loc)});
+    // the result comes out of what frees the frame: one that lived across a suspension point lies in the frame, and LLVM
+    // reads it there where it is used, which the return is, after this
+    b.create<cf::BranchOp>(loc, ret, ValueRange{call("__kir_coro_done", ptr(), {mem, result ? result : nullPtr(loc)}, loc)});
     return true;
   }
 
@@ -1682,6 +1683,10 @@ struct Lowering {
       // a comparison of two nullable primitives the front end did not cast is on the values in their boxes
       if (a[0].getType() == ptr() && a[1].getType() == ptr() && baseName(kts[0]) == baseName(kts[1]) && prim(baseName(kts[0])))
         for (unsigned i : {0, 1}) a[i] = b.create<LLVM::LoadOp>(loc, prim(baseName(kts[0])), at(a[i], 16, loc));
+      // and an ordering of a primitive and a nullable one of the same type on the value in the box
+      if (op != "EQEQ" && op != "EQEQEQ")
+        for (unsigned i : {0, 1})
+          if (Type p = a[1 - i].getType(); a[i].getType() == ptr() && p != ptr() && prim(baseName(kts[i])) == p) a[i] = coerce(a[i], p, kts[i], loc);
       if (a[0].getType() != a[1].getType())
         for (unsigned i : {0, 1}) if (!(a[i] = coerce(a[i], ptr(), kts[i], loc))) return fail("a call of " + n);
       Type t = a[0].getType();

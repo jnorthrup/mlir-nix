@@ -42,6 +42,8 @@
 // CHECK-DAG: call @ask(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK-DAG: llvm.intr.coro.suspend
 // CHECK-DAG: llvm.intr.coro.end
+// a coroutine's result comes out of the call that frees its frame: read after it, LLVM reads it in the freed frame
+// CHECK-DAG: call @__kir_coro_done(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // OUT: started
 // OUT-NEXT: ring0
 // OUT-NEXT: done

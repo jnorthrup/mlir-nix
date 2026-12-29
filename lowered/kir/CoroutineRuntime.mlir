@@ -27,6 +27,13 @@ func.func private @__kir_cont_new(%hdl: !llvm.ptr, %slot: !llvm.ptr) -> !llvm.pt
   return %p : !llvm.ptr
 }
 
+// Give a coroutine's frame back; its result is handed through, and LLVM must not see that it is the same (KirToStd.cpp's
+// coroutineReturn says why).
+func.func private @__kir_coro_done(%frame: !llvm.ptr, %result: !llvm.ptr) -> !llvm.ptr attributes {llvm.passthrough = ["noinline", "optnone"]} {
+  func.call @free(%frame) : (!llvm.ptr) -> ()
+  return %result : !llvm.ptr
+}
+
 func.func private @__kir_cont_context(%cont: !llvm.ptr) -> !llvm.ptr {
   %xp = llvm.getelementptr %cont[32] : (!llvm.ptr) -> !llvm.ptr, i8
   %x = llvm.load %xp : !llvm.ptr -> !llvm.ptr
