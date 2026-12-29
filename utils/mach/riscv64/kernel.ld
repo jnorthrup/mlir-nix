@@ -7,7 +7,8 @@ SECTIONS {
   . = 0x80000000;
   .text : { *(.text.boot) *(.text*) }
   .rodata : { *(.rodata*) *(.srodata*) }
-  .data : { *(.data*) *(.sdata*) }
+  . = ALIGN(8);
+  .data : { data_start = .; *(.data*) *(.sdata*) }
   . = ALIGN(8);
   .bss : { bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(8); bss_end = .; }
   . = ALIGN(16);

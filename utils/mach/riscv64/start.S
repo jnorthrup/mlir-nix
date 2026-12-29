@@ -37,6 +37,7 @@ boot:
     addi    t0, t0, 8
     j       1b
 2:  call    main
+machine_off:
 off:
     li      t0, 0x100000                // the test device: 0x5555 turns the machine off
     li      t1, 0x5555
@@ -46,7 +47,7 @@ off:
 
 // The machine's registers for ../runtime.mlir's turn and for machine.mlir: sleep until an interrupt is pending, mask and
 // unmask interrupts, and the machine timer's interrupt let through.
-    .globl  sleep, irqs_off, irqs_on, timer_irq_on
+    .globl  sleep, irqs_off, irqs_on, timer_irq_on, heap_collect, machine_off
 sleep:
     wfi
     ret
@@ -59,6 +60,29 @@ irqs_on:
 timer_irq_on:
     li      t0, 128                     // mie.MTIE
     csrs    mie, t0
+    ret
+
+// ../runtime.mlir's collection reads the stack from here up.  What a caller holds in a register that a call keeps is put
+// there first; what it holds in any other it has put there itself.
+heap_collect:
+    addi    sp, sp, -112
+    sd      ra, 0(sp)
+    sd      s0, 8(sp)
+    sd      s1, 16(sp)
+    sd      s2, 24(sp)
+    sd      s3, 32(sp)
+    sd      s4, 40(sp)
+    sd      s5, 48(sp)
+    sd      s6, 56(sp)
+    sd      s7, 64(sp)
+    sd      s8, 72(sp)
+    sd      s9, 80(sp)
+    sd      s10, 88(sp)
+    sd      s11, 96(sp)
+    mv      a0, sp
+    call    heap_collect_from
+    ld      ra, 0(sp)
+    addi    sp, sp, 112
     ret
 
 // A trap taken on this stack.  An interrupt: every register a call may change is kept, machine.mlir's irq runs on the

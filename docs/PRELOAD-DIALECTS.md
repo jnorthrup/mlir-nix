@@ -455,7 +455,7 @@ Steps:
    - Not done: an interrupt that appends to a port of its own (the timer's is only counted), and the serial line's
      input as one; a right handed across a call as one pointer to its cells; a ring's rows drained into cells; send-once rights,
      port sets, rights carried in a message, out-of-line memory; a page source with a life of its own (runtime.mlir's
-     malloc is one arena under every task, cut and never given back); a block device (virtio or any other) and a
+     heap is one under every task, 4 MiB, collected from the stack, the registers and the image's data); a block device (virtio or any other) and a
      filesystem server over it; a header for a loader that is neither aarch64's nor riscv's (Multiboot, UEFI's
      PE/COFF); an x86-64 start; riscv64 under firmware (supervisor mode behind OpenSBI); more than one core.
 

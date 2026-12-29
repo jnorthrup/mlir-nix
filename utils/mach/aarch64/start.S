@@ -69,6 +69,7 @@ boot:
     mov     w1, #0x301
     str     w1, [x0, #0x30]
     bl      main
+machine_off:
 off:
     movz    x0, #0x0008                 // PSCI SYSTEM_OFF, 0x84000008, by hvc: virt's conduit without EL2
     movk    x0, #0x8400, lsl #16
@@ -79,7 +80,7 @@ off:
 
 // The machine's registers for ../runtime.mlir's turn and for machine.mlir: sleep until an interrupt is pending, mask and
 // unmask interrupts, and the EL1 physical timer set to raise its interrupt a hundredth of a second from now.
-    .globl  sleep, irqs_off, irqs_on, timer_arm
+    .globl  sleep, irqs_off, irqs_on, timer_arm, heap_collect, machine_off
 sleep:
     wfi
     ret
@@ -96,6 +97,26 @@ timer_arm:
     msr     cntp_tval_el0, x0
     mov     x0, #1                      // ENABLE, not masked
     msr     cntp_ctl_el0, x0
+    ret
+
+// ../runtime.mlir's collection reads the stack from here up.  What a caller holds in a register that a call keeps is put
+// there first; what it holds in any other it has put there itself.
+heap_collect:
+    sub     sp, sp, #160
+    stp     x19, x20, [sp, #0]
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x26, [sp, #48]
+    stp     x27, x28, [sp, #64]
+    stp     x29, x30, [sp, #80]
+    stp     d8, d9, [sp, #96]
+    stp     d10, d11, [sp, #112]
+    stp     d12, d13, [sp, #128]
+    stp     d14, d15, [sp, #144]
+    mov     x0, sp
+    bl      heap_collect_from
+    ldp     x29, x30, [sp, #80]
+    add     sp, sp, #160
     ret
 
 // An interrupt taken at this level, on this stack: every register a call may change is kept (x0 to x18, x29, x30, and
