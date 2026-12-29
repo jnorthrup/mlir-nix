@@ -64,8 +64,9 @@ boot:
     orr     x0, x0, #(3 << 20)          // FPEN: no trap on the vector registers
     msr     cpacr_el1, x0
     isb
-    mov     x0, #0x09000000             // the PL011: UARTCR = UARTEN | TXE
-    mov     w1, #0x101
+    mov     x0, #0x09000000             // the PL011: UARTCR = UARTEN | TXE | RXE.  UARTLCR_H is left as it is: a write
+                                        // that turns the FIFOs on empties them, of what was typed before this too
+    mov     w1, #0x301
     str     w1, [x0, #0x30]
     bl      main
 off:

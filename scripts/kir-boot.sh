@@ -7,6 +7,8 @@
 #     ARCH    aarch64 (default) or riscv64
 #     MODULE  a test/mlir file holding a `module {` with kir and its runtime calls (default test/mlir/kir-ccek-context.mlir)
 #     irq     require that the boot took at least one interrupt (the QEMU -d int log)
+#     INPUT (environment)          a file that is the serial line's input, and the hosted run's standard input: it must end
+#                                  the module (a boot's line has no end of its own); default none
 #     QEMU_OPTIONS (environment)   extra QEMU arguments, e.g. a virtio-net device
 #
 # --kir-to-std links the kir runtime itself.  What that takes from libc is spliced in on the metal: exit and the memory
@@ -72,13 +74,13 @@ $LLVM_BIN/llvm-objcopy -O binary "$WORK/kernel.elf" "$WORK/kernel.img"
 # the same module run hosted, with the libc-based runtime (a module that ends in an uncaught exception exits 1, as the
 # JVM does: the code is reported, the output compared)
 set +e
-$LLVM_BIN/mlir-runner -O2 "$WORK/hosted.llvm.mlir" -e main -entry-point-result=void > "$WORK/hosted.txt"
+$LLVM_BIN/mlir-runner -O2 "$WORK/hosted.llvm.mlir" -e main -entry-point-result=void < "${INPUT:-/dev/null}" > "$WORK/hosted.txt"
 hosted=$?
 set -e
 
 # the boot; start.S turns the machine off when @main returns
 set +e
-timeout 25 $QEMU -m 64 -nographic -no-reboot ${QEMU_OPTIONS:-} -d int -D "$WORK/interrupts.txt" -kernel "$WORK/kernel.img" > "$WORK/booted.txt" 2> "$WORK/qemu.err"
+timeout 25 $QEMU -m 64 -nographic -no-reboot ${QEMU_OPTIONS:-} -d int -D "$WORK/interrupts.txt" -kernel "$WORK/kernel.img" < "${INPUT:-/dev/null}" > "$WORK/booted.txt" 2> "$WORK/qemu.err"
 status=$?
 set -e
 if [ "$status" -ne 0 ]; then

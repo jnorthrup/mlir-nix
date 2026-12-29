@@ -4,6 +4,7 @@
 //
 //   putchar        a byte to the 16550 at 0x1000_0000.  The line status register (5) says THRE, bit 5, when the
 //                  holding register is empty; then the byte goes to it (0)
+//   serial_poll    a byte the serial line has received, or -1 while there is none: DR, bit 0 of the line status register
 //   timer_arm      the machine timer set to interrupt a hundredth of a second from now: the time at 0x0200_BFF8 and
 //                  the time to interrupt at, at 0x0200_4000, both in ticks of 10 MHz.  Setting it takes the pending
 //                  interrupt away
@@ -36,6 +37,27 @@ func.func @putchar(%char: i32) -> i32 {
   %byte = arith.trunci %char : i32 to i8
   llvm.store volatile %byte, %data : i8, !llvm.ptr
   return %char : i32
+}
+
+func.func @serial_poll() -> i32 {
+  %data_at = arith.constant 268435456 : i64
+  %status_at = arith.constant 268435461 : i64
+  %data = llvm.inttoptr %data_at : i64 to !llvm.ptr
+  %status = llvm.inttoptr %status_at : i64 to !llvm.ptr
+  %dr = arith.constant 1 : i8
+  %none = arith.constant 0 : i8
+  %nothing = arith.constant -1 : i32
+  %now = llvm.load volatile %status : !llvm.ptr -> i8
+  %ready = arith.andi %now, %dr : i8
+  %has = arith.cmpi ne, %ready, %none : i8
+  %got = scf.if %has -> (i32) {
+    %char = llvm.load volatile %data : !llvm.ptr -> i8
+    %wide = arith.extui %char : i8 to i32
+    scf.yield %wide : i32
+  } else {
+    scf.yield %nothing : i32
+  }
+  return %got : i32
 }
 
 func.func @timer_arm() {

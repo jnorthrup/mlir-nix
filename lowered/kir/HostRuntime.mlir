@@ -7,6 +7,17 @@ func.func @await() -> i64 {
   return %one : i64
 }
 
+// the serial line is standard input, and its end is Ctrl-D: a line has no end of its own
+func.func private @getchar() -> i32
+func.func @serial_poll() -> i32 {
+  %none = arith.constant 0 : i32
+  %eot = arith.constant 4 : i32
+  %c = func.call @getchar() : () -> i32
+  %over = arith.cmpi slt, %c, %none : i32
+  %r = arith.select %over, %eot, %c : i32
+  return %r : i32
+}
+
 func.func @machine_start() {
   return
 }

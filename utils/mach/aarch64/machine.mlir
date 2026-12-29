@@ -4,6 +4,9 @@
 //
 //   putchar        a byte to the PL011 at 0x0900_0000.  The flag register (0x18) says TXFF, bit 5, while the transmit
 //                  FIFO is full; then the byte goes to the data register (0x00)
+//   serial_poll    a byte the serial line has received, or -1 while there is none: RXFE, bit 4 of the flag register, says
+//                  the receive FIFO is empty.  The line is polled, so a reader sleeps a tick (../runtime.mlir's await)
+//                  between two looks; QEMU keeps what comes meanwhile
 //   machine_start  the distributor and the CPU interface on, interrupt 30 enabled, every priority let through, and the
 //                  timer armed
 //   irq            an interrupt, entered from start.S's vector: acknowledged; the timer's is counted (tick) and the
@@ -45,6 +48,26 @@ func.func @putchar(%char: i32) -> i32 {
   }
   func.call @device_write(%data, %char) : (i64, i32) -> ()
   return %char : i32
+}
+
+func.func @serial_poll() -> i32 {
+  %data = arith.constant 150994944 : i64
+  %flags = arith.constant 150994968 : i64
+  %rxfe = arith.constant 16 : i32
+  %none = arith.constant 0 : i32
+  %nothing = arith.constant -1 : i32
+  %byte = arith.constant 255 : i32
+  %now = func.call @device_read(%flags) : (i64) -> i32
+  %empty = arith.andi %now, %rxfe : i32
+  %has = arith.cmpi eq, %empty, %none : i32
+  %got = scf.if %has -> (i32) {
+    %word = func.call @device_read(%data) : (i64) -> i32
+    %char = arith.andi %word, %byte : i32
+    scf.yield %char : i32
+  } else {
+    scf.yield %nothing : i32
+  }
+  return %got : i32
 }
 
 func.func @machine_start() {
