@@ -5,11 +5,11 @@
 // COROUTINE_SUSPENDED: what a coroutine that has suspended returns, compared by address only
 llvm.mlir.global internal constant @__kir_suspended("\00") : !llvm.array<1 x i8>
 
-// A continuation of a coroutine's suspension point (32 bytes): [i32 kind = 1][i32 pad][ptr coroutine handle]
-// [ptr result slot at 16][i8 resumed at 24][i8 armed at 25].
+// A continuation of a coroutine's suspension point (40 bytes): [i32 kind = 1][i32 pad][ptr coroutine handle]
+// [ptr result slot at 16][i8 resumed at 24][i8 armed at 25][ptr the coroutine's context at 32].
 func.func private @__kir_cont_new(%hdl: !llvm.ptr, %slot: !llvm.ptr) -> !llvm.ptr {
-  %c32 = arith.constant 32 : i64
-  %p = func.call @malloc(%c32) : (i64) -> !llvm.ptr
+  %c40 = arith.constant 40 : i64
+  %p = func.call @malloc(%c40) : (i64) -> !llvm.ptr
   %one = arith.constant 1 : i32
   llvm.store %one, %p : i32, !llvm.ptr
   %hp = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
@@ -21,7 +21,16 @@ func.func private @__kir_cont_new(%hdl: !llvm.ptr, %slot: !llvm.ptr) -> !llvm.pt
   llvm.store %zero, %rp : i8, !llvm.ptr
   %ap = llvm.getelementptr %p[25] : (!llvm.ptr) -> !llvm.ptr, i8
   llvm.store %zero, %ap : i8, !llvm.ptr
+  %null = llvm.mlir.zero : !llvm.ptr
+  %xp = llvm.getelementptr %p[32] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %null, %xp : !llvm.ptr, !llvm.ptr
   return %p : !llvm.ptr
+}
+
+func.func private @__kir_cont_context(%cont: !llvm.ptr) -> !llvm.ptr {
+  %xp = llvm.getelementptr %cont[32] : (!llvm.ptr) -> !llvm.ptr, i8
+  %x = llvm.load %xp : !llvm.ptr -> !llvm.ptr
+  return %x : !llvm.ptr
 }
 
 // Resume a continuation with a value: the value goes in its result slot, and if the coroutine is suspended (armed),

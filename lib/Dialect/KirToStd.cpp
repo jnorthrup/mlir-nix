@@ -24,13 +24,17 @@
 // A suspend function that may suspend is lowered as an LLVM coroutine (llvm.coro.id, coro.begin, coro.save,
 // coro.suspend, coro.end; the frame is aligned_alloc'd and freed at completion).  Its completion is a trailing
 // !llvm.ptr argument and its result is !llvm.ptr: the value, or the address of @__kir_suspended.  A continuation is
-// 32 bytes of the runtime (lowered/kir/CoroutineRuntime.mlir): i32 kind 1, i32 padding, ptr coroutine handle, ptr
-// result slot, i8 resumed, i8 armed.  A suspend block given to kotlin.coroutines.startCoroutine is lifted to its own
-// coroutine function; a suspendCoroutine block is lowered in place, handed the continuation of its suspension point.
-// A coroutine's CoroutineContext is a trailing !llvm.ptr argument after its completion; a startCoroutine block's context
-// is its completion's `context`.  Inside a coroutine kotlinx.coroutines.currentCoroutineContext() answers that argument.
+// 40 bytes of the runtime (lowered/kir/CoroutineRuntime.mlir): i32 kind 1, i32 padding, ptr coroutine handle, ptr
+// result slot, i8 resumed, i8 armed, ptr context.  A coroutine's CoroutineContext is a trailing !llvm.ptr argument after
+// its completion; inside a coroutine kotlinx.coroutines.currentCoroutineContext() answers that argument.  A suspendCoroutine
+// block is lowered in place, handed the continuation of its suspension point.
+// What resumes a coroutine is a kotlin.Result, as Kotlin lays it out: the value itself, or a failure (the runtime's
+// 0x40000011) that holds the exception.  A coroutine that ends in an exception after it has suspended resumes its
+// completion with one, and whoever is resumed with one throws what it holds.
+// A suspend lambda is a closure as every lambda is; its entry takes the closure, its parameters, a completion and a context,
+// whether its body suspends or not, so startCoroutine and a call of a suspend function value need not know.
 // A suspend function whose body has no suspension point is lowered as a plain function: Kotlin returns its value directly
-// when nothing suspends.
+// when nothing suspends.  One that overrides or can be overridden is a coroutine always, for a caller cannot tell which it has.
 //
 //===----------------------------------------------------------------------===//
 
@@ -158,9 +162,6 @@ struct Lowering {
   Value didSuspend;
   /// the single return block of a coroutine: one llvm.coro.end is the fallthrough
   Block *coroReturn = nullptr;
-  /// the `resumeWith` function a lifted startCoroutine block calls when it completes after suspending (empty: it resumes
-  /// its completion through __kir_cont_resume)
-  std::string completionResumeWith;
   /// while lowering a try: where an exception goes (its catch blocks, or its finally); null outside every try
   Block *exceptionTarget = nullptr;
   /// where an exception leaves this function (made on first need)
@@ -186,7 +187,6 @@ struct Lowering {
   /// `more` are slots; an array's loop has the array, its size for `last`, and no `more`.
   struct Counter { Value next, last, step, more, array; bool chars = false; };
   llvm::DenseMap<Value, Counter> counters; // by the kir value that is the iterator
-  std::string currentCatchType;             // the Kotlin type of the catch region around (for a module exception's payload)
   /// the loops a break or a continue can be of, the innermost last, each with the finallies that are outside it
   struct Loop { Block *condition, *after; size_t finallies; };
   SmallVector<Loop> loops;
@@ -332,6 +332,7 @@ struct Lowering {
               n == "kotlinx.coroutines.currentCoroutineContext()")
             found = true;
         }
+        if (auto c = dyn_cast<kir::CallOp>(op); c && c.getCallee() == "kotlin.coroutines.<get-coroutineContext>()") found = true;
         for (Region &child : op.getRegions()) visit(child);
       }
     };
@@ -402,45 +403,49 @@ struct Lowering {
     b.create<cf::BranchOp>(loc, ret, ValueRange{suspendedValue(loc)});
   }
 
-  /// Return from a coroutine with `result` (a reference; null for Unit): if it had suspended, resume its completion first
-  /// (or call the lifted block's completion resumeWith), free the frame, then llvm.coro.end and return.
+  /// The function of the module that hands a kotlin.coroutines.Continuation a Result: resumeWith of the class of the module
+  /// that it is, or the runtime's for the continuation of a suspension point.
+  bool resume(Value cont, Value result, Location loc) {
+    std::string lacking;
+    Table table = implementations("kotlin.coroutines.Continuation", "resumeWith(kotlin.Result<T of kotlin.coroutines.Continuation>)", &lacking);
+    if (!lacking.empty()) return fail("no lowered resumeWith of the continuation " + lacking);
+    if (table.empty()) call("__kir_cont_resume", {}, {cont, result}, loc);
+    else b.create<func::CallOp>(loc, dispatcher(table, "resume", {ptr(), ptr()}, Type(), "__kir_cont_resume", loc), ValueRange{cont, result});
+    return true;
+  }
+
+  /// The context of a continuation, in the same way.
+  bool contextOf(Value cont, Value &context, Location loc) {
+    std::string lacking;
+    Table table = implementations("kotlin.coroutines.Continuation", "<get-context>()", &lacking);
+    if (!lacking.empty()) return fail("no lowered context of the continuation " + lacking);
+    if (table.empty()) context = call("__kir_cont_context", ptr(), cont, loc);
+    else context = func::CallOp::create(b, loc, dispatcher(table, "context", ptr(), ptr(), "__kir_cont_context", loc), cont).getResult(0);
+    return true;
+  }
+
+  /// Return from a coroutine with `result` (a reference): if it had suspended, its completion is resumed with it first; then
+  /// the frame is freed, llvm.coro.end, and the function returns.  Without one it ends in the pending exception, which stays
+  /// pending for a caller that is still there, and is a failure for one that has to be resumed.
   bool coroutineReturn(Location loc, Value result) {
-    if (!result) result = nullPtr(loc);
     Block *notify = block(), *freeIt = block(), *ret = getCoroReturn(loc);
     Value had = b.create<LLVM::LoadOp>(loc, b.getI1Type(), didSuspend);
     b.create<cf::CondBranchOp>(loc, had, notify, ValueRange{}, freeIt, ValueRange{});
     b.setInsertionPointToEnd(notify);
-    if (!completionResumeWith.empty()) {
-      auto it = sh.callees.find(completionResumeWith);
-      if (it == sh.callees.end()) return fail("no " + completionResumeWith + " for the completion");
-      // a startCoroutine block hands a failure to its completion (as Kotlin's coroutine machinery does): the pending
-      // exception is cleared before resumeWith runs
-      b.create<LLVM::StoreOp>(loc, nullPtr(loc), exceptionGlobal(loc));
-      b.create<func::CallOp>(loc, it->second.fn, ValueRange{completion, nullPtr(loc)});
-    } else call("__kir_cont_resume", {}, {completion, result}, loc);
+    if (!resume(completion, result ? result : call("__kir_outcome", ptr(), nullPtr(loc), loc), loc)) return false;
     b.create<cf::BranchOp>(loc, freeIt);
     b.setInsertionPointToEnd(freeIt);
     Value mem = b.create<LLVM::CoroFreeOp>(loc, ptr(), coroToken, coroHandle);
     call("free", {}, mem, loc);
-    b.create<cf::BranchOp>(loc, ret, ValueRange{result});
+    b.create<cf::BranchOp>(loc, ret, ValueRange{result ? result : nullPtr(loc)});
     return true;
   }
 
-  /// The kir name of the `resumeWith` of a completion object's type, in the module, if there is one.
-  std::string resumeWithOf(Value completionArg) {
-    std::string prefix = (kotlinType(completionArg) + ".resumeWith(").str();
-    for (auto &e : sh.callees)
-      if (e.first().starts_with(prefix)) return e.first().str();
-    return {};
-  }
-
-  /// The context of a startCoroutine call: its completion object's `<get-context>()` when the module has that
-  /// function, else the empty context (null).
-  Value contextOf(Value completionArg, Value completionObj, Location loc) {
-    std::string prefix = (kotlinType(completionArg) + ".<get-context>(").str();
-    for (auto &e : sh.callees)
-      if (e.first().starts_with(prefix)) return func::CallOp::create(b, loc, e.second.fn, ValueRange{completionObj}).getResult(0);
-    return nullPtr(loc);
+  /// What a suspension point was given, in `slot`: the value, or the exception of a failure, thrown here.
+  bool resumedWith(kir::CallOp call, Value slot, Location loc) {
+    Value x = this->call("__kir_result_get", ptr(), b.create<LLVM::LoadOp>(loc, ptr(), slot).getResult(), loc);
+    checkException(loc);
+    return mapResult(call, x, {}, loc);
   }
 
   /// A lambda's body where it is called.  Its return goes to `exit`, with what it gives in `slot`; a return of a function
@@ -553,56 +558,6 @@ struct Lowering {
     return mapResult(call, array, "", loc);
   }
 
-  /// A startCoroutine block that may suspend: lifted to its own coroutine function (captures as arguments, then the
-  /// completion), called here with the captures and the completion object.  A block that completes synchronously
-  /// resumes the completion here; a suspended one resumes it from the coroutine when it completes.
-  bool liftSuspendBlock(Location loc, kir::CallOp call, kir::LambdaOp lam) {
-    Value completionObj = v(call.getArgs()[1]);
-    if (!completionObj) return fail("a startCoroutine with an unlowered completion");
-    std::string resumeWith = resumeWithOf(call.getArgs()[1]);
-    if (resumeWith.empty()) return fail("no resumeWith for the startCoroutine completion");
-    SmallVector<Value> caps = capturesOf(lam);
-    SmallVector<Type> ins;
-    SmallVector<Value> args;
-    for (Value cap : caps) {
-      Value x = v(cap);
-      if (!x) return fail("a capture of the startCoroutine block outside the core");
-      ins.push_back(x.getType());
-      args.push_back(x);
-    }
-    ins.append(2, ptr()); // the completion and the CoroutineContext
-    func::FuncOp lifted = make("__kir_block_" + Twine(sh.blocks++), ins, ptr(), loc);
-    lifted->setAttr("llvm.passthrough", b.getArrayAttr({b.getStringAttr("presplitcoroutine")}));
-    lifted->setAttr("kir.name", b.getStringAttr("startCoroutine block"));
-    Block *entry = lifted.addEntryBlock();
-    Lowering ll(sh, lifted);
-    ll.coroutine = true;
-    ll.completionResumeWith = resumeWith;
-    for (auto [cap, arg] : llvm::zip(caps, entry->getArguments())) ll.map.map(cap, arg);
-    ll.completion = entry->getArgument(entry->getNumArguments() - 2);
-    ll.coroutineContext = entry->getArgument(entry->getNumArguments() - 1);
-    ll.b.setInsertionPointToEnd(entry);
-    ll.beginCoroutine(loc);
-    Block *exit = ll.block();
-    if (!ll.inlineBody(lam, exit)) return fail("the startCoroutine block: " + ll.why);
-    if (!ll.ended()) ll.b.create<cf::BranchOp>(loc, exit);
-    ll.b.setInsertionPointToEnd(exit);
-    if (!ll.coroutineReturn(loc, Value())) return fail(ll.why); // the completion is given Unit: a lambda's return is Unit's
-    // at the call site: run it; if it finished without suspending, resume the completion now
-    args.push_back(completionObj);
-    args.push_back(contextOf(call.getArgs()[1], completionObj, loc));
-    Value r = b.create<func::CallOp>(loc, lifted, args).getResult(0);
-    checkException(loc);
-    Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, suspendedValue(loc));
-    Block *notSuspended = block(), *after = block();
-    b.create<cf::CondBranchOp>(loc, isSuspended, after, ValueRange{}, notSuspended, ValueRange{});
-    b.setInsertionPointToEnd(notSuspended);
-    b.create<func::CallOp>(loc, sh.callees.find(resumeWith)->second.fn, ValueRange{completionObj, nullPtr(loc)});
-    b.create<cf::BranchOp>(loc, after);
-    b.setInsertionPointToEnd(after);
-    return true;
-  }
-
   /// suspendCoroutine(block): make the continuation of this suspension point, lower the block in place with it as
   /// its parameter, and suspend here unless the block resumed the continuation synchronously.
   bool lowerSuspendCoroutine(kir::CallOp call) {
@@ -613,6 +568,7 @@ struct Lowering {
     if (lam.getBody().front().getNumArguments() != 1) return fail("a suspendCoroutine block of not one parameter");
     Value slot = entrySlot(ptr(), loc);
     Value cont = this->call("__kir_cont_new", ptr(), {coroHandle, slot}, loc);
+    b.create<LLVM::StoreOp>(loc, coroutineContext, at(cont, 32, loc));
     Block *afterBody = block();
     map.map(lam.getBody().front().getArgument(0), cont);
     if (!inlineBody(lam, afterBody)) return false;
@@ -627,7 +583,7 @@ struct Lowering {
     b.setInsertionPointToEnd(sync);
     suspendHere(loc, after, cont);
     b.setInsertionPointToEnd(after);
-    return mapResult(call, b.create<LLVM::LoadOp>(loc, ptr(), slot), {}, loc);
+    return resumedWith(call, slot, loc);
   }
 
   /// Resolve a static by the name kir gives it, running its class's initializer guard first when it has one.
@@ -738,7 +694,8 @@ struct Lowering {
     auto known = sh.classes.find(name);
     for (auto &e : sh.classes)
       if (e.second.concrete && (e.first() == name || llvm::is_contained(e.second.ancestors, name.str()))) ids.push_back(e.second.id);
-    if (ids.empty() && known == sh.classes.end()) return {};
+    bool exception = !classesOf(name).empty();
+    if (ids.empty() && known == sh.classes.end() && !exception) return {};
     llvm::sort(ids);
     Block *some = block(), *join = block();
     join->addArgument(b.getI1Type(), loc);
@@ -746,6 +703,7 @@ struct Lowering {
     b.create<cf::CondBranchOp>(loc, notNull, some, ValueRange{}, join, ValueRange{no});
     b.setInsertionPointToEnd(some);
     Value id = LLVM::LoadOp::create(b, loc, b.getI32Type(), x), is = no;
+    if (exception) is = call("__kir_is_exception", b.getI1Type(), {x, stringConstant(loc, (":" + name + ":").str())}, loc);
     for (unsigned c : ids) is = arith::OrIOp::create(b, loc, is, arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq, id, int32(c, loc)));
     b.create<cf::BranchOp>(loc, join, ValueRange{is});
     b.setInsertionPointToEnd(join);
@@ -883,7 +841,10 @@ struct Lowering {
     if (other.empty()) {
       LLVM::Trap::create(d.b, loc);
       d.b.create<LLVM::UnreachableOp>(loc);
-    } else d.b.create<func::ReturnOp>(loc, ValueRange{d.call(other, result, entry->getArguments(), loc)});
+    } else {
+      Value x = d.call(other, result, entry->getArguments(), loc);
+      d.b.create<func::ReturnOp>(loc, result ? ValueRange{x} : ValueRange{});
+    }
     return f;
   }
 
@@ -943,6 +904,10 @@ struct Lowering {
       if (const ClassInfo &ci = e.second; ci.concrete && ci.enumClass && !resolveMethod(ci.name, "toString()").fn &&
                                           (name == "kotlin.Any" || ci.name == name.str() || llvm::is_contained(ci.ancestors, name.str())))
         table.push_back({ci.id, Callee{sh.library.lookup("kotlin.Enum.<get-name>()"), {}, false}});
+    for (auto &e : sh.classes) // an exception that has none is its name and message
+      if (const ClassInfo &ci = e.second; ci.concrete && moduleThrowable(ci.name) && !resolveMethod(ci.name, "toString()").fn &&
+                                          (name == "kotlin.Any" || ci.name == name.str() || llvm::is_contained(ci.ancestors, name.str()) || !classesOf(name).empty()))
+        table.push_back({ci.id, Callee{sh.library.lookup("kotlin.Throwable.toString()"), {}, false}});
     if (table.empty()) return call("__kir_to_str", ptr(), x, loc);
     llvm::sort(table, [](const auto &p, const auto &q) { return p.first < q.first; });
     // a type that is no other's and is not null has one toString
@@ -1003,13 +968,18 @@ struct Lowering {
   /// A call of a coroutine: the arguments, then this coroutine's continuation and context; suspends here when it does, and
   /// gives the result slot after it resumes.
   bool callCoroutine(kir::CallOp call, Callee f, SmallVectorImpl<Value> &args) {
+    return awaitCall(call, [&](Value cont) {
+      args.push_back(cont);
+      args.push_back(coroutineContext);
+      return func::CallOp::create(b, call.getLoc(), f.fn, args).getResult(0);
+    });
+  }
+  bool awaitCall(kir::CallOp call, llvm::function_ref<Value(Value)> run) {
     Location loc = call.getLoc();
     if (!coroutine || !coroHandle) return fail("a suspend call outside a coroutine: " + call.getCallee());
     Value slot = entrySlot(ptr(), loc);
     Value cont = this->call("__kir_cont_new", ptr(), {coroHandle, slot}, loc);
-    args.push_back(cont);
-    args.push_back(coroutineContext);
-    Value r = func::CallOp::create(b, loc, f.fn, args).getResult(0);
+    Value r = run(cont);
     checkException(loc);
     Value isSuspended = b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, r, suspendedValue(loc));
     Block *goSuspend = block(), *sync = block(), *after = block();
@@ -1020,17 +990,28 @@ struct Lowering {
     b.setInsertionPointToEnd(goSuspend);
     suspendHere(loc, after, cont);
     b.setInsertionPointToEnd(after);
-    return mapResult(call, b.create<LLVM::LoadOp>(loc, ptr(), slot), {}, loc);
+    return resumedWith(call, slot, loc);
   }
 
-  /// Whether a lambda is lowered where it stands rather than as a value: a startCoroutine or suspendCoroutine block.
+  /// The entry of a suspend function value called: the closure, its arguments, a completion and a context, all references.
+  Value enter(ArrayRef<Value> a, Value completion, Value context, Location loc) {
+    SmallVector<Value> args{b.create<LLVM::LoadOp>(loc, ptr(), at(a[0], 8, loc))};
+    llvm::append_range(args, a);
+    args.append({completion, context});
+    SmallVector<Type> refs(args.size() - 1, ptr());
+    return LLVM::CallOp::create(b, loc, LLVM::LLVMFunctionType::get(ptr(), refs), args).getResult();
+  }
+
+  static bool isSuspend(StringRef type) { return baseName(type).starts_with("kotlin.coroutines.SuspendFunction"); }
+
+  /// Whether a lambda is lowered where it stands rather than as a value: a suspendCoroutine block.
   static bool isInlineBlock(kir::LambdaOp lam) {
     Value res = lam.getResult();
     if (!res.hasOneUse()) return false;
     auto call = dyn_cast<kir::CallOp>(*res.getUsers().begin());
     if (!call) return false;
     StringRef n = call.getCallee();
-    return n.starts_with("kotlin.coroutines.startCoroutine(") || n.starts_with("kotlin.coroutines.suspendCoroutine(") ||
+    return n.starts_with("kotlin.coroutines.suspendCoroutine(") ||
            n.starts_with("kotlin.coroutines.suspendCoroutineUninterceptedOrReturn(");
   }
 
@@ -1061,6 +1042,11 @@ struct Lowering {
       ins.push_back(pt);
     }
     Type kotlinResult = lam.getFunctionType().getResult(0), result = ty(kotlinResult);
+    bool suspends = isSuspend(kotlinType(lam.getResult()));
+    if (suspends) {
+      ins.append(2, ptr());
+      result = ptr();
+    }
     func::FuncOp lifted = make("__kir_lambda_" + Twine(number), ins, result ? TypeRange{result} : TypeRange{}, loc);
     Block *entry = lifted.addEntryBlock();
     Lowering ll(sh, lifted);
@@ -1071,6 +1057,13 @@ struct Lowering {
       ll.jumps[name] = ll.b.create<LLVM::LoadOp>(loc, ptr(), ll.at(entry->getArgument(0), 16 + 8 * int(caps.size() + i), loc));
     for (auto [i, p] : llvm::enumerate(params.getArguments())) ll.map.map(p, entry->getArgument(1 + i));
     ll.self = label;
+    if (suspends && maySuspendIn(lam, sh.coroutines, /*lambdas=*/false)) {
+      lifted->setAttr("llvm.passthrough", b.getArrayAttr({b.getStringAttr("presplitcoroutine")}));
+      ll.coroutine = true;
+      ll.completion = entry->getArgument(entry->getNumArguments() - 2);
+      ll.coroutineContext = entry->getArgument(entry->getNumArguments() - 1);
+      ll.beginCoroutine(loc);
+    }
     if (!ll.body(lam.getBody(), loc)) return fail("the lambda: " + ll.why);
     // the entry: the lambda itself when it takes and gives references alone
     func::FuncOp door = lifted;
@@ -1102,6 +1095,7 @@ struct Lowering {
     });
     if (left) {
       Value jump = jumps[self] = b.create<LLVM::AllocaOp>(loc, ptr(), b.getI64Type(), int64(4, loc));
+      b.create<LLVM::StoreOp>(loc, int32(0x40000010, loc), jump);
       b.create<LLVM::StoreOp>(loc, stringConstant(loc, ""), at(jump, 24, loc));
     }
     Block *first = block();
@@ -1137,6 +1131,7 @@ struct Lowering {
 
   /// A class of the runtime's exceptions and all it extends, each between colons; empty for one the runtime does not know.
   static std::string classesOf(StringRef name) {
+    if (name == "kotlin.Throwable") name = "java.lang.Throwable"; // one class, of two names
     if (name != "java.lang.Throwable" && throwableAbove(name).empty()) return {};
     std::string all = ":";
     for (StringRef c = name; !c.empty(); c = throwableAbove(c)) all += (c + ":").str();
@@ -1147,7 +1142,7 @@ struct Lowering {
     auto it = sh.classes.find(n);
     if (it == sh.classes.end()) return false;
     for (const std::string &c : it->second.chain)
-      if (c != n.str() && (c == "java.lang.Throwable" || !throwableAbove(c).empty())) return true;
+      if (c != n.str() && (c == "java.lang.Throwable" || c == "kotlin.Throwable" || !throwableAbove(c).empty())) return true;
     return false;
   }
   /// The classes string of a module class that extends a runtime Throwable: its own name, its module superclasses, then
@@ -1162,6 +1157,35 @@ struct Lowering {
     }
     return all + "kotlin.Throwable:";
   }
+  /// What the constructor of java.lang.Throwable does to an instance of a class of the module: its record, a runtime exception
+  /// of its class's name, the message and all that it is, is at 8.  The class is the instance's, not the constructor's.
+  func::FuncOp throwableInit(Location loc) {
+    auto [known, added] = sh.dispatchers.try_emplace("throwable");
+    if (!added) return known->second;
+    func::FuncOp f = known->second = make("__kir_throwable_init", {ptr(), ptr()}, {}, loc);
+    Block *entry = f.addEntryBlock();
+    Lowering d(sh, f);
+    SmallVector<int32_t> ids;
+    SmallVector<Block *> targets;
+    for (auto &e : sh.classes) {
+      const ClassInfo &ci = e.second;
+      if (!ci.concrete || !moduleThrowable(ci.name)) continue;
+      ids.push_back(int32_t(ci.id));
+      targets.push_back(d.block());
+      d.b.setInsertionPointToEnd(targets.back());
+      Value record = d.call("__kir_make_exception", ptr(), {d.stringConstant(loc, ci.name), entry->getArgument(1), d.stringConstant(loc, throwClassesOf(ci.name))}, loc);
+      d.b.create<LLVM::StoreOp>(loc, record, d.at(entry->getArgument(0), 8, loc));
+      d.b.create<func::ReturnOp>(loc);
+    }
+    Block *none = d.block();
+    d.b.setInsertionPointToEnd(none);
+    d.b.create<func::ReturnOp>(loc);
+    d.b.setInsertionPointToEnd(entry);
+    Value id = d.b.create<LLVM::LoadOp>(loc, d.b.getI32Type(), entry->getArgument(0));
+    d.b.create<cf::SwitchOp>(loc, id, none, ValueRange{}, ArrayRef<int32_t>(ids), BlockRange(targets), SmallVector<ValueRange>(targets.size()));
+    return f;
+  }
+
   /// Throw a runtime exception where `ok` does not hold; its message is made there.
   void guard(Value ok, StringRef name, llvm::function_ref<Value()> message, Location loc) {
     Block *bad = block(), *on = block();
@@ -1193,15 +1217,7 @@ struct Lowering {
       b.setInsertionPointToEnd(thrown);
     }
     if (coroutine) {
-      // a startCoroutine block hands its failure to its completion (as Kotlin's coroutine machinery does): clear the
-      // exception, call resumeWith, and return the suspended sentinel so the call site does not call it again
-      if (auto it = sh.callees.find(completionResumeWith); it != sh.callees.end()) {
-        b.create<LLVM::StoreOp>(loc, nullPtr(loc), exceptionGlobal(loc));
-        b.create<func::CallOp>(loc, it->second.fn, ValueRange{completion, nullPtr(loc)});
-        Value mem = b.create<LLVM::CoroFreeOp>(loc, ptr(), coroToken, coroHandle);
-        call("free", {}, mem, loc);
-        b.create<cf::BranchOp>(loc, getCoroReturn(loc), ValueRange{suspendedValue(loc)});
-      } else coroutineReturn(loc, nullPtr(loc));
+      coroutineReturn(loc, Value());
       return exceptionExit;
     }
     if (entry) {
@@ -1263,11 +1279,9 @@ struct Lowering {
         b.create<LLVM::StoreOp>(loc, nullPtr(loc), excAddr);
         Value outer = currentException;
         currentException = exc;
-        std::string outerType = std::exchange(currentCatchType, baseName(co.getType()).str());
         Value caught;
         if (!region(co.getBody(), caught) || !give(caught, resultSlot, rt, normal, loc)) return false;
         currentException = outer;
-        currentCatchType = outerType;
         b.setInsertionPointToEnd(next);
       }
     // no catch matched: the exception stays pending; run finally, then propagate
@@ -1331,7 +1345,7 @@ struct Lowering {
     }
     Type t = coroutine ? ptr() : fn.getFunctionType().getNumResults() ? fn.getFunctionType().getResult(0) : Type();
     Value x;
-    if (t && !(coroutine && unit(r.getValues()[0].getType())))
+    if (t)
       if (x = as(r.getValues()[0], t, loc); !x) return fail("a return of another type than the function's");
     if (!leave(0)) return false;
     if (coroutine) return coroutineReturn(loc, x);
@@ -1470,7 +1484,7 @@ struct Lowering {
     if (auto o = dyn_cast<kir::ObjectOp>(op)) {
       StringRef name = o.getName();
       // the empty context is the null pointer
-      if (name == "kotlin.coroutines.EmptyCoroutineContext") { map.map(o.getResult(), nullPtr(loc)); return true; }
+      if (name == "kotlin.coroutines.EmptyCoroutineContext" || name == "kotlin.Result.Companion") { map.map(o.getResult(), nullPtr(loc)); return true; }
       if (!sh.classes.count(name)) return fail("an object of a class not in the module: " + name);
       if (!sh.callees.contains((name + ".<init>()").str())) return fail("an object whose constructor stays kir: " + name);
       if (auto g = sh.clinitGuards.find(name); g != sh.clinitGuards.end()) {
@@ -1486,14 +1500,8 @@ struct Lowering {
     }
     if (auto th = dyn_cast<kir::ThrowOp>(op)) {
       Value x = v(th.getValue());
-      StringRef name = baseName(kotlinType(th.getValue()));
-      if (!x) return fail("a throw of " + name);
-      if (sh.classes.contains(name)) {
-        // a module class that extends a runtime Throwable: wrapped once, its instance as the message slot's payload
-        if (!moduleThrowable(name)) return fail("a throw of " + name);
-        Value wrap = call("__kir_wrap_exception", ptr(), {x, stringConstant(loc, name), stringConstant(loc, throwClassesOf(name))}, loc);
-        b.create<LLVM::StoreOp>(loc, wrap, exceptionGlobal(loc));
-      } else b.create<LLVM::StoreOp>(loc, x, exceptionGlobal(loc));
+      if (!x) return fail("a throw of " + kotlinType(th.getValue()));
+      b.create<LLVM::StoreOp>(loc, x, exceptionGlobal(loc));
       b.create<cf::BranchOp>(loc, thrown(loc));
       return true;
     }
@@ -1508,10 +1516,7 @@ struct Lowering {
     }
     if (auto cp = dyn_cast<kir::CatchParamOp>(op)) {
       if (!currentException) return fail("kir.catch_param outside a catch");
-      Value bound = currentException;
-      if (!currentCatchType.empty() && sh.classes.contains(currentCatchType) && moduleThrowable(currentCatchType))
-        bound = b.create<LLVM::LoadOp>(loc, ptr(), at(bound, 16, loc));
-      map.map(cp.getResult(), bound);
+      map.map(cp.getResult(), currentException);
       return true;
     }
     if (isa<kir::UnreachableOp>(op)) { b.create<LLVM::UnreachableOp>(loc); return true; }
@@ -1592,6 +1597,7 @@ struct Lowering {
     auto it = sh.callees.find(target);
     if (it == sh.callees.end()) return fail("a function reference to " + target + ", which stays kir");
     Callee c = it->second;
+    if (c.coroutine || isSuspend(kotlinType(fr.getResult()))) return fail("a reference to the suspend function " + target);
     FunctionType kt = c.kotlin;
     if (!kt || kt.getNumResults() != 1) return fail("a function reference to " + target + " that does not give one value");
     auto inputs = kt.getInputs();
@@ -1656,24 +1662,6 @@ struct Lowering {
     if (!lowerFor(call, done)) return false;
     if (done) return true;
     if (auto lam = inlined(call)) return lowerInlined(call, lam);
-    // kotlin.coroutines.startCoroutine(block, completion): the block is a lambda.  One that may suspend is lifted to a
-    // coroutine of its own; one that does not suspends nowhere, so its body is lowered in place.
-    if (head == "kotlin.coroutines.startCoroutine" && call.getArgs().size() == 2) {
-      auto lam = call.getArgs()[0].getDefiningOp<kir::LambdaOp>();
-      if (!lam) return fail("a startCoroutine of a block that is not a lambda");
-      if (lam.getBody().front().getNumArguments() != 0) return fail("a startCoroutine block with parameters");
-      if (maySuspendIn(lam, sh.coroutines, /*lambdas=*/true)) return liftSuspendBlock(loc, call, lam);
-      Value completionObj = v(call.getArgs()[1]);
-      if (!completionObj) return fail("a startCoroutine with an unlowered completion");
-      std::string resumeWith = resumeWithOf(call.getArgs()[1]);
-      if (resumeWith.empty()) return fail("no resumeWith for the startCoroutine completion");
-      Block *after = block();
-      if (!inlineBody(lam, after)) return false;
-      if (!ended()) b.create<cf::BranchOp>(loc, after);
-      b.setInsertionPointToEnd(after);
-      b.create<func::CallOp>(loc, sh.callees.find(resumeWith)->second.fn, ValueRange{completionObj, nullPtr(loc)});
-      return true;
-    }
     // kotlin.coroutines.suspendCoroutine(block): the continuation of this suspension point, to the block
     if (n.starts_with("kotlin.coroutines.suspendCoroutine(") && call.getArgs().size() == 1)
       return lowerSuspendCoroutine(call);
@@ -1717,8 +1705,41 @@ struct Lowering {
       }
       return r ? give(r) : fail("a call of " + n);
     }
+    // startCoroutine(block, [receiver,] completion): the block's entry, with the completion's context; the completion is
+    // resumed here with what it gives when it does not suspend
+    if (head == "kotlin.coroutines.startCoroutine" && a.size() >= 2 && llvm::all_of(a, [&](Value x) { return x.getType() == ptr(); })) {
+      Value context;
+      if (!contextOf(a.back(), context, loc)) return false;
+      Value result = this->call("__kir_outcome", ptr(), enter(ArrayRef<Value>(a).drop_back(), a.back(), context, loc), loc);
+      Block *now = block(), *after = block();
+      b.create<cf::CondBranchOp>(loc, b.create<LLVM::ICmpOp>(loc, LLVM::ICmpPredicate::eq, result, suspendedValue(loc)), after, ValueRange{}, now, ValueRange{});
+      b.setInsertionPointToEnd(now);
+      if (!resume(a.back(), result, loc)) return false;
+      b.create<cf::BranchOp>(loc, after);
+      b.setInsertionPointToEnd(after);
+      checkException(loc);
+      return true;
+    }
+    if (n.starts_with("kotlin.coroutines.SuspendFunction") && head.ends_with(".invoke") && a[0].getType() == ptr()) {
+      SmallVector<Type> refs(a.size(), ptr());
+      if (!coerceArgs(a, kts, refs, loc, n)) return false;
+      return awaitCall(call, [&](Value cont) { return enter(a, cont, coroutineContext, loc); });
+    }
+    if (n.starts_with("kotlin.coroutines.Continuation.resumeWith(") || n.starts_with("kotlin.coroutines.resumeWithException(")) {
+      Value result = a[1];
+      if (head.ends_with("Exception")) {
+        result = this->call("__kir_failure", ptr(), result, loc);
+      }
+      if (!resume(a[0], result, loc)) return false;
+      checkException(loc);
+      return true;
+    }
+    if (n == "kotlin.coroutines.Continuation.<get-context>()") {
+      Value context;
+      return contextOf(a[0], context, loc) && give(context);
+    }
     // the context of this coroutine
-    if (n == "kotlinx.coroutines.currentCoroutineContext()" && a.empty())
+    if ((n == "kotlinx.coroutines.currentCoroutineContext()" || n == "kotlin.coroutines.<get-coroutineContext>()") && a.empty())
       return coroutine && coroutineContext ? give(coroutineContext) : fail("currentCoroutineContext outside a coroutine");
     // Kotlin's coroutine context: the Element found by its Key, and the context made of elements
     if (head == "kotlin.coroutines.AbstractCoroutineContextElement.<init>" && a.size() == 2 && a[0].getType() == ptr()) {
@@ -1734,7 +1755,8 @@ struct Lowering {
     if (a.size() == 2 && n.starts_with("kotlin.coroutines.resume(")) {
       Value x = coerce(a[1], ptr(), kts[1], loc);
       if (!x) return fail("a resume of a type not lowered: " + n);
-      this->call("__kir_cont_resume", {}, {a[0], x}, loc);
+      if (!resume(a[0], x, loc)) return false;
+      checkException(loc);
       return true;
     }
     // `x!!`: the null check, and the value
@@ -1794,15 +1816,20 @@ struct Lowering {
     // an exception made, of a message or none and of a cause, which is not kept; and its message
     if (StringRef made = head; made.consume_back(".<init>"))
       if (a.size() >= 1 && a[0].getType() == ptr() && sh.classes.contains(baseName(kotlinType(call.getArgs()[0]))) && moduleThrowable(baseName(kotlinType(call.getArgs()[0]))))
-        return true; // a module exception's super constructor: the wrapper is made where it is thrown
+      { // a module exception's super constructor
+        bool said = a.size() > 1 && baseName(kts[1]) == "kotlin.String";
+        b.create<func::CallOp>(loc, throwableInit(loc), ValueRange{a[0], said ? a[1] : nullPtr(loc)});
+        return true;
+      }
     if (StringRef made = head; made.consume_back(".<init>"))
       if (std::string classes = classesOf(made); !classes.empty()) {
         unsigned params = n.ends_with("()") ? 0 : 1 + n.count(',');
         if (a.size() != params || (params && baseName(n.substr(head.size() + 1).split(',').first.rtrim(')')) != "kotlin.String")) return fail("a call of " + n);
+        if (made == "kotlin.Throwable") made = "java.lang.Throwable";
         return give(this->call("__kir_make_exception", ptr(), {stringConstant(loc, made), params ? a[0] : nullPtr(loc), stringConstant(loc, classes)}, loc));
       }
-    if (StringRef of = head; of.consume_back(".<get-message>") && a.size() == 1 && !classesOf(of).empty())
-      return give(b.create<LLVM::LoadOp>(loc, ptr(), at(a[0], 16, loc)));
+    if (StringRef of = head; of.consume_back(".<get-message>") && a.size() == 1 && (!classesOf(of).empty() || moduleThrowable(of)))
+      return give(this->call("__kir_message", ptr(), a[0], loc));
     // a constructor of a class of the module: with the receiver first it is a call on an instance (super/this); without
     // it, it makes an instance
     if (StringRef owner = head; owner.consume_back(".<init>"))
@@ -2165,8 +2192,16 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
     // every kir.func, those inside kir.class too
     SmallVector<kir::FuncOp> fns;
     m.walk([&](kir::FuncOp f) { fns.push_back(f); });
-    // which suspend functions are coroutines: one that calls suspendCoroutine, or calls a coroutine (fixed point).
-    // A lambda's body does not count for the function around it; a startCoroutine block is decided at its call.
+    // which suspend functions are coroutines: one that calls suspendCoroutine, or calls a coroutine (fixed point), or a
+    // suspend function whose body is not here: a function value's, an interface's.  So one that such a call can come to is one
+    // too.  A lambda's body does not count for the function around it.
+    llvm::StringSet<> bodied;
+    for (kir::FuncOp k : fns) {
+      if (k.getBody().front().empty()) continue;
+      bodied.insert(k.getSymName());
+      if (k->hasAttr("suspend") && (k->hasAttr("open") || k->hasAttr("overrides"))) sh.coroutines.insert(k.getSymName());
+    }
+    m.walk([&](kir::CallOp c) { if (c->hasAttr("suspend") && !bodied.contains(c.getCallee())) sh.coroutines.insert(c.getCallee()); });
     for (bool changed = true; changed;) {
       changed = false;
       for (kir::FuncOp k : fns)

@@ -15,6 +15,8 @@
 //   1                    a node of a context: key at 8, element at 16, next at 24
 //   0x40000001 to 8      a box of an Int, Long, Boolean, Byte, Short, Char, Float, Double: its bits at 16, as an i64
 //   0x40000009           Unit, where a reference to it is wanted: the one object @__kir_unit
+//   (a module's own exception, a class that extends Throwable, has such a record at 8 in place of a key)
+//   0x40000011           a failure, of kotlin.Result: its exception at 8
 //   0x40000010           an exception: its class's name at 8, its message (or null) at 16, at 24 its class and all it is a
 //                        subclass of, each between colons
 //   0x40000020           a String: i32 length at 4, its characters from 8 and a NUL.  They are bytes of UTF-8: a character
@@ -209,21 +211,24 @@ func.func private @__kir_make_exception(%name: !llvm.ptr, %message: !llvm.ptr, %
   return %p : !llvm.ptr
 }
 
-// an exception of a module class that extends Throwable: the runtime object carries its class's name at 8, the module
-// instance at 16 (where a runtime exception's message is), and its classes string at 24
-func.func private @__kir_wrap_exception(%obj: !llvm.ptr, %name: !llvm.ptr, %classes: !llvm.ptr) -> !llvm.ptr {
-  %c32 = arith.constant 32 : i64
-  %id = arith.constant 1073741840 : i32
-  %e = func.call @__kir_new(%id, %c32) : (i32, i64) -> !llvm.ptr
-  %np = llvm.getelementptr %e[8] : (!llvm.ptr) -> !llvm.ptr, i8
-  llvm.store %name, %np : !llvm.ptr, !llvm.ptr
-  %mp = llvm.getelementptr %e[16] : (!llvm.ptr) -> !llvm.ptr, i8
-  llvm.store %obj, %mp : !llvm.ptr, !llvm.ptr
-  %cp = llvm.getelementptr %e[24] : (!llvm.ptr) -> !llvm.ptr, i8
-  llvm.store %classes, %cp : !llvm.ptr, !llvm.ptr
-  return %e : !llvm.ptr
+// the record of an exception: a runtime one is its own, a module's (an instance of a class that extends Throwable) has it at 8
+func.func private @__kir_exception_record(%e: !llvm.ptr) -> !llvm.ptr {
+  %exception = arith.constant 1073741840 : i32
+  %id = llvm.load %e : !llvm.ptr -> i32
+  %own = arith.cmpi eq, %id, %exception : i32
+  cf.cond_br %own, ^done(%e : !llvm.ptr), ^held
+^held:
+  %rp = llvm.getelementptr %e[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %r = llvm.load %rp : !llvm.ptr -> !llvm.ptr
+  cf.br ^done(%r : !llvm.ptr)
+^done(%x: !llvm.ptr):
+  return %x : !llvm.ptr
 }
-
+func.func private @__kir_exception_str(%e: !llvm.ptr) -> !llvm.ptr attributes {kir.names = ["kotlin.Throwable.toString()"]} {
+  %r = func.call @__kir_exception_record(%e) : (!llvm.ptr) -> !llvm.ptr
+  %s = func.call @__kir_to_str(%r) : (!llvm.ptr) -> !llvm.ptr
+  return %s : !llvm.ptr
+}
 func.func private @__kir_throw(%name: !llvm.ptr, %message: !llvm.ptr, %classes: !llvm.ptr) {
   %e = func.call @__kir_make_exception(%name, %message, %classes) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
   %pending = llvm.mlir.addressof @__kir_exception : !llvm.ptr
@@ -232,7 +237,8 @@ func.func private @__kir_throw(%name: !llvm.ptr, %message: !llvm.ptr, %classes: 
 }
 
 // whether a catch of ":class:" takes the exception: the class is among those the exception is
-func.func private @__kir_exception_matches(%e: !llvm.ptr, %class: !llvm.ptr) -> i1 {
+func.func private @__kir_exception_matches(%thrown: !llvm.ptr, %class: !llvm.ptr) -> i1 {
+  %e = func.call @__kir_exception_record(%thrown) : (!llvm.ptr) -> !llvm.ptr
   %cp = llvm.getelementptr %e[24] : (!llvm.ptr) -> !llvm.ptr, i8
   %classes = llvm.load %cp : !llvm.ptr -> !llvm.ptr
   %false = arith.constant false
@@ -248,6 +254,116 @@ func.func private @__kir_pending() -> i1 {
   return %is : i1
 }
 
+func.func private @__kir_message(%e: !llvm.ptr) -> !llvm.ptr {
+  %r = func.call @__kir_exception_record(%e) : (!llvm.ptr) -> !llvm.ptr
+  %mp = llvm.getelementptr %r[16] : (!llvm.ptr) -> !llvm.ptr, i8
+  %m = llvm.load %mp : !llvm.ptr -> !llvm.ptr
+  return %m : !llvm.ptr
+}
+
+// `x is E` of a class of exceptions, for a runtime one; a null is none
+func.func private @__kir_is_exception(%x: !llvm.ptr, %class: !llvm.ptr) -> i1 {
+  %null = llvm.mlir.zero : !llvm.ptr
+  %false = arith.constant false
+  %none = llvm.icmp "eq" %x, %null : !llvm.ptr
+  cf.cond_br %none, ^done(%false : i1), ^some
+^some:
+  %id = llvm.load %x : !llvm.ptr -> i32
+  %exception = arith.constant 1073741840 : i32
+  %is = arith.cmpi eq, %id, %exception : i32
+  cf.cond_br %is, ^look, ^done(%false : i1)
+^look:
+  %matches = func.call @__kir_exception_matches(%x, %class) : (!llvm.ptr, !llvm.ptr) -> i1
+  cf.br ^done(%matches : i1)
+^done(%r: i1):
+  return %r : i1
+}
+
+//===- kotlin.Result --------------------------------------------------------===//
+//
+// A Result is its value, or a failure (0x40000011) with the exception at 8.
+
+func.func private @__kir_failure(%e: !llvm.ptr) -> !llvm.ptr {
+  %c16 = arith.constant 16 : i64
+  %id = arith.constant 1073741841 : i32
+  %p = func.call @__kir_new(%id, %c16) : (i32, i64) -> !llvm.ptr
+  %ep = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  llvm.store %e, %ep : !llvm.ptr, !llvm.ptr
+  return %p : !llvm.ptr
+}
+func.func private @__kir_result_failure(%companion: !llvm.ptr, %e: !llvm.ptr) -> !llvm.ptr
+    attributes {kir.names = ["kotlin.Result.Companion.failure(kotlin.Throwable)"]} {
+  %p = func.call @__kir_failure(%e) : (!llvm.ptr) -> !llvm.ptr
+  return %p : !llvm.ptr
+}
+func.func private @__kir_result_success(%companion: !llvm.ptr, %x: !llvm.ptr) -> !llvm.ptr
+    attributes {kir.names = ["kotlin.Result.Companion.success(T of kotlin.Result.Companion.success)"]} {
+  return %x : !llvm.ptr
+}
+// the exception of a failure, null of a success
+func.func private @__kir_result_exception(%r: !llvm.ptr) -> !llvm.ptr attributes {kir.names = ["kotlin.Result.exceptionOrNull()"]} {
+  %null = llvm.mlir.zero : !llvm.ptr
+  %none = llvm.icmp "eq" %r, %null : !llvm.ptr
+  cf.cond_br %none, ^done(%null : !llvm.ptr), ^some
+^some:
+  %id = llvm.load %r : !llvm.ptr -> i32
+  %failure = arith.constant 1073741841 : i32
+  %is = arith.cmpi eq, %id, %failure : i32
+  cf.cond_br %is, ^held, ^done(%null : !llvm.ptr)
+^held:
+  %ep = llvm.getelementptr %r[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  %e = llvm.load %ep : !llvm.ptr -> !llvm.ptr
+  cf.br ^done(%e : !llvm.ptr)
+^done(%x: !llvm.ptr):
+  return %x : !llvm.ptr
+}
+func.func private @__kir_result_is_failure(%r: !llvm.ptr) -> i1 attributes {kir.names = ["kotlin.Result.<get-isFailure>()"]} {
+  %null = llvm.mlir.zero : !llvm.ptr
+  %e = func.call @__kir_result_exception(%r) : (!llvm.ptr) -> !llvm.ptr
+  %is = llvm.icmp "ne" %e, %null : !llvm.ptr
+  return %is : i1
+}
+func.func private @__kir_result_is_success(%r: !llvm.ptr) -> i1 attributes {kir.names = ["kotlin.Result.<get-isSuccess>()"]} {
+  %null = llvm.mlir.zero : !llvm.ptr
+  %e = func.call @__kir_result_exception(%r) : (!llvm.ptr) -> !llvm.ptr
+  %is = llvm.icmp "eq" %e, %null : !llvm.ptr
+  return %is : i1
+}
+func.func private @__kir_result_or_null(%r: !llvm.ptr) -> !llvm.ptr attributes {kir.names = ["kotlin.Result.getOrNull()"]} {
+  %null = llvm.mlir.zero : !llvm.ptr
+  %failed = func.call @__kir_result_is_failure(%r) : (!llvm.ptr) -> i1
+  %x = llvm.select %failed, %null, %r : i1, !llvm.ptr
+  return %x : !llvm.ptr
+}
+// the value, or the failure's exception thrown
+func.func private @__kir_result_get(%r: !llvm.ptr) -> !llvm.ptr
+    attributes {kir.names = ["kotlin.getOrThrow(kotlin.Result<T of kotlin.getOrThrow>)"]} {
+  %null = llvm.mlir.zero : !llvm.ptr
+  %e = func.call @__kir_result_exception(%r) : (!llvm.ptr) -> !llvm.ptr
+  %fine = llvm.icmp "eq" %e, %null : !llvm.ptr
+  cf.cond_br %fine, ^done(%r : !llvm.ptr), ^failed
+^failed:
+  %pending = llvm.mlir.addressof @__kir_exception : !llvm.ptr
+  llvm.store %e, %pending : !llvm.ptr, !llvm.ptr
+  cf.br ^done(%null : !llvm.ptr)
+^done(%x: !llvm.ptr):
+  return %x : !llvm.ptr
+}
+// what a call gave, as a Result: the pending exception, taken, or the value
+func.func private @__kir_outcome(%x: !llvm.ptr) -> !llvm.ptr {
+  %null = llvm.mlir.zero : !llvm.ptr
+  %pending = llvm.mlir.addressof @__kir_exception : !llvm.ptr
+  %e = llvm.load %pending : !llvm.ptr -> !llvm.ptr
+  %fine = llvm.icmp "eq" %e, %null : !llvm.ptr
+  cf.cond_br %fine, ^done(%x : !llvm.ptr), ^failed
+^failed:
+  llvm.store %null, %pending : !llvm.ptr, !llvm.ptr
+  %f = func.call @__kir_failure(%e) : (!llvm.ptr) -> !llvm.ptr
+  cf.br ^done(%f : !llvm.ptr)
+^done(%r: !llvm.ptr):
+  return %r : !llvm.ptr
+}
+
 // what @main does at its end with an exception that nothing caught: the JVM's line, without its stack trace
 func.func private @__kir_uncaught() {
   %pending = llvm.mlir.addressof @__kir_exception : !llvm.ptr
@@ -259,7 +375,8 @@ func.func private @__kir_uncaught() {
   %in = llvm.mlir.addressof @__kir_in_main : !llvm.ptr
   func.call @__kir_put_chars(%in) : (!llvm.ptr) -> ()
   llvm.store %null, %pending : !llvm.ptr, !llvm.ptr
-  func.call @__kir_print_any(%e) : (!llvm.ptr) -> ()
+  %r = func.call @__kir_exception_record(%e) : (!llvm.ptr) -> !llvm.ptr
+  func.call @__kir_print_any(%r) : (!llvm.ptr) -> ()
   cf.br ^done
 ^done:
   return
@@ -560,7 +677,7 @@ func.func private @__kir_to_str(%p: !llvm.ptr) -> !llvm.ptr {
 ^exception:
   %np = llvm.getelementptr %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
   %name = llvm.load %np : !llvm.ptr -> !llvm.ptr
-  %message = llvm.load %vp : !llvm.ptr -> !llvm.ptr
+  %message = func.call @__kir_message(%p) : (!llvm.ptr) -> !llvm.ptr
   %silent = llvm.icmp "eq" %message, %null : !llvm.ptr
   cf.cond_br %silent, ^done(%name : !llvm.ptr), ^said
 ^said:

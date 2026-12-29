@@ -50,9 +50,10 @@
 // CHECK: call @__kir_eq(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> i1
 // CHECK: call @Seat__get_name_(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
 // CHECK-LABEL: func.func @main()
-// CHECK: call @Demo7Kt_main_1__get_context_(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_block_0(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_cont_resume(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> ()
+// CHECK: call @__kir_context_{{[0-9]+}}(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
+// CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}) : !llvm.ptr, (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK: call @__kir_outcome(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
+// CHECK: call @__kir_resume_{{[0-9]+}}(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> ()
 // OUT: started
 // OUT-NEXT: ring0
 module {

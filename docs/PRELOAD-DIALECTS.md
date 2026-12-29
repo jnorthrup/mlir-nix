@@ -304,8 +304,13 @@ Steps:
    - CCEK and suspension: `CoroutineContext.get`, `plus` and `minusKey` are the runtime's, a context a chain of Elements by
      Key. A suspend function that can suspend is an LLVM coroutine: its completion and its context are its last two
      arguments, its result the value or `@__kir_suspended`; `currentCoroutineContext()` is that context, so the Elements go
-     across a suspension point. `suspendCoroutine` hands its block the continuation (lowered/kir/CoroutineRuntime.mlir); a
-     block given to `startCoroutine` is a coroutine of its own. One that has no suspension point is a plain function.
+     across a suspension point. `suspendCoroutine` hands its block the continuation (lowered/kir/CoroutineRuntime.mlir).
+     What resumes it is a `Result`: a value, or a failure, which it throws where it waited. A suspend lambda is a closure
+     whose entry takes a completion and a context too, so it can be stored, passed and started. A function that has no
+     suspension point, and that nothing overrides, is a plain one. Run: test/mlir/kir-suspend-value.mlir.
+   - An exception class of the module is one object wherever it is held: its name, message and classes are a record its
+     constructor makes. Job, launch, join, runBlocking and a bounded Channel are not lowered here: they are Kotlin, in
+     TrikeShed's src/kirStd/kotlinx, over `suspendCoroutine`.
    - Statics: a class's or a file's `<clinit>` runs once, behind the guard that the first use of one of them calls. Two files'
      private declarations of one name are two (the importer names each under its file's class).
    - The kernel: a call of `await`, `machine_start`, `tick`, `ticks`, `sleep`, `irqs_off`, `irqs_on`, `putchar`,
@@ -332,7 +337,7 @@ Steps:
      the default: it is the portable rounds, 364 MB/s against 3,055 with the CPU's SHA-2 instructions (M-series Mac).
    - Not done. Nothing frees what the Kotlin makes: there is no collector, so an object that LLVM does not remove lives as
      long as the process (Sha256Kir.mlir gives back its own). Not lowered yet: the collections (List, Map, their
-     iterators), kotlinx.coroutines past the context (Job, channels, flows), a Float's or a Double's text, the unsigned
+     iterators), a reference (`::f`) to a suspend function, a Float's or a Double's text, the unsigned
      types, Long and Char ranges, Regex, `resumeWith` through a virtual interface, and suspension across threads. A
      String's length and indices are its bytes', which are Kotlin's for ASCII alone.
 

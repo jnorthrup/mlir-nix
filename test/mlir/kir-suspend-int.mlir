@@ -25,7 +25,7 @@
 // CHECK-LABEL: func.func @ask(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_box(%{{.*}}, %{{.*}}) : (i32, i64) -> !llvm.ptr
 // CHECK-LABEL: func.func @twice(%{{.*}}: i32) -> i32
-// CHECK-LABEL: func.func @__kir_block_0(
+// CHECK-LABEL: func.func @__kir_lambda_{{[0-9]+}}(
 // CHECK: call @ask(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK: llvm.getelementptr %{{.*}}[16] : (!llvm.ptr) -> !llvm.ptr, i8
 // CHECK: llvm.load %{{.*}} : !llvm.ptr -> i32

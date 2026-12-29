@@ -27,7 +27,7 @@
 //
 // CHECK: module attributes {kir.to_std = "60 written, 0 kept as kir"}
 // CHECK-LABEL: func.func @main()
-// CHECK: call @__kir_block_{{[0-9]+}}(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}) : !llvm.ptr, (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK-LABEL: func.func @require(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_object_borg_trikeshed_kernel_KernelExecution_Key() : () -> !llvm.ptr
 // CHECK: call @__kir_ctx_get(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr

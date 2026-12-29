@@ -35,9 +35,9 @@
 // CHECK-DAG: llvm.intr.coro.suspend
 // CHECK-DAG: llvm.intr.coro.end
 // CHECK-LABEL: func.func @main()
-// CHECK: call @__kir_block_0(%{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
-// CHECK: call @__kir_cont_resume(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> ()
-// CHECK-LABEL: func.func @__kir_block_0(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
+// CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}) : !llvm.ptr, (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
+// CHECK: call @__kir_resume_{{[0-9]+}}(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> ()
+// CHECK-LABEL: func.func @__kir_lambda_0(%{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr, %{{.*}}: !llvm.ptr) -> !llvm.ptr
 // CHECK: llvm.intr.coro.id
 // CHECK-DAG: call @ask(%{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK-DAG: llvm.intr.coro.suspend

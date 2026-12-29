@@ -42,7 +42,7 @@
 // CHECK: call @Seat__init_(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> ()
 // CHECK: call @__kir_ctx_plus(%{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK: call @Demo3Kt_main_1__init_(%{{.*}}) : (!llvm.ptr) -> ()
-// CHECK: call @seatName(%{{.*}}) : (!llvm.ptr) -> !llvm.ptr
+// CHECK: llvm.call %{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}) : !llvm.ptr, (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> !llvm.ptr
 // CHECK: call @__kir_print_any(%{{.*}}) : (!llvm.ptr) -> ()
 // CHECK-LABEL: func.func @Seat__get_name_(%{{.*}}: !llvm.ptr) -> !llvm.ptr
 // CHECK: llvm.getelementptr %{{.*}}[16] : (!llvm.ptr) -> !llvm.ptr, i8
