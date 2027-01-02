@@ -1876,7 +1876,7 @@ struct Lowering {
     // is @await; utils/mach/runtime.mlir defines it on the metal, HostRuntime.mlir in a hosted run
     auto [owner, leaf] = head.rsplit('.');
     static const llvm::StringSet<> known = {"await", "machine_start", "tick", "ticks", "sleep", "irqs_off", "irqs_on",
-                                             "putchar", "serial_poll", "virtio_mmio", "malloc", "free",
+                                             "putchar", "serial_poll", "serial_await", "virtio_mmio", "malloc", "free",
                                              "nic_mac", "nic_poll", "nic_byte", "nic_put", "nic_commit"};
     if (known.contains(leaf) && !owner.starts_with("kotlin") && !owner.starts_with("java") && llvm::isLower(owner.rsplit('.').second.empty() ? owner[0] : owner.rsplit('.').second[0])) {
       if (f.fn = sh.module.lookupSymbol<func::FuncOp>(leaf); f.fn) return callTo(call, f, a, kts);

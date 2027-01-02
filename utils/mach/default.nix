@@ -67,6 +67,7 @@ let
     "${object "runtime.o" (ir "mach-runtime" ./runtime.mlir)}"
     "${object "machine.o" (ir "mach-machine" (machine + "/machine.mlir"))}"
     "${object "virtio-net.o" (ir "mach-virtio-net" ./virtio-net.mlir)}"
+    "${object "virtio-console.o" (ir "mach-virtio-console" ./virtio-console.mlir)}"
   ] ++ (if turns == null then [ ]
         else [ "${object "turns${toString turns}.o" (ir "mach-turns${toString turns}" turnsModule)}" ])
     ++ [ "-o" out ]);

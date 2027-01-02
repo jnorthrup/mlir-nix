@@ -18,6 +18,11 @@ func.func @serial_poll() -> i32 {
   return %r : i32
 }
 
+// serial_poll itself waits for standard input
+func.func @serial_await() {
+  return
+}
+
 func.func @machine_start() {
   return
 }

@@ -314,13 +314,14 @@ Steps:
    - Statics: a class's or a file's `<clinit>` runs once, behind the guard that the first use of one of them calls. Two files'
      private declarations of one name are two (the importer names each under its file's class).
    - The kernel: a call of `await`, `machine_start`, `tick`, `ticks`, `sleep`, `irqs_off`, `irqs_on`, `putchar`,
-     `virtio_mmio`, `malloc`, `free` or a `nic_*` that Kotlin declares `external` is a call of that function:
-     utils/mach's on QEMU, lowered/kir/HostRuntime.mlir's in a hosted run. A module can be MLIR and kir at once: a
-     func.func declaration gives way to the kir function of its name (test/mlir/kir-mach.mlir, a mach port whose
-     subscriber is Kotlin; kir-virtio.mlir, a virtio-net device's MAC read by Kotlin).
+     `serial_poll`, `serial_await`, `virtio_mmio`, `malloc`, `free` or a `nic_*` that Kotlin declares `external` is a call
+     of that function: utils/mach's on QEMU, lowered/kir/HostRuntime.mlir's in a hosted run. A module can be MLIR and kir
+     at once: a func.func declaration gives way to the kir function of its name (test/mlir/kir-mach.mlir, a mach port
+     whose subscriber is Kotlin; kir-virtio.mlir, a virtio-net device's MAC read by Kotlin).
    - Run: test/mlir/kir-*.mlir, each a Kotlin program as TrikeShed's plugin imports it, with the JVM's output of it as what
      is expected; kir-kernel-require.mlir is TrikeShed's own KernelTaxonomy.kt. `scripts/kir-boot.sh [aarch64|riscv64]
-     MODULE [irq]` boots one on QEMU's virt machine without libc and compares the serial line with the hosted run.
+     MODULE [irq]` boots one on QEMU's virt machine without libc and compares the serial line with the hosted run;
+     `INPUT=FILE` is what the line receives, and with `CONSOLE=virtio` the line is a virtio console.
    - Measured on 28 December 2026, over 13 packages of TrikeShed as its plugin imports them (lib, kernel, ccek, f2fs, nilfs2,
      jffs2, ubifs, reiser4, cas, host, context, userspace, btrfs): 9,843 of 16,209 functions are written and compile to
      native code (23 with the pass of ce22cc7, 26 December, which got through 8 of the 13). TrikeShed's `kirStdDiff` calls the top-level ones whose
@@ -415,13 +416,13 @@ Steps:
      builds the same module for a machine with that machine's start.S, machine.mlir and kernel.ld and the shared
      runtime.mlir, and llvm-objcopy takes the words out of the link: a flat image.  `make -C utils/mach check` boots it
      on QEMU's virt machine and compares the serial line with the hosted run: the same two lines.  `mlnix build
-     utils/mach` (default.nix: sixteen derivations, each one tool, no shell) makes the same image as a store path,
+     utils/mach` (default.nix: nineteen derivations, each one tool, no shell) makes the same image as a store path,
      byte for byte.  test/mlir/mach-invalid.mlir is what the dialect refuses (fourteen cases).
    - Two machines boot it, aarch64 and riscv64 (`ARCH=`, `--argstr arch`), from one kernel module and one runtime.mlir
-     (await, tick, malloc, free).  What a machine brings is two files: machine.mlir, its devices in SSA (`putchar`,
-     `machine_start`, `irq`), and start.S, its first words and registers.  aarch64: 12,680 bytes, entered at EL1
-     behind QEMU's loader, a PL011, GIC version 2 and the EL1 physical timer, an identity map with the MMU on.
-     riscv64: 9,872 bytes, with no firmware (`-bios none`), entered in machine mode at the start of RAM, a 16550 and
+     (await, tick, the serial line, malloc, free).  What a machine brings is two files: machine.mlir, its devices in SSA
+     (the UART, `machine_start`, `irq`), and start.S, its first words and registers.  aarch64: 15,088 bytes, entered at
+     EL1 behind QEMU's loader, a PL011, GIC version 2 and the EL1 physical timer, an identity map with the MMU on.
+     riscv64: 11,831 bytes, with no firmware (`-bios none`), entered in machine mode at the start of RAM, a 16550 and
      the machine timer (set by machine.mlir itself: it is two device registers), no address translation.  Each opens
      with its own boot image header, and each takes 12 timer interrupts for the two rounds and prints the hosted run's
      two lines.
@@ -458,10 +459,11 @@ Steps:
    - Not sought: a task as a process (an image of its own beside the kernel, an exec, an address space each).  The unit
      is the nested kernel above, so VSTa's boot list and its exec are read, not copied.
    - Not done: an interrupt that appends to a port of its own (the timer's is only counted), and the serial line's
-     input as one; a right handed across a call as one pointer to its cells; a ring's rows drained into cells; send-once rights,
-     port sets, rights carried in a message, out-of-line memory; a page source with a life of its own (runtime.mlir's
-     heap is one under every task, 4 MiB, collected from the stack, the registers and the image's data); a block device (virtio or any other) and a
-     filesystem server over it; a header for a loader that is neither aarch64's nor riscv's (Multiboot, UEFI's
+     input as one (`serial_await` sleeps until the line, a UART or a virtio console, has a byte, and `serial_poll` takes
+     it from the device); a right handed across a call as one pointer to its cells; a ring's rows drained into cells;
+     send-once rights, port sets, rights carried in a message, out-of-line memory; a page source with a life of its own
+     (runtime.mlir's heap is one under every task, 4 MiB, collected from the stack, the registers and the image's data); a
+     block device (virtio or any other) and a filesystem server over it; a header for a loader that is neither aarch64's nor riscv's (Multiboot, UEFI's
      PE/COFF); an x86-64 start; riscv64 under firmware (supervisor mode behind OpenSBI); more than one core.
 
 11. son: the graph, and the idioms by which it arrives at trikeshed.

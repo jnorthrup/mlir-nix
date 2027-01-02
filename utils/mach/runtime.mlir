@@ -1,7 +1,7 @@
 // What the kernel's module takes from its host, on no host, and is the same on every machine: await, and the malloc
 // and free a lane's later pages would ask for.  A hosted run gets malloc, free and putchar from libc and the module's
 // own await.  Nothing in this file is the kernel: the kernel is the module (test/mlir/mach.mlir), the same one a hosted
-// run executes.  What differs by machine is beside it, in <machine>/machine.mlir (putchar, irq, machine_start: the
+// run executes.  What differs by machine is beside it, in <machine>/machine.mlir (the UART, irq, machine_start: the
 // devices) and <machine>/start.S (the image's first words and the machine's registers).
 //
 //   await     the module's one way in: the next tick, and the machine asleep until it comes.  The first call starts the
@@ -9,6 +9,11 @@
 //             irq has counted (tick), sleeping while there is none.  The check and the sleep are made with interrupts
 //             masked (a pending one still ends the sleep), so a tick between them is not slept through.
 //   tick      what an interrupt does to the kernel: one more is counted, and nothing else is touched.
+//   putchar, serial_poll, serial_await    the serial line, which is a virtio console where the machine has one
+//             (virtio-console.mlir) and its UART where it has not: a byte to it; a byte it has received, or -1 while
+//             there is none; and the machine asleep until there is one.  The line's interrupt ends that sleep and does
+//             no more.  What was received stays in the device until serial_poll takes it, so a reader that is late loses
+//             nothing: who sends waits.  await is still the next tick, whatever is typed.
 //   malloc    memory on 16 bytes: a lane's pages past the first, which is in its frame, and a kir module's objects.
 //             Nobody gives it back: it is collected, below.
 //   free      nothing.
@@ -27,7 +32,14 @@ func.func private @irqs_on()
 func.func private @machine_start()
 func.func private @machine_off()
 func.func private @heap_collect()
-func.func private @putchar(i32) -> i32
+func.func private @uart_put(i32)
+func.func private @uart_ready() -> i1
+func.func private @uart_poll() -> i32
+func.func private @uart_listen()
+func.func private @console_present() -> i1
+func.func private @console_ready() -> i1
+func.func private @console_poll() -> i32
+func.func private @console_put(i32)
 
 // the ticks counted, read as an interrupt may have just changed them
 func.func private @ticks() -> i64 {
@@ -78,6 +90,60 @@ func.func @await() -> i64 {
   memref.store %next, %handed[%c0] : memref<1xi64>
   func.call @irqs_on() : () -> ()
   return %one : i64
+}
+
+//===- the serial line ------------------------------------------------------===//
+
+func.func @putchar(%char: i32) -> i32 {
+  %console = func.call @console_present() : () -> i1
+  scf.if %console {
+    func.call @console_put(%char) : (i32) -> ()
+  } else {
+    func.call @uart_put(%char) : (i32) -> ()
+  }
+  return %char : i32
+}
+
+func.func @serial_poll() -> i32 {
+  %console = func.call @console_present() : () -> i1
+  %byte = scf.if %console -> (i32) {
+    %b = func.call @console_poll() : () -> i32
+    scf.yield %b : i32
+  } else {
+    %b = func.call @uart_poll() : () -> i32
+    scf.yield %b : i32
+  }
+  return %byte : i32
+}
+
+// as await sleeps: the look and the sleep with interrupts masked, so a byte between them is not slept through.  The UART's
+// interrupt lasts as long as a byte is not read, so it is let through for one sleep at a time (irq masks it)
+func.func @serial_await() {
+  %true = arith.constant true
+  %console = func.call @console_present() : () -> i1
+  func.call @irqs_off() : () -> ()
+  scf.while : () -> () {
+    %ready = scf.if %console -> (i1) {
+      %r = func.call @console_ready() : () -> i1
+      scf.yield %r : i1
+    } else {
+      %r = func.call @uart_ready() : () -> i1
+      scf.yield %r : i1
+    }
+    %none = arith.xori %ready, %true : i1
+    scf.condition(%none)
+  } do {
+    %uart = arith.xori %console, %true : i1
+    scf.if %uart {
+      func.call @uart_listen() : () -> ()
+    }
+    func.call @sleep() : () -> ()
+    func.call @irqs_on() : () -> ()
+    func.call @irqs_off() : () -> ()
+    scf.yield
+  }
+  func.call @irqs_on() : () -> ()
+  return
 }
 
 //===- memory ---------------------------------------------------------------===//

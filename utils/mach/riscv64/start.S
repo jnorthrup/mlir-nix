@@ -46,8 +46,8 @@ off:
     j       3b
 
 // The machine's registers for ../runtime.mlir's turn and for machine.mlir: sleep until an interrupt is pending, mask and
-// unmask interrupts, and the machine timer's interrupt let through.
-    .globl  sleep, irqs_off, irqs_on, timer_irq_on, heap_collect, machine_off
+// unmask interrupts, and the machine timer's interrupt and the interrupt controller's let through.
+    .globl  sleep, irqs_off, irqs_on, timer_irq_on, external_irq_on, heap_collect, machine_off
 sleep:
     wfi
     ret
@@ -59,6 +59,10 @@ irqs_on:
     ret
 timer_irq_on:
     li      t0, 128                     // mie.MTIE
+    csrs    mie, t0
+    ret
+external_irq_on:
+    li      t0, 2048                    // mie.MEIE
     csrs    mie, t0
     ret
 

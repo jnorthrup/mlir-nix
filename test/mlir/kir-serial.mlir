@@ -2,27 +2,30 @@
 // RUN: (echo 'module {'; cat %S/../../lowered/kir/HostRuntime.mlir; sed -n '/^module {$/,/^}$/p' %s | sed '1d;$d'; echo '}') | mlnix-opt --kir-to-std="drop-kept=true" | mlir-opt --convert-scf-to-cf --convert-to-llvm --reconcile-unrealized-casts > ${TMPDIR:-/tmp}/kir-serial.$$.mlir; printf 'legion 1\n' | mlir-runner -O2 ${TMPDIR:-/tmp}/kir-serial.$$.mlir -e main -entry-point-result=void | FileCheck %s --check-prefix=OUT; r=$?; rm ${TMPDIR:-/tmp}/kir-serial.$$.mlir; exit $r
 
 // The serial line read by lowered Kotlin: `external fun serial_poll(): Int` is a byte that has been received, or -1 while
-// there is none, and the reader sleeps a tick (await) between two looks.  In the image utils/mach/<arch>/machine.mlir
-// defines it; on a hosted run lowered/kir/HostRuntime.mlir's is standard input, whose end is Ctrl-D (4).
+// there is none, and the reader sleeps until there is one (serial_await).  In the image utils/mach/runtime.mlir defines
+// both, over the machine's UART or its virtio console; on a hosted run lowered/kir/HostRuntime.mlir's is standard input,
+// whose end is Ctrl-D (4).
 //
 //   package demo
 //   external fun serial_poll(): Int
-//   external fun await(): Long
+//   external fun serial_await()
 //   fun main() {
 //       var n = 0
 //       while (true) {
 //           val c = serial_poll()
-//           if (c < 0) await()
+//           if (c < 0) serial_await()
 //           else if (c == 4) break
 //           else { n++; print((if (c >= 97 && c <= 122) c - 32 else c).toChar()) }
 //       }
 //       println(n)
 //   }
 //
-// The boot, on a line whose text ends in Ctrl-D: INPUT=file scripts/kir-boot.sh aarch64 test/mlir/kir-serial.mlir
+// The boot, on a line whose text ends in Ctrl-D: INPUT=file scripts/kir-boot.sh aarch64 test/mlir/kir-serial.mlir, and
+// with CONSOLE=virtio the same over the virtio console.
 //
 // CHECK: module attributes {kir.to_std = "1 written, 0 kept as kir"}
 // CHECK: call @serial_poll() : () -> i32
+// CHECK: call @serial_await() : () -> ()
 // OUT: LEGION 1
 // OUT-NEXT: 9
 module {
@@ -35,14 +38,14 @@ module {
       kir.yield %v3 : !kir.type<"kotlin.Boolean">
     } body {
       %v4 = kir.call "demo.serial_poll()"() : () -> !kir.type<"kotlin.Int">
-      %v5 = kir.when {origin = "IF"} : !kir.type<"kotlin.Any"> {
+      %v5 = kir.when {origin = "IF"} : !kir.type<"kotlin.Unit"> {
         kir.branch cond {
           %v6 = kir.const 0 : i32 -> !kir.type<"kotlin.Int">
           %v7 = kir.call "kotlin.internal.ir.less(kotlin.Int,kotlin.Int)"(%v4, %v6) : (!kir.type<"kotlin.Int">, !kir.type<"kotlin.Int">) -> !kir.type<"kotlin.Boolean"> {origin = "LT"}
           kir.yield %v7 : !kir.type<"kotlin.Boolean">
         } then {
-          %v8 = kir.call "demo.await()"() : () -> !kir.type<"kotlin.Long">
-          kir.yield %v8 : !kir.type<"kotlin.Long">
+          %v8 = kir.call "demo.serial_await()"() : () -> !kir.type<"kotlin.Unit">
+          kir.yield %v8 : !kir.type<"kotlin.Unit">
         }
         kir.branch cond {
           %v9 = kir.const 4 : i32 -> !kir.type<"kotlin.Int">
@@ -97,11 +100,10 @@ module {
           kir.yield %v27 : !kir.type<"kotlin.Unit">
         }
       }
-      %v28 = kir.type_op "IMPLICIT_COERCION_TO_UNIT" %v5 : !kir.type<"kotlin.Any"> to "kotlin.Unit" -> !kir.type<"kotlin.Unit">
     }
-    %v29 = kir.cell_get %v1 : !kir.cell<"kotlin.Int"> -> !kir.type<"kotlin.Int">
-    %v30 = kir.call "kotlin.io.println(kotlin.Int)"(%v29) : (!kir.type<"kotlin.Int">) -> !kir.type<"kotlin.Unit">
-    %v31 = kir.const unit -> !kir.type<"kotlin.Unit">
-    kir.return %v31 : !kir.type<"kotlin.Unit">
+    %v28 = kir.cell_get %v1 : !kir.cell<"kotlin.Int"> -> !kir.type<"kotlin.Int">
+    %v29 = kir.call "kotlin.io.println(kotlin.Int)"(%v28) : (!kir.type<"kotlin.Int">) -> !kir.type<"kotlin.Unit">
+    %v30 = kir.const unit -> !kir.type<"kotlin.Unit">
+    kir.return %v30 : !kir.type<"kotlin.Unit">
   }
 }

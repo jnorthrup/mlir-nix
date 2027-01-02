@@ -10,6 +10,7 @@
 #     INPUT (environment)          a file that is the serial line's input, and the hosted run's standard input: it must end
 #                                  the module (a boot's line has no end of its own); default none
 #     QEMU_OPTIONS (environment)   extra QEMU arguments, e.g. a virtio-net device
+#     CONSOLE=virtio (environment) the machine has a virtio console, which is then the serial line; default the UART
 #
 # --kir-to-std links the kir runtime itself.  What that takes from libc is spliced in on the metal: exit and the memory
 # functions from lowered/kir/MetalRuntime.mlir; utils/mach/runtime.mlir gives malloc and free, utils/mach/<arch>/machine.mlir
@@ -31,6 +32,11 @@ case "$ARCH" in
   aarch64) TARGET="--target=aarch64-none-elf"; QEMU="qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a57"; TAKEN="IRQ" ;;
   riscv64) TARGET="--target=riscv64-none-elf -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany"; QEMU="qemu-system-riscv64 -M virt -bios none"; TAKEN="async:1" ;;
   *) echo "unknown arch: $ARCH" >&2; exit 2 ;;
+esac
+case "${CONSOLE:-uart}" in
+  uart) LINE="-nographic" ;;
+  virtio) LINE="-display none -monitor none -serial none -device virtio-serial-device -device virtconsole,chardev=line -chardev stdio,id=line" ;;
+  *) echo "unknown console: $CONSOLE" >&2; exit 2 ;;
 esac
 CC="$LLVM_BIN/clang $TARGET -ffreestanding -fno-builtin -nostdlib -nostdinc -O2 -Wall -Wextra -Wno-override-module"
 LOWER="--ownership-based-buffer-deallocation --canonicalize --buffer-deallocation-simplification \
@@ -60,7 +66,7 @@ $CC -c "$WORK/kernel.ll" -o "$WORK/kernel.o"
 
 # the machine's runtime and devices, as utils/mach/Makefile builds them (virtio-net included; QEMU is given a
 # device by QEMU_OPTIONS, e.g. -netdev user,id=n0 -device virtio-net-device,netdev=n0)
-for m in runtime machine virtio-net; do
+for m in runtime machine virtio-net virtio-console; do
   src=$MACH/$m.mlir
   [ "$m" = machine ] && src=$MACH/$ARCH/machine.mlir
   $LLVM_BIN/mlir-opt "$src" $LOWER -o "$WORK/$m.llvm.mlir"
@@ -68,7 +74,7 @@ for m in runtime machine virtio-net; do
   $CC -c "$WORK/$m.ll" -o "$WORK/$m.o"
 done
 $CC -c "$MACH/$ARCH/start.S" -o "$WORK/start.o"
-$LLD -static -T "$MACH/$ARCH/kernel.ld" "$WORK/start.o" "$WORK/kernel.o" "$WORK/runtime.o" "$WORK/machine.o" "$WORK/virtio-net.o" -o "$WORK/kernel.elf"
+$LLD -static -T "$MACH/$ARCH/kernel.ld" "$WORK/start.o" "$WORK/kernel.o" "$WORK/runtime.o" "$WORK/machine.o" "$WORK/virtio-net.o" "$WORK/virtio-console.o" -o "$WORK/kernel.elf"
 $LLVM_BIN/llvm-objcopy -O binary "$WORK/kernel.elf" "$WORK/kernel.img"
 
 # the same module run hosted, with the libc-based runtime (a module that ends in an uncaught exception exits 1, as the
@@ -80,7 +86,7 @@ set -e
 
 # the boot; start.S turns the machine off when @main returns
 set +e
-timeout 25 $QEMU -m 64 -nographic -no-reboot ${QEMU_OPTIONS:-} -d int -D "$WORK/interrupts.txt" -kernel "$WORK/kernel.img" < "${INPUT:-/dev/null}" > "$WORK/booted.txt" 2> "$WORK/qemu.err"
+timeout 25 $QEMU -m 64 $LINE -no-reboot ${QEMU_OPTIONS:-} -d int -D "$WORK/interrupts.txt" -kernel "$WORK/kernel.img" < "${INPUT:-/dev/null}" > "$WORK/booted.txt" 2> "$WORK/qemu.err"
 status=$?
 set -e
 if [ "$status" -ne 0 ]; then

@@ -1,10 +1,11 @@
 # The kernel of test/mlir/mach.mlir as a flat image with no libc and no host kernel, booted on QEMU's virt machine for
 # ARCH (aarch64, riscv64).  The module is the one the hosted test runs: mach -> trikeshed (mlnix-opt) -> scf/arith/memref
 # -> the LLVM dialect -> LLVM IR, compiled for the machine and linked with what it takes from a host, lowered the same
-# way: runtime.mlir (await, malloc, free: the same on every machine), virtio-net.mlir (a network device for a module
-# that asks for one, the same on every machine too) and $(ARCH)/machine.mlir (putchar, the interrupt: the machine's
-# devices).  $(ARCH)/start.S is the one file that is not MLIR, the image's first words and the machine's registers, and
-# the words are taken out of the link: no loader reads an executable format.
+# way: runtime.mlir (await, the serial line, malloc, free: the same on every machine), virtio-net.mlir (a network device
+# for a module that asks for one) and virtio-console.mlir (a console, which is the serial line of a machine that has
+# one), the same on every machine too, and $(ARCH)/machine.mlir (the UART, the interrupt: the machine's devices).
+# $(ARCH)/start.S is the one file that is not MLIR, the image's first words and the machine's registers, and the words are
+# taken out of the link: no loader reads an executable format.
 #   make          $(BUILD)/kernel.img
 #   make boot     run it under QEMU: the serial line is the module's output
 #   make check    the booted kernel's output against the same module run hosted by mlir-runner, and the interrupts the
@@ -37,7 +38,7 @@ LOWER = --ownership-based-buffer-deallocation --canonicalize --buffer-deallocati
 # A lane's cells are buffers of fixed shape, so a call hands each as one pointer (the bare pointer convention), not as a
 # descriptor of five words: a right that is wired deep is many cells.
 CC = $(LLVM_BIN)/clang $(TARGET_$(ARCH)) -ffreestanding -fno-builtin -nostdlib -nostdinc -O2 -Wall -Wextra
-OBJECTS = $(BUILD)/start.o $(BUILD)/kernel.o $(BUILD)/runtime.o $(BUILD)/machine.o $(BUILD)/virtio-net.o
+OBJECTS = $(BUILD)/start.o $(BUILD)/kernel.o $(BUILD)/runtime.o $(BUILD)/machine.o $(BUILD)/virtio-net.o $(BUILD)/virtio-console.o
 
 all: $(BUILD)/kernel.img
 
@@ -61,7 +62,7 @@ $(BUILD)/kernel.ll: $(BUILD)/kernel.lowered.mlir
 	$(LLVM_BIN)/mlir-opt $< $(LOWER) -o $(@:.ll=.llvm.mlir)
 	$(LLVM_BIN)/mlir-translate --mlir-to-llvmir $(@:.ll=.llvm.mlir) -o $@
 
-$(BUILD)/runtime.ll $(BUILD)/virtio-net.ll: $(BUILD)/%.ll: $(HERE)%.mlir
+$(BUILD)/runtime.ll $(BUILD)/virtio-net.ll $(BUILD)/virtio-console.ll: $(BUILD)/%.ll: $(HERE)%.mlir
 	mkdir -p $(BUILD)
 	$(LLVM_BIN)/mlir-opt $< $(LOWER) -o $(@:.ll=.llvm.mlir)
 	$(LLVM_BIN)/mlir-translate --mlir-to-llvmir $(@:.ll=.llvm.mlir) -o $@
