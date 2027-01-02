@@ -317,7 +317,8 @@ Steps:
      `serial_poll`, `serial_await`, `virtio_mmio`, `malloc`, `free` or a `nic_*` that Kotlin declares `external` is a call
      of that function: utils/mach's on QEMU, lowered/kir/HostRuntime.mlir's in a hosted run. A module can be MLIR and kir
      at once: a func.func declaration gives way to the kir function of its name (test/mlir/kir-mach.mlir, a mach port
-     whose subscriber is Kotlin; kir-virtio.mlir, a virtio-net device's MAC read by Kotlin).
+     whose subscriber is Kotlin; kir-virtio.mlir, a virtio-net device's MAC read by Kotlin), and an `external fun` is the
+     func.func of its name that the module defines (kir-external.mlir).
    - Run: test/mlir/kir-*.mlir, each a Kotlin program as TrikeShed's plugin imports it, with the JVM's output of it as what
      is expected; kir-kernel-require.mlir is TrikeShed's own KernelTaxonomy.kt. `scripts/kir-boot.sh [aarch64|riscv64]
      MODULE [irq]` boots one on QEMU's virt machine without libc and compares the serial line with the hosted run;
@@ -421,15 +422,20 @@ Steps:
    - Two machines boot it, aarch64 and riscv64 (`ARCH=`, `--argstr arch`), from one kernel module and one runtime.mlir
      (await, tick, the serial line, malloc, free).  What a machine brings is two files: machine.mlir, its devices in SSA
      (the UART, `machine_start`, `irq`), and start.S, its first words and registers.  aarch64: 15,088 bytes, entered at
-     EL1 behind QEMU's loader, a PL011, GIC version 2 and the EL1 physical timer, an identity map with the MMU on.
+     EL1 behind QEMU's loader, a PL011, GIC version 2 and the virtual timer, an identity map with the MMU on.
      riscv64: 11,831 bytes, with no firmware (`-bios none`), entered in machine mode at the start of RAM, a 16550 and
      the machine timer (set by machine.mlir itself: it is two device registers), no address translation.  Each opens
      with its own boot image header, and each takes 12 timer interrupts for the two rounds and prints the hosted run's
      two lines.
+   - A Mac boots aarch64's images itself.  utils/mach/darwin/hypervisor.mlir is a machine of Hypervisor.framework's, with
+     one processor and its memory, and this process's terminal, for a kir module it is spliced into: the module says what
+     the machine finds at an address.  TrikeShed's legion/virtio is that module, in Kotlin: a virtio console, and as much
+     of GIC version 2 as machine.mlir uses.  Its legion/default.nix has mlnix build the host, the legion shell's image and a
+     session typed at it (`-A legion.check` of utils/mach/assembly.nix).
    - A turn is a tick, and the booted kernel's ticks are its timer's.  The module waits for one with `await`, its one
      way in, sends it to the tick port and flushes that port.  The module's own `await` is weak, a hosted run's clock,
      which ticks whenever it is asked; the booted link takes runtime.mlir's in its place: the interrupt controller
-     (GIC version 2) and the EL1 physical timer turned on at the first call, and then the machine asleep (`wfi`) until
+     (GIC version 2) and the virtual timer turned on at the first call, and then the machine asleep (`wfi`) until
      `irq` has counted a tick.  The check and the sleep are made with interrupts masked, so a tick between them is not
      slept through.  An interrupt touches nothing of the kernel's: start.S's entry keeps the registers a call may
      change, `irq` counts the tick and arms the timer again, and the count is all that passes into a turn.  QEMU's log

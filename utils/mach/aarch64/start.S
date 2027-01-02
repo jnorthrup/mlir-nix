@@ -79,7 +79,8 @@ off:
     .ltorg
 
 // The machine's registers for ../runtime.mlir's turn and for machine.mlir: sleep until an interrupt is pending, mask and
-// unmask interrupts, and the EL1 physical timer set to raise its interrupt a hundredth of a second from now.
+// unmask interrupts, and the virtual timer set to raise its interrupt a hundredth of a second from now (the one timer that
+// QEMU and a hypervisor both give a machine at EL1).
     .globl  sleep, irqs_off, irqs_on, timer_arm, heap_collect, machine_off
 sleep:
     wfi
@@ -94,9 +95,9 @@ timer_arm:
     mrs     x0, cntfrq_el0
     mov     x1, #100
     udiv    x0, x0, x1
-    msr     cntp_tval_el0, x0
+    msr     cntv_tval_el0, x0
     mov     x0, #1                      // ENABLE, not masked
-    msr     cntp_ctl_el0, x0
+    msr     cntv_ctl_el0, x0
     ret
 
 // ../runtime.mlir's collection reads the stack from here up.  What a caller holds in a register that a call keeps is put

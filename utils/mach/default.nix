@@ -21,6 +21,7 @@
 , qemu ? "/opt/homebrew/bin"               # qemu-system-aarch64, qemu-system-riscv64
 , qemuOptions ? [ ]                        # the Makefile's QEMU_OPTIONS: what a caller adds to the machine
 , expected ? null                          # the text a boot is held to; null: the module's CHECK lines
+, kernelIr ? null                          # a module that is LLVM IR already, in the place of `kernel`
 }:
 let
   system = builtins.currentSystem;
@@ -51,9 +52,15 @@ let
     "-c" "${source}" "-o" out
   ]);
 
-  # mach -> trikeshed -> scf/arith/memref
-  lanes = step "mach-kernel.lowered.mlir" "${toString mlirNix}/build/bin/mlnix-opt"
-    [ "${kernel}" "--mach-to-trikeshed" "--trikeshed-lower-cursors" "-o" out ];
+  # mach -> trikeshed -> scf/arith/memref.  mlnix-opt is the checkout's, named by its path: its hash makes another build of
+  # it another derivation
+  lanes = derivation {
+    name = "mach-kernel.lowered.mlir";
+    inherit system;
+    builder = "${toString mlirNix}/build/bin/mlnix-opt";
+    tool = builtins.hashFile "sha256" "${toString mlirNix}/build/bin/mlnix-opt";
+    args = [ "${kernel}" "--mach-to-trikeshed" "--trikeshed-lower-cursors" "-o" out ];
+  };
 
   # the Makefile's echo as a store file: one function that answers the count, lowered as the rest is and linked last,
   # in the place of the module's weak @turns
@@ -63,7 +70,7 @@ let
   linked = step "mach-kernel-${arch}.elf" lld ([
     "-static" "-T" "${machine + "/kernel.ld"}"
     "${object "start.o" (machine + "/start.S")}"
-    "${object "kernel.o" (ir "mach-kernel" lanes)}"
+    "${object "kernel.o" (if kernelIr != null then kernelIr else ir "mach-kernel" lanes)}"
     "${object "runtime.o" (ir "mach-runtime" ./runtime.mlir)}"
     "${object "machine.o" (ir "mach-machine" (machine + "/machine.mlir"))}"
     "${object "virtio-net.o" (ir "mach-virtio-net" ./virtio-net.mlir)}"

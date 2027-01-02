@@ -1,10 +1,10 @@
 # Every piece of the bootable, each imported from the file that builds it and nothing copied by this one: the kernels
 # from this directory's default.nix, and from a TrikeShed checkout named by a string, its utils/mlnix/kmp (the jvm
-# target, the Oroboros runtime, the macOS host shell) and its utils/mlnix/guest.nix (the Linux guest).
+# target, the Oroboros runtime, the macOS host shell), its utils/mlnix/guest.nix (the Linux guest) and its legion.
 # What those files take as given: guest.nix's vmlinuz and init (a copy of Gradle's linuxArm64 host) are files in
 # TrikeShed's git-ignored build/guest/aarch64 that nothing here builds, and kmp builds trikeshed.jar and host.macos, and a
 # tree trikeshed.classes takes, with /bin/sh -c (kmp/kotlin.nix:182,192, native.nix:25,46, generated.nix:86, sumo.nix:24),
-# not one tool a step.  Cost: evaluating trikeshed.*, oroboros.runtime or host.macos fetches GraalVM (kmp/jdk.nix,
+# not one tool a step.  Cost: evaluating trikeshed.*, legion.*, oroboros.runtime or host.macos fetches GraalVM (kmp/jdk.nix,
 # 352,858,128 B, 700M unpacked) into a store that lacks it, --readonly-mode or not, and building host.macos there fetches
 # kotlin-native (1.0G) and its llvm (497M) too; the kernels and the guest take none of them.
 # From this checkout's root, with the store named by environment:
@@ -17,6 +17,8 @@
 #     trikeshed.classes  trikeshed.jar     the jvm target
 #     oroboros.runtime                     the jlink image Oroboros runs on
 #     host.macos                           the host shell, macos_arm64: host.kexe
+#     legion.host  legion.shell  legion.check    TrikeShed's shell as an aarch64 image, the program of this Mac's that
+#                                          boots it on a virtio console, and a session typed at it
 #     guest.kernel  guest.initramfs  guest.boot  guest.check     guest.boot runs keymux; guest.check runs an echo and
 #                                          holds what init said
 #   --argstr trikeshed DIR names another TrikeShed checkout.
@@ -49,6 +51,7 @@ in
   trikeshed = { inherit (kmp) classes jar; };
   oroboros.runtime = kmp.oroboros.runtime;
   host.macos = kmp.macos.executables.host;
+  legion = import (trikeshed + "/legion") { inherit mlirNix; };
   guest = let g = import (trikeshed + "/utils/mlnix/guest.nix"); in g { inherit mlirNix; } // {
     check = (g { inherit mlirNix; line = "echo hello from the guest"; expected = "hello from the guest\n"; }).check;
   };

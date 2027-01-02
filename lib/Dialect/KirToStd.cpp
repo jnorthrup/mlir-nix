@@ -1873,12 +1873,13 @@ struct Lowering {
     if (f.fn) return callTo(call, f, a, kts);
     if (SymbolTable::lookupSymbolIn(sh.module, n)) return fail("a call of " + n + ", which stays kir");
     // an external function of the kernel runtime, by the last name of the call: `external fun await(): Long` of a package
-    // is @await; utils/mach/runtime.mlir defines it on the metal, HostRuntime.mlir in a hosted run
+    // is @await; utils/mach/runtime.mlir defines it on the metal, HostRuntime.mlir in a hosted run.  So is one that the
+    // module itself has a func.func for (utils/mach/darwin/hypervisor.mlir)
     auto [owner, leaf] = head.rsplit('.');
     static const llvm::StringSet<> known = {"await", "machine_start", "tick", "ticks", "sleep", "irqs_off", "irqs_on",
                                              "putchar", "serial_poll", "serial_await", "virtio_mmio", "malloc", "free",
                                              "nic_mac", "nic_poll", "nic_byte", "nic_put", "nic_commit"};
-    if (known.contains(leaf) && !owner.starts_with("kotlin") && !owner.starts_with("java") && llvm::isLower(owner.rsplit('.').second.empty() ? owner[0] : owner.rsplit('.').second[0])) {
+    if ((known.contains(leaf) || sh.module.lookupSymbol<func::FuncOp>(leaf)) && !owner.starts_with("kotlin") && !owner.starts_with("java") && llvm::isLower(owner.rsplit('.').second.empty() ? owner[0] : owner.rsplit('.').second[0])) {
       if (f.fn = sh.module.lookupSymbol<func::FuncOp>(leaf); f.fn) return callTo(call, f, a, kts);
       SmallVector<Type> outs;
       if (rt) outs.push_back(rt);
@@ -2260,9 +2261,14 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
       LLVM::GlobalOp::create(ob, m.getLoc(), t, /*isConstant=*/false, LLVM::Linkage::Internal, staticSymbol(e.first()), init);
     }
     llvm::StringMap<std::string> why; // the functions that stay kir, and why
-    llvm::StringMap<std::string> sym; // the candidates' func.func names; a name of the runtime's is not one
+    llvm::StringMap<std::string> sym; // the candidates' func.func names; a name of the runtime's, or of the module's own, is not one
     llvm::StringMap<unsigned> taken;
     for (Operation &op : *runtime->getBody()) taken[SymbolTable::getSymbolName(&op)]++;
+    for (Operation &op : *m.getBody()) // a func.func that is only declared gives way
+      if (auto f = dyn_cast<func::FuncOp>(op); isa<LLVM::LLVMFuncOp>(op) || (f && !f.isDeclaration())) taken[SymbolTable::getSymbolName(&op)]++;
+    // @main is where the program starts: Kotlin's top-level main(), whatever member is called main and stands before it
+    auto program = llvm::find_if(fns, [](kir::FuncOp k) { return k.getFacade() && ("." + k.getSymName().str()).ends_with(".main()"); });
+    if (program != fns.end()) taken["main"]++;
     SmallVector<kir::FuncOp> live;
     for (kir::FuncOp k : fns) {
       if (k.getBody().front().empty()) continue;
@@ -2282,7 +2288,8 @@ struct KirToStdPass : PassWrapper<KirToStdPass, OperationPass<ModuleOp>> {
         name = last.str();
       else
         name = ident(head.rsplit('.').first.rsplit('.').second) + "_" + ident(last);
-      for (std::string base = name; unsigned n = taken[base]++; ) { name = base + "_" + std::to_string(n); break; }
+      if (program == fns.end() || k != *program)
+        for (std::string base = name; unsigned n = taken[base]++; ) { name = base + "_" + std::to_string(n); break; }
       sym[full] = name; live.push_back(k);
     }
     // rounds: every live function written, calling the others as func.call; one that fails stays kir and the round is

@@ -1,13 +1,13 @@
 // The devices of QEMU's virt machine for aarch64, as the kernel's runtime needs them (../runtime.mlir): a PL011 for the
 // serial line, the interrupt controller (GIC version 2: the distributor at 0x0800_0000, the CPU interface at
-// 0x0801_0000) and interrupt 30, the EL1 physical timer.  Device registers are read and written as volatile.
+// 0x0801_0000) and interrupt 27, the virtual timer.  Device registers are read and written as volatile.
 //
 //   uart_put       a byte to the PL011 at 0x0900_0000.  The flag register (0x18) says TXFF, bit 5, while the transmit
 //                  FIFO is full; then the byte goes to the data register (0x00)
 //   uart_ready     whether the PL011 holds a received byte: RXFE, bit 4 of the flag register, says that it does not
 //   uart_poll      the next of them, -1 while there is none
 //   uart_listen    its receive interrupt (33; RXIM, bit 4 of the mask register, 0x38) let through once
-//   machine_start  interrupt 30 let through and the timer armed
+//   machine_start  interrupt 27 let through and the timer armed
 //   irq            an interrupt, entered from start.S's vector: acknowledged; the timer's is counted (tick) and the
 //                  timer armed again; the PL011's is masked, for it lasts as long as a byte is not read; a virtio
 //                  transport's is acknowledged there too.  Then its end is written
@@ -102,7 +102,7 @@ func.func private @interrupt_on(%id: i32) {
 }
 
 func.func @machine_start() {
-  %timer = arith.constant 30 : i32
+  %timer = arith.constant 27 : i32
   func.call @interrupt_on(%timer) : (i32) -> ()
   func.call @timer_arm() : () -> ()
   return
@@ -141,7 +141,7 @@ func.func @irq() {
   %acknowledge = arith.constant 134283276 : i64
   %end = arith.constant 134283280 : i64
   %id_bits = arith.constant 1023 : i32
-  %timer = arith.constant 30 : i32
+  %timer = arith.constant 27 : i32
   %uart = arith.constant 33 : i32
   %first_transport = arith.constant 48 : i32
   %nowhere = arith.constant 0 : i64

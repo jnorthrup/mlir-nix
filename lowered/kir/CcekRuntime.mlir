@@ -2128,6 +2128,12 @@ func.func private @__kir_indices(%a: !llvm.ptr) -> !llvm.ptr attributes {kir.nam
 
 //===- numbers --------------------------------------------------------------===//
 
+// 32 for 0, as the JVM's Integer.numberOfTrailingZeros
+func.func private @__kir_trailing_zeros(%x: i32) -> i32 attributes {kir.names = ["kotlin.countTrailingZeroBits(kotlin.Int)"]} {
+  %n = "llvm.intr.cttz"(%x) <{is_zero_poison = false}> : (i32) -> i32
+  return %n : i32
+}
+
 func.func private @__kir_min_int(%a: i32, %b: i32) -> i32
     attributes {kir.names = [
     "kotlin.comparisons.minOf(kotlin.Int,kotlin.Int)", "kotlin.math.min(kotlin.Int,kotlin.Int)"]} {
